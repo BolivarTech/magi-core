@@ -408,25 +408,31 @@ impl ClaudeProvider {
         let text = Self::text_of(response.content);
         telemetry = telemetry.with_reasoning(match (reasoning, readable) {
             // The control cannot be honoured here: this provider sends no switch that turns
-            // extended thinking off. What it CAN do is say how much came back anyway, which is
-            // the proof the control had no effect -- the same thing the compat path reports.
-            (ReasoningControl::Disabled, readable) => ReasoningState::Unsupported {
-                backend: "anthropic".to_string(),
-                // The SAME readability rule as the arm below, swept across both instead of one:
-                // a redacted block fired the channel and left nothing to count, and reporting
-                // `0` here says no reasoning came back — which reads as the control having
-                // worked, on the variant whose whole job is to say it did not.
-                // BOTH fields, from ONE decision. Sweeping `chars` and leaving `text` beside it
-                // produced `Some("")` where `chars` was `None` -- an empty trace offered as
-                // though it were the trace, which is the same zero-that-lies one field over. A
-                // sweep that stops at the sibling in the same struct literal is not a sweep.
-                chars: readable.map(|t| t.chars().count()),
-                // Carried only when the consumer asked AND there is something to carry. Reading
-                // the channel and then discarding an opted-in payload is the silent drop the
-                // reasoning contract forbids; offering an empty one is the same drop wearing a
-                // value.
-                text: readable.filter(|_| trace).map(str::to_string),
-            },
+            // extended thinking off, nor one that forces it on (#14: the switch exists on this
+            // API, is per-model, and is deliberate deferred debt -- not measured here). What it
+            // CAN do is say how much came back anyway, which is the proof the control had no
+            // effect -- the same thing the compat path reports. `Enabled` shares this arm with
+            // `Disabled` for exactly that reason: neither position changes what this provider
+            // sends.
+            (ReasoningControl::Disabled | ReasoningControl::Enabled, readable) => {
+                ReasoningState::Unsupported {
+                    backend: "anthropic".to_string(),
+                    // The SAME readability rule as the arm below, swept across both instead of one:
+                    // a redacted block fired the channel and left nothing to count, and reporting
+                    // `0` here says no reasoning came back — which reads as the control having
+                    // worked, on the variant whose whole job is to say it did not.
+                    // BOTH fields, from ONE decision. Sweeping `chars` and leaving `text` beside it
+                    // produced `Some("")` where `chars` was `None` -- an empty trace offered as
+                    // though it were the trace, which is the same zero-that-lies one field over. A
+                    // sweep that stops at the sibling in the same struct literal is not a sweep.
+                    chars: readable.map(|t| t.chars().count()),
+                    // Carried only when the consumer asked AND there is something to carry. Reading
+                    // the channel and then discarding an opted-in payload is the silent drop the
+                    // reasoning contract forbids; offering an empty one is the same drop wearing a
+                    // value.
+                    text: readable.filter(|_| trace).map(str::to_string),
+                }
+            }
             // Measured only when a thinking block was actually present. With none, nothing was
             // seen -- and `NotMeasured` says that, where `Measured { chars: 0 }` would claim a
             // look that found nothing.

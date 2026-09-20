@@ -185,13 +185,19 @@ impl OpenAiResponse {
             // PROOF of that, so its size travels with the declaration instead of being dropped.
             // Discarding it was the quiet half of the same failure the declaration exists to
             // prevent: the consumer learns the control did not take, and not how much it cost.
-            (ReasoningControl::Disabled, seen) => ReasoningState::Unsupported {
-                backend: COMPAT_BACKEND_NAME.to_string(),
-                // Absent field means the body never reported the channel; only a
-                // PRESENT one is a measurement, even when it is empty.
-                chars: seen.as_ref().map(|s| s.chars().count()),
-                text: trace.then_some(seen).flatten(),
-            },
+            //
+            // `Enabled` shares this arm on purpose: this wire has no `ReasoningSpelling` yet
+            // (Task 3 gives it one), so today the provider can honour neither position — it
+            // never puts anything on the wire for either, and the declaration is identical.
+            (ReasoningControl::Disabled | ReasoningControl::Enabled, seen) => {
+                ReasoningState::Unsupported {
+                    backend: COMPAT_BACKEND_NAME.to_string(),
+                    // Absent field means the body never reported the channel; only a
+                    // PRESENT one is a measurement, even when it is empty.
+                    chars: seen.as_ref().map(|s| s.chars().count()),
+                    text: trace.then_some(seen).flatten(),
+                }
+            }
             (ReasoningControl::Default, Some(s)) => ReasoningState::Measured {
                 chars: s.chars().count(),
                 text: trace.then_some(s),

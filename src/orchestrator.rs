@@ -1903,6 +1903,8 @@ impl Magi {
 /// - `records` — the seat's accumulator, in attempt order.
 /// - `model` / `cap` — from the CALLER. A provider knows neither which budget it was handed nor
 ///   which seat it served, so neither is readable off a response.
+/// - `control` — the control the caller asked for, stamped on every record so the report can say
+///   what was asked of a seat that measured nothing.
 /// - `outcome` — exactly what the timed call returned, before it is destructured.
 ///
 /// # What a failed attempt records
@@ -1910,7 +1912,9 @@ impl Magi {
 /// Only [`ProviderError::EmptyCompletion`] knows anything past the model and the cap, and what it
 /// knows is the termination reason. Everything else declares absence: `None` and
 /// [`ReasoningState::NotMeasured`], never zeros, because a zero meaning "nobody counted" is
-/// indistinguishable from a real one.
+/// indistinguishable from a real one. `control` is the one field every arm records regardless —
+/// "Default for failures" would claim nobody asked, on the attempts where the question matters
+/// most.
 ///
 /// # What it deliberately does NOT record
 ///
@@ -1925,14 +1929,14 @@ fn record_attempt(
     records: &mut Vec<CompletionRecord>,
     model: &str,
     cap: u32,
+    control: ReasoningControl,
     outcome: &Result<Result<Completion, ProviderError>, tokio::time::error::Elapsed>,
 ) {
     match outcome {
-        Ok(Ok(completion)) => records.push(CompletionRecord::from_telemetry(
-            model.to_string(),
-            cap,
-            &completion.telemetry,
-        )),
+        Ok(Ok(completion)) => records.push(
+            CompletionRecord::from_telemetry(model.to_string(), cap, &completion.telemetry)
+                .with_control(control),
+        ),
         // Recorded NOWHERE, and this is CONTINGENT on the caller aborting: the run ends with
         // `Err`, so no `MagiReport` is ever built and a record here would die in a local
         // `Vec`. If that consequence is ever softened — a defect of ours degrading the seat
@@ -1945,10 +1949,13 @@ fn record_attempt(
         // the reasoning length that explains WHY -- on the one failure this release exists to
         // diagnose.
         Ok(Err(ProviderError::EmptyCompletion { telemetry, .. })) => records.push(
-            CompletionRecord::from_telemetry(model.to_string(), cap, telemetry),
+            CompletionRecord::from_telemetry(model.to_string(), cap, telemetry)
+                .with_control(control),
         ),
         // Every other failure, and a timeout: the attempt happened and nothing was measured.
-        Ok(Err(_)) | Err(_) => records.push(CompletionRecord::new(model.to_string(), cap)),
+        Ok(Err(_)) | Err(_) => {
+            records.push(CompletionRecord::new(model.to_string(), cap).with_control(control))
+        }
     }
 }
 
@@ -2029,7 +2036,13 @@ pub(crate) async fn dispatch_one_agent(
     let mut records: Vec<CompletionRecord> = Vec::new();
     // First attempt.
     let first_result = tokio::time::timeout(timeout, agent.execute(&user_prompt, &config)).await;
-    record_attempt(&mut records, &model, config.max_tokens, &first_result);
+    record_attempt(
+        &mut records,
+        &model,
+        config.max_tokens,
+        config.reasoning,
+        &first_result,
+    );
     let first_raw = match first_result {
         Ok(Ok(raw)) => raw,
         Ok(Err(provider_err)) => {
@@ -2106,7 +2119,13 @@ pub(crate) async fn dispatch_one_agent(
         first_raw.telemetry.finish.clone(),
     );
     let second_result = tokio::time::timeout(timeout, agent.execute(&retry_prompt, &config)).await;
-    record_attempt(&mut records, &model, config.max_tokens, &second_result);
+    record_attempt(
+        &mut records,
+        &model,
+        config.max_tokens,
+        config.reasoning,
+        &second_result,
+    );
     let second_raw = match second_result {
         Ok(Ok(raw)) => raw,
         Ok(Err(provider_err)) => {
@@ -2407,7 +2426,13 @@ async fn attempt_model(
     // First attempt.
     let first =
         tokio::time::timeout(timeout, agent.execute_with(provider, user_prompt, config)).await;
-    record_attempt(records, provider.model(), config.max_tokens, &first);
+    record_attempt(
+        records,
+        provider.model(),
+        config.max_tokens,
+        config.reasoning,
+        &first,
+    );
     let first_raw = match first {
         Ok(Ok(raw)) => raw,
         Ok(Err(provider_err)) => return provider_err_outcome(provider_err),
@@ -2473,7 +2498,13 @@ async fn attempt_model(
     );
     let second =
         tokio::time::timeout(timeout, agent.execute_with(provider, &retry_prompt, config)).await;
-    record_attempt(records, provider.model(), config.max_tokens, &second);
+    record_attempt(
+        records,
+        provider.model(),
+        config.max_tokens,
+        config.reasoning,
+        &second,
+    );
     let second_raw = match second {
         Ok(Ok(raw)) => raw,
         Ok(Err(provider_err)) => return provider_err_outcome(provider_err),
@@ -7557,6 +7588,7 @@ mod tests {
             &mut records,
             "m",
             4096,
+            ReasoningControl::Default,
             &Ok(Err(ProviderError::NoGeneration {
                 done_reason: Some(FinishReason::Load),
             })),
@@ -7581,10 +7613,20 @@ mod tests {
         }));
         let mut records = Vec::new();
         for outcome in [&ok, &empty, &other] {
-            record_attempt(&mut records, "m", 16_384, ReasoningControl::Enabled, outcome);
+            record_attempt(
+                &mut records,
+                "m",
+                16_384,
+                ReasoningControl::Enabled,
+                outcome,
+            );
         }
         assert_eq!(records.len(), 3);
-        assert!(records.iter().all(|r| r.control == ReasoningControl::Enabled));
+        assert!(
+            records
+                .iter()
+                .all(|r| r.control == ReasoningControl::Enabled)
+        );
     }
 
     #[tokio::test]
@@ -7598,7 +7640,13 @@ mod tests {
             Ok(Completion::new(String::new()))
         })
         .await;
-        record_attempt(&mut records, "slow-model", 16_384, &timed_out);
+        record_attempt(
+            &mut records,
+            "slow-model",
+            16_384,
+            ReasoningControl::Default,
+            &timed_out,
+        );
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].model, "slow-model");
         assert_eq!(records[0].cap, 16_384);

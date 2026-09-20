@@ -578,6 +578,16 @@ pub struct CompletionRecord {
     pub prompt_tokens: Option<u32>,
     /// Whether the reasoning control was honoured, and what was measured.
     pub reasoning: ReasoningState,
+    /// The reasoning control the caller asked for on this attempt.
+    ///
+    /// `#[serde(default)]`: a report written by `4.1.0` has no `control` key at all, and the
+    /// only honest value for "nobody recorded it" is the crate's own default control — the same
+    /// reasoning [`CompletionConfig`](crate::provider::CompletionConfig) uses for the field it
+    /// mirrors. This is what lets the `## Completions` section's trigger tell an attempt that
+    /// was run under `Disabled`/`Enabled` apart from one that never asked anything of the
+    /// channel.
+    #[serde(default)]
+    pub control: ReasoningControl,
 }
 
 impl CompletionRecord {
@@ -592,6 +602,7 @@ impl CompletionRecord {
     ///
     /// A record whose every measurable field declares absence, including the reasoning one.
     /// Zeros are not used: a zero meaning "nobody counted" is indistinguishable from a real one.
+    /// `control` starts at [`ReasoningControl::Default`]; set it with [`Self::with_control`].
     ///
     /// Fixed-arity on purpose over the two values the caller **always** knows; everything a
     /// backend may or may not report arrives through a `with_*`, so a field added later costs one
@@ -604,6 +615,7 @@ impl CompletionRecord {
             completion_tokens: None,
             prompt_tokens: None,
             reasoning: ReasoningState::NotMeasured,
+            control: ReasoningControl::Default,
         }
     }
 
@@ -632,6 +644,33 @@ impl CompletionRecord {
     #[must_use]
     pub fn with_reasoning(mut self, state: ReasoningState) -> Self {
         self.reasoning = state;
+        self
+    }
+
+    /// Records the reasoning control the caller asked for on this attempt.
+    ///
+    /// # Parameters
+    ///
+    /// - `control` — what was requested, unrelated to what the backend honoured. Whether it took
+    ///   effect is what [`Self::reasoning`] answers.
+    ///
+    /// # Returns
+    ///
+    /// `self`, so calls chain.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use magi_core::prelude::CompletionRecord;
+    /// use magi_core::provider::ReasoningControl;
+    ///
+    /// let r = CompletionRecord::new("glm-5.2".to_string(), 16_384)
+    ///     .with_control(ReasoningControl::Disabled);
+    /// assert_eq!(r.control, ReasoningControl::Disabled);
+    /// ```
+    #[must_use]
+    pub fn with_control(mut self, control: ReasoningControl) -> Self {
+        self.control = control;
         self
     }
 
@@ -3613,8 +3652,8 @@ mod tests {
 
     #[test]
     fn a_completion_record_carries_the_control_that_was_asked_for() {
-        let r = CompletionRecord::new("m".to_string(), 16_384)
-            .with_control(ReasoningControl::Disabled);
+        let r =
+            CompletionRecord::new("m".to_string(), 16_384).with_control(ReasoningControl::Disabled);
         assert_eq!(r.control, ReasoningControl::Disabled);
         let json = serde_json::to_value(&r).unwrap();
         assert_eq!(json["control"], "disabled");

@@ -621,7 +621,10 @@ fn parse_completion(raw: &str, reasoning: ReasoningControl) -> Result<Completion
         telemetry = telemetry.with_finish(crate::provider::FinishReason::from_wire(reason));
     }
     telemetry = telemetry.with_reasoning(match reasoning {
-        ReasoningControl::Disabled => ReasoningState::Unsupported {
+        // `Enabled` shares this arm with `Disabled`: this wire exposes no separate reasoning
+        // channel at all, so neither position can be honoured, and both are declared the same
+        // way rather than one of them silently reporting as though it worked.
+        ReasoningControl::Disabled | ReasoningControl::Enabled => ReasoningState::Unsupported {
             backend: "anthropic-cli".to_string(),
             // This wire exposes no separate reasoning channel at all, so there was nothing to
             // read — which is `None`, not a zero. A zero would say the channel was read and

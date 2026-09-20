@@ -12,14 +12,34 @@ use std::time::Duration;
 ///
 /// `#[non_exhaustive]` because a token budget for that channel is the obvious
 /// next variant, and it must not cost another major.
+///
+/// # Wire format
+///
+/// Serialized with `#[serde(rename_all = "kebab-case")]` — `"default"`, `"disabled"`,
+/// `"enabled"` — because this type travels inside a serialized
+/// [`crate::reporting::MagiReport`] via [`crate::reporting::CompletionRecord::control`], and the
+/// casing of a public enum freezes the moment the first report carrying it is written.
+///
+/// An unknown tag is a deserialization **error**, not a silent fallback to
+/// [`ReasoningControl::Default`]: the neighbouring
+/// [`crate::reporting::CompletionRecord::reasoning`] field is a [`ReasoningState`] with no
+/// catch-all of its own, so a record carrying a control this version does not know would still
+/// fail on that field — and mapping the unknown tag to `Default` would turn "a control this
+/// version does not know" into "the caller asked for `Default`", a hidden and false claim.
+/// Forward-compatibility for [`crate::reporting::CompletionRecord`] as a whole is one decision,
+/// deferred to a future major rather than taken field by field.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ReasoningControl {
     /// Say nothing on the wire — the backend's own default applies.
     ///
     /// This must mean exactly that, never "send `think: true`": a crate that
     /// started asserting a control nobody asked for would change behaviour for
     /// every existing consumer who never mentioned reasoning.
+    ///
+    /// This is **not** [`ReasoningControl::Enabled`]: it is the provider's own position, which
+    /// can change without notice — to fix it, use `Enabled`.
     #[default]
     Default,
     /// Ask the backend to skip its reasoning channel.
@@ -29,6 +49,22 @@ pub enum ReasoningControl {
     /// asymmetry is why `OllamaProvider` completes on the native path
     /// unconditionally rather than shipping a knob that appears to work.
     Disabled,
+    /// Ask the backend to force its reasoning channel on.
+    ///
+    /// Forces the channel where the model has one and the backend honours the control. On a
+    /// model with no reasoning channel it does nothing, and the provider says so through
+    /// [`ReasoningState::Unsupported`] rather than silently reporting [`ReasoningState::Measured`]
+    /// for a channel that never fired.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use magi_core::provider::{CompletionConfig, ReasoningControl};
+    ///
+    /// let config = CompletionConfig::default().with_reasoning(ReasoningControl::Enabled);
+    /// assert_eq!(config.reasoning, ReasoningControl::Enabled);
+    /// ```
+    Enabled,
 }
 
 /// Configuration for LLM completion requests.
