@@ -265,3 +265,42 @@ async fn a_max_completion_tokens_dialect_reaches_the_wire_and_max_tokens_does_no
     );
     handle.abort();
 }
+
+/// E-10d, end to end through `complete()`: `EffortNone` has no "on" position, so asking for
+/// `Enabled` under it must put nothing on the wire and declare `Unsupported` — the control was
+/// never attempted, not merely unhonoured.
+#[tokio::test]
+async fn enabled_under_an_effort_spelling_puts_nothing_on_the_wire_and_declares_unsupported() {
+    use magi_core::providers::openai_compat::{Dialect, ReasoningSpelling};
+    let (url, captured, handle) = mock_server::spawn_capturing(200, OK_BODY).await;
+    let provider = OpenAiCompatibleProvider::with_dialect(
+        url,
+        "m",
+        None,
+        Dialect::MaxTokens,
+        magi_core::provider::DEFAULT_CLIENT_TIMEOUT,
+    )
+    .expect("constructs")
+    .with_reasoning_spelling(ReasoningSpelling::EffortNone);
+
+    let cfg = CompletionConfig::default().with_reasoning(ReasoningControl::Enabled);
+    let out = provider.complete("s", "u", &cfg).await.expect("the canned body parses");
+
+    // The wire: exactly the four keys of a plain request, no reasoning key of either spelling.
+    let req = captured.lock().expect("not poisoned");
+    let req = req.as_ref().expect("the server recorded a request");
+    let body = req.body.as_object().expect("an object");
+    assert!(
+        body.get("reasoning_effort").is_none() && body.get("reasoning").is_none(),
+        "{}",
+        req.body
+    );
+    assert_eq!(body.len(), 4, "{}", req.body);
+    // The telemetry: the control was never attempted, and the provider says so.
+    assert!(
+        matches!(out.telemetry.reasoning, ReasoningState::Unsupported { ref backend, .. } if backend == "openai-compatible"),
+        "{:?}",
+        out.telemetry.reasoning
+    );
+    handle.abort();
+}

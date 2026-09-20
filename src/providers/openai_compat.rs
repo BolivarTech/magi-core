@@ -675,7 +675,7 @@ mod tests {
                                    "finish_reason":"stop"}]}"#;
         let r: OpenAiResponse = serde_json::from_str(body).expect("parses");
         let out = r
-            .into_completion(4096, true, ReasoningControl::Disabled)
+            .into_completion(4096, true, ReasoningControl::Disabled, false)
             .expect("content makes this a success");
         match out.telemetry.reasoning {
             ReasoningState::Unsupported { chars, text, .. } => {
@@ -693,7 +693,7 @@ mod tests {
         let bare = r#"{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}"#;
         let r: OpenAiResponse = serde_json::from_str(bare).expect("parses");
         let out = r
-            .into_completion(4096, true, ReasoningControl::Disabled)
+            .into_completion(4096, true, ReasoningControl::Disabled, false)
             .expect("content makes this a success");
         match out.telemetry.reasoning {
             ReasoningState::Unsupported { chars, text, .. } => {
@@ -903,7 +903,7 @@ mod tests {
         ] {
             let r: OpenAiResponse = serde_json::from_str(body).expect("valid JSON");
             let err = r
-                .into_completion(4096, false, ReasoningControl::Default)
+                .into_completion(4096, false, ReasoningControl::Default, false)
                 .expect_err("no content is a failure");
             assert!(
                 err.to_string().contains("no content"),
@@ -921,7 +921,7 @@ mod tests {
         let body = r#"{"choices":[{"message":{"role":"assistant","content":"hello"}}]}"#;
         let r: OpenAiResponse = serde_json::from_str(body).expect("valid JSON");
         let c = r
-            .into_completion(4096, false, ReasoningControl::Default)
+            .into_completion(4096, false, ReasoningControl::Default, false)
             .expect("parses");
         assert_eq!(c.text, "hello");
     }
@@ -937,7 +937,7 @@ mod tests {
         let json = r#"{"choices":[{"message":{"content":"a"}},{"message":{"content":"b"}}]}"#;
         let r: OpenAiResponse = serde_json::from_str(json).expect("valid JSON");
         let c = r
-            .into_completion(4096, false, ReasoningControl::Default)
+            .into_completion(4096, false, ReasoningControl::Default, false)
             .expect("parses");
         assert_eq!(c.text, "a");
     }
@@ -1058,7 +1058,7 @@ mod tests {
                 r#"{{"choices":[{{"message":{{"content":""}},"finish_reason":"{raw}"}}]}}"#
             );
             let r: OpenAiResponse = serde_json::from_str(&body).expect("parses");
-            let rendered = match r.into_completion(16_384, false, ReasoningControl::Default) {
+            let rendered = match r.into_completion(16_384, false, ReasoningControl::Default, false) {
                 Err(e) => e.to_string(),
                 other => panic!("{raw} with empty content must be an empty completion: {other:?}"),
             };
@@ -1172,7 +1172,7 @@ mod tests {
     fn enabled_without_a_declared_spelling_is_declared_unsupported_like_disabled() {
         let r: OpenAiResponse = serde_json::from_str(FIX_H).expect("fixture parses");
         let c = r
-            .into_completion(16_384, false, ReasoningControl::Enabled)
+            .into_completion(16_384, false, ReasoningControl::Enabled, false)
             .expect("content is present");
         assert!(matches!(
             c.telemetry.reasoning,
@@ -1185,7 +1185,7 @@ mod tests {
     fn into_completion_carries_the_telemetry_of_a_real_success() {
         let r: OpenAiResponse = serde_json::from_str(FIX_H).expect("fixture parses");
         let c = r
-            .into_completion(16_384, false, ReasoningControl::Default)
+            .into_completion(16_384, false, ReasoningControl::Default, false)
             .expect("content is present");
         assert!(!c.text.is_empty());
         assert_eq!(c.telemetry.finish, Some(FinishReason::Stop));
@@ -1207,7 +1207,7 @@ mod tests {
     fn the_trace_is_carried_only_when_the_consumer_opted_in() {
         let r: OpenAiResponse = serde_json::from_str(FIX_H).expect("fixture parses");
         let c = r
-            .into_completion(16_384, true, ReasoningControl::Default)
+            .into_completion(16_384, true, ReasoningControl::Default, false)
             .expect("content is present");
         match c.telemetry.reasoning {
             ReasoningState::Measured { chars, text } => {
@@ -1223,7 +1223,7 @@ mod tests {
     fn an_empty_completion_names_the_budget_that_cut_it() {
         let r: OpenAiResponse = serde_json::from_str(FIX_C).expect("fixture parses");
         let err = r
-            .into_completion(4096, false, ReasoningControl::Default)
+            .into_completion(4096, false, ReasoningControl::Default, false)
             .expect_err("no content is a failure");
         let ProviderError::EmptyCompletion { telemetry, cap } = &err else {
             panic!("expected EmptyCompletion, got {err:?}");
@@ -1248,7 +1248,7 @@ mod tests {
     fn a_body_without_choices_is_a_contract_failure_named_for_what_is_missing() {
         let r: OpenAiResponse = serde_json::from_str(r#"{"choices":[]}"#).expect("valid JSON");
         let err = r
-            .into_completion(4096, false, ReasoningControl::Default)
+            .into_completion(4096, false, ReasoningControl::Default, false)
             .expect_err("no choices is a failure");
         assert!(
             matches!(
@@ -1276,7 +1276,7 @@ mod tests {
         ] {
             let r: OpenAiResponse = serde_json::from_str(body).expect("valid JSON");
             let err = r
-                .into_completion(4096, false, ReasoningControl::Default)
+                .into_completion(4096, false, ReasoningControl::Default, false)
                 .expect_err("no usable content is a failure");
             assert!(
                 matches!(err, ProviderError::EmptyCompletion { .. }),
@@ -1294,7 +1294,7 @@ mod tests {
         // Resolving it the other way round overwrote C-8's declaration in silence.
         let r: OpenAiResponse = serde_json::from_str(FIX_H).expect("fixture parses");
         let c = r
-            .into_completion(16_384, false, ReasoningControl::Disabled)
+            .into_completion(16_384, false, ReasoningControl::Disabled, false)
             .expect("content is present");
         // And it carries the length of the trace that came back ANYWAY — 3 535 characters on
         // this fixture. That number IS the proof the control had no effect, and it is the
@@ -1315,7 +1315,7 @@ mod tests {
         let r: OpenAiResponse =
             serde_json::from_str(r#"{"choices":[{"message":{"content":"hi"}}]}"#).expect("parses");
         let c = r
-            .into_completion(4096, false, ReasoningControl::Default)
+            .into_completion(4096, false, ReasoningControl::Default, false)
             .expect("content is present");
         // A zero meaning "nobody counted" is indistinguishable from a real zero.
         assert_eq!(c.telemetry.completion_tokens, None);
@@ -1415,5 +1415,158 @@ mod tests {
             "the default dialect stopped emitting `max_tokens`: product regression, not serde"
         );
         assert_eq!(body, BODY_AS_OF_4_0_0, "byte-identical to 4.0.0");
+    }
+
+    // ---- Task 3 (4.2.0): a declared reasoning spelling, and the wire it puts it on ----------
+
+    fn provider_with(spelling: Option<ReasoningSpelling>) -> OpenAiCompatibleProvider {
+        let p = OpenAiCompatibleProvider::with_dialect(
+            url(),
+            MODEL,
+            None,
+            Dialect::default(),
+            DEFAULT_CLIENT_TIMEOUT,
+        )
+        .unwrap();
+        match spelling {
+            Some(s) => p.with_reasoning_spelling(s),
+            None => p,
+        }
+    }
+
+    fn body_with(spelling: Option<ReasoningSpelling>, control: ReasoningControl) -> serde_json::Value {
+        let req = provider_with(spelling)
+            .build_request_body(SYSTEM_PROMPT, USER_PROMPT, &cfg().with_reasoning(control));
+        serde_json::to_value(&req).unwrap()
+    }
+
+    /// The four keys of 4.1.0 plus AT MOST one reasoning key — counted exactly, never `>= N`.
+    /// One key too many is as much a defect as one too few.
+    #[test]
+    fn the_declared_spelling_puts_exactly_its_key_on_the_wire_and_default_puts_none() {
+        use ReasoningControl::*;
+        use ReasoningSpelling::*;
+        const BASE_KEYS: usize = 4; // model, messages, max_tokens, temperature
+
+        // E-9: Disabled under each spelling.
+        let b = body_with(Some(EffortNone), Disabled);
+        assert_eq!(b["reasoning_effort"], "none");
+        assert_eq!(b.as_object().unwrap().len(), BASE_KEYS + 1);
+
+        let b = body_with(Some(EffortMinimal), Disabled);
+        assert_eq!(b["reasoning_effort"], "minimal");
+        assert_eq!(b.as_object().unwrap().len(), BASE_KEYS + 1);
+
+        let b = body_with(Some(ReasoningEnabledObject), Disabled);
+        assert_eq!(b["reasoning"]["enabled"], false);
+        assert_eq!(b.as_object().unwrap().len(), BASE_KEYS + 1);
+
+        // R-10 (c): Enabled under the one spelling that has an "on".
+        let b = body_with(Some(ReasoningEnabledObject), Enabled);
+        assert_eq!(b["reasoning"]["enabled"], true);
+        assert_eq!(b.as_object().unwrap().len(), BASE_KEYS + 1);
+
+        // E-10d: the effort spellings have NO "on" — Enabled puts nothing on the wire.
+        for s in [EffortNone, EffortMinimal] {
+            let b = body_with(Some(s), Enabled);
+            assert!(b.get("reasoning_effort").is_none() && b.get("reasoning").is_none(), "{b}");
+            assert_eq!(b.as_object().unwrap().len(), BASE_KEYS);
+        }
+
+        // Default: nothing, whatever the declared spelling.
+        for s in [EffortNone, EffortMinimal, ReasoningEnabledObject] {
+            assert_eq!(body_with(Some(s), Default).as_object().unwrap().len(), BASE_KEYS);
+        }
+    }
+
+    /// E-9c / E-10c: without a declaration the three controls produce the SAME bytes as 4.0.0.
+    #[test]
+    fn without_a_declared_spelling_no_control_changes_the_wire() {
+        for control in [
+            ReasoningControl::Default,
+            ReasoningControl::Disabled,
+            ReasoningControl::Enabled,
+        ] {
+            let req = provider_with(None)
+                .build_request_body(SYSTEM_PROMPT, USER_PROMPT, &cfg().with_reasoning(control));
+            assert_eq!(
+                serde_json::to_string(&req).unwrap(),
+                BODY_AS_OF_4_0_0,
+                "{control:?}"
+            );
+        }
+    }
+
+    /// E-9b: with a spelling on the wire the answer decides — absent or empty means the
+    /// control worked, text means it did not.
+    #[test]
+    fn with_a_declared_spelling_the_response_decides_whether_the_control_took() {
+        let bodies = [
+            (
+                r#"{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}"#,
+                0usize,
+                false,
+            ),
+            (
+                r#"{"choices":[{"message":{"content":"x","reasoning":""},"finish_reason":"stop"}]}"#,
+                0,
+                false,
+            ),
+            (
+                r#"{"choices":[{"message":{"content":"x","reasoning":"texto"},"finish_reason":"stop"}]}"#,
+                5,
+                true,
+            ),
+        ];
+        for (body, chars, unsupported) in bodies {
+            let r: OpenAiResponse = serde_json::from_str(body).unwrap();
+            let c = r
+                .into_completion(4096, false, ReasoningControl::Disabled, true)
+                .unwrap();
+            match (unsupported, c.telemetry.reasoning) {
+                (false, ReasoningState::Measured { chars: got, .. }) => assert_eq!(got, chars),
+                (
+                    true,
+                    ReasoningState::Unsupported {
+                        chars: Some(got),
+                        ref backend,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(got, chars);
+                    assert_eq!(backend, "openai-compatible");
+                }
+                (_, other) => panic!("{body}: got {other:?}"),
+            }
+        }
+    }
+
+    /// E-9c / E-10c / E-10d, telemetry half: nothing attempted ⇒ `Unsupported`, both controls,
+    /// with the length of whatever came back — byte-identical to 4.1.0's declaration.
+    #[test]
+    fn a_control_that_was_never_put_on_the_wire_is_declared_unsupported() {
+        for control in [ReasoningControl::Disabled, ReasoningControl::Enabled] {
+            let r: OpenAiResponse = serde_json::from_str(FIX_H).unwrap();
+            let c = r.into_completion(16_384, false, control, false).unwrap();
+            assert!(
+                matches!(
+                    c.telemetry.reasoning,
+                    ReasoningState::Unsupported { chars: Some(3535), ref backend, .. } if backend == "openai-compatible"
+                ),
+                "{control:?}"
+            );
+        }
+    }
+
+    /// `Default` never attempts anything: absent stays NotMeasured on this wire.
+    #[test]
+    fn default_on_the_compat_wire_keeps_not_measured_for_an_absent_channel() {
+        let r: OpenAiResponse =
+            serde_json::from_str(r#"{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}"#)
+                .unwrap();
+        let c = r
+            .into_completion(4096, false, ReasoningControl::Default, false)
+            .unwrap();
+        assert_eq!(c.telemetry.reasoning, ReasoningState::NotMeasured);
     }
 }
