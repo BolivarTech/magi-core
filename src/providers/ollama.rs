@@ -321,7 +321,7 @@ impl LlmProvider for OllamaProvider {
                 reason: ResponseContractCause::Unreadable,
                 detail: String::new(),
             })?;
-        native.into_completion(config.max_tokens, config.reasoning_trace)
+        native.into_completion(config.max_tokens, config.reasoning_trace, config.reasoning)
     }
 
     fn name(&self) -> &str {

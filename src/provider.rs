@@ -726,6 +726,102 @@ fn elided(text: &Option<String>) -> String {
     }
 }
 
+/// How to read an ABSENT reasoning channel (`None`) under `ReasoningControl::Default`.
+///
+/// The two wires disagree, on purpose: on the native Ollama wire the field is present whenever
+/// there was reasoning to report, so its absence means the model did not reason — a real zero;
+/// on the OpenAI-compatible wire backends differ on whether they report the channel at all, so
+/// absence is ambiguous and must not be reported as a measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChannelAbsence {
+    /// Absent means "the model did not reason": `Measured { chars: 0 }`.
+    MeansNoReasoning,
+    /// Absent means "nobody could tell": `NotMeasured`.
+    ///
+    /// The native Ollama wire (`ollama_wire.rs`) always passes
+    /// [`ChannelAbsence::MeansNoReasoning`], so this variant is only constructed
+    /// from the shared resolution table's own tests until the OpenAI-compatible
+    /// wire (`openai_compat.rs`) is wired to pass it in a later task of this
+    /// plan.
+    #[allow(dead_code)]
+    MeansUnknown,
+}
+
+/// Resolve a reasoning channel into a `ReasoningState`.
+///
+/// `control` describes what was asked for, `channel` is what came back, `trace` decides whether
+/// the raw reasoning text is preserved, `backend` names the backend for `Unsupported`, and
+/// `absence` explains how to read a missing channel under `ReasoningControl::Default`.
+///
+/// Characters are counted once with `s.chars().count()`; complexity is O(n) in the channel length.
+///
+/// | control    | channel = text                                   | channel = empty                                   | channel = absent                                                                 |
+/// |------------|--------------------------------------------------|---------------------------------------------------|----------------------------------------------------------------------------------|
+/// | `Default`  | `Measured { chars: n, text: trace.then(s) }`     | `Measured { chars: 0, text: None }`               | `MeansNoReasoning` ⇒ `Measured { chars: 0, text: None }` · `MeansUnknown` ⇒ `NotMeasured` |
+/// | `Disabled` | `Unsupported { backend, chars: Some(n), text: trace.then(s) }` — the control was NOT honoured | `Measured { chars: 0, text: None }` — it worked | `Measured { chars: 0, text: None }` — it worked                                  |
+/// | `Enabled`  | `Measured { chars: n, text: trace.then(s) }` — it worked | `Unsupported { backend, chars: Some(0), text: None }` — asked, nothing came | `Unsupported { backend, chars: Some(0), text: None }` — asked, nothing came |
+pub(crate) fn resolve_reasoning(
+    control: ReasoningControl,
+    channel: Option<String>,
+    trace: bool,
+    backend: &str,
+    absence: ChannelAbsence,
+) -> ReasoningState {
+    match (control, channel) {
+        (ReasoningControl::Default, Some(s)) if !s.is_empty() => {
+            let n = s.chars().count();
+            ReasoningState::Measured {
+                chars: n,
+                text: trace.then_some(s),
+            }
+        }
+        (ReasoningControl::Default, Some(_)) => ReasoningState::Measured {
+            chars: 0,
+            text: None,
+        },
+        (ReasoningControl::Default, None) => match absence {
+            ChannelAbsence::MeansNoReasoning => ReasoningState::Measured {
+                chars: 0,
+                text: None,
+            },
+            ChannelAbsence::MeansUnknown => ReasoningState::NotMeasured,
+        },
+        (ReasoningControl::Disabled, Some(s)) if !s.is_empty() => {
+            let n = s.chars().count();
+            ReasoningState::Unsupported {
+                backend: backend.to_string(),
+                chars: Some(n),
+                text: trace.then_some(s),
+            }
+        }
+        (ReasoningControl::Disabled, Some(_)) => ReasoningState::Measured {
+            chars: 0,
+            text: None,
+        },
+        (ReasoningControl::Disabled, None) => ReasoningState::Measured {
+            chars: 0,
+            text: None,
+        },
+        (ReasoningControl::Enabled, Some(s)) if !s.is_empty() => {
+            let n = s.chars().count();
+            ReasoningState::Measured {
+                chars: n,
+                text: trace.then_some(s),
+            }
+        }
+        (ReasoningControl::Enabled, Some(_)) => ReasoningState::Unsupported {
+            backend: backend.to_string(),
+            chars: Some(0),
+            text: None,
+        },
+        (ReasoningControl::Enabled, None) => ReasoningState::Unsupported {
+            backend: backend.to_string(),
+            chars: Some(0),
+            text: None,
+        },
+    }
+}
+
 impl ReasoningState {
     /// The state rendered as a MEASUREMENT, with the trace text left out.
     ///
@@ -3121,7 +3217,11 @@ mod tests {
 
     // ---- Task 2 (4.2.0): the shared reasoning resolution table ----
 
-    fn cell(control: ReasoningControl, channel: Option<&str>, absence: ChannelAbsence) -> ReasoningState {
+    fn cell(
+        control: ReasoningControl,
+        channel: Option<&str>,
+        absence: ChannelAbsence,
+    ) -> ReasoningState {
         resolve_reasoning(control, channel.map(str::to_string), false, "wire", absence)
     }
 
@@ -3134,16 +3234,28 @@ mod tests {
         let text = Some("abcde");
         for absence in [MeansNoReasoning, MeansUnknown] {
             // Row `Default`, channel with text: measured.
-            assert!(matches!(cell(Default, text, absence), ReasoningState::Measured { chars: 5, .. }));
+            assert!(matches!(
+                cell(Default, text, absence),
+                ReasoningState::Measured { chars: 5, .. }
+            ));
             // Row `Disabled`: text means the control was NOT honoured; empty means it was.
             assert!(matches!(
                 cell(Disabled, text, absence),
                 ReasoningState::Unsupported { chars: Some(5), ref backend, .. } if backend == "wire"
             ));
-            assert!(matches!(cell(Disabled, Some(""), absence), ReasoningState::Measured { chars: 0, .. }));
-            assert!(matches!(cell(Disabled, None, absence), ReasoningState::Measured { chars: 0, .. }));
+            assert!(matches!(
+                cell(Disabled, Some(""), absence),
+                ReasoningState::Measured { chars: 0, .. }
+            ));
+            assert!(matches!(
+                cell(Disabled, None, absence),
+                ReasoningState::Measured { chars: 0, .. }
+            ));
             // Row `Enabled`: text means it worked; nothing came means it was asked and did not come.
-            assert!(matches!(cell(Enabled, text, absence), ReasoningState::Measured { chars: 5, .. }));
+            assert!(matches!(
+                cell(Enabled, text, absence),
+                ReasoningState::Measured { chars: 5, .. }
+            ));
             assert!(matches!(
                 cell(Enabled, Some(""), absence),
                 ReasoningState::Unsupported { chars: Some(0), .. }
@@ -3161,16 +3273,30 @@ mod tests {
     #[test]
     fn default_with_an_absent_channel_is_a_measured_zero_natively_and_not_measured_on_compat() {
         assert!(matches!(
-            cell(ReasoningControl::Default, None, ChannelAbsence::MeansNoReasoning),
-            ReasoningState::Measured { chars: 0, text: None }
+            cell(
+                ReasoningControl::Default,
+                None,
+                ChannelAbsence::MeansNoReasoning
+            ),
+            ReasoningState::Measured {
+                chars: 0,
+                text: None
+            }
         ));
         assert_eq!(
-            cell(ReasoningControl::Default, None, ChannelAbsence::MeansUnknown),
+            cell(
+                ReasoningControl::Default,
+                None,
+                ChannelAbsence::MeansUnknown
+            ),
             ReasoningState::NotMeasured
         );
         // An EMPTY but present channel is a measurement on both wires — asserted under BOTH
         // absence policies, so the asymmetry is pinned to `None` alone.
-        for absence in [ChannelAbsence::MeansNoReasoning, ChannelAbsence::MeansUnknown] {
+        for absence in [
+            ChannelAbsence::MeansNoReasoning,
+            ChannelAbsence::MeansUnknown,
+        ] {
             assert!(matches!(
                 cell(ReasoningControl::Default, Some(""), absence),
                 ReasoningState::Measured { chars: 0, .. }
@@ -3181,10 +3307,25 @@ mod tests {
     /// The trace travels only when opted in, and only when there is one.
     #[test]
     fn the_trace_is_carried_only_when_opted_in() {
-        let with = resolve_reasoning(ReasoningControl::Disabled, Some("t".into()), true, "wire", ChannelAbsence::MeansUnknown);
+        let with = resolve_reasoning(
+            ReasoningControl::Disabled,
+            Some("t".into()),
+            true,
+            "wire",
+            ChannelAbsence::MeansUnknown,
+        );
         assert!(matches!(with, ReasoningState::Unsupported { text: Some(ref t), .. } if t == "t"));
-        let without = resolve_reasoning(ReasoningControl::Disabled, Some("t".into()), false, "wire", ChannelAbsence::MeansUnknown);
-        assert!(matches!(without, ReasoningState::Unsupported { text: None, .. }));
+        let without = resolve_reasoning(
+            ReasoningControl::Disabled,
+            Some("t".into()),
+            false,
+            "wire",
+            ChannelAbsence::MeansUnknown,
+        );
+        assert!(matches!(
+            without,
+            ReasoningState::Unsupported { text: None, .. }
+        ));
     }
 
     // -- RetryProvider delegation tests --

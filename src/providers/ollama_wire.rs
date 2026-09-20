@@ -35,9 +35,11 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 use crate::error::ProviderError;
-use crate::provider::{
-    Completion, CompletionTelemetry, FinishReason, ReasoningControl, ReasoningState,
-};
+use crate::provider::{Completion, CompletionTelemetry, FinishReason, ReasoningControl};
+// Only the tests below match on the resolved state directly; production code here only
+// builds a `ReasoningState` through `resolve_reasoning`, never names the type itself.
+#[cfg(test)]
+use crate::provider::ReasoningState;
 
 /// Whether this response is the fingerprint of a **defect in this crate**,
 /// never of the model.
@@ -156,12 +158,14 @@ pub(crate) struct NativeOptions {
 /// * `stream` is **always explicit**, never omitted: `/api/chat` streams by
 ///   **default** when the field is absent, and this crate reads a single
 ///   buffered body (`read_verdict_body`), not a stream.
-/// * `think` is only present on the wire when the caller asked for
-///   [`ReasoningControl::Disabled`]. [`ReasoningControl::Default`] means "say
-///   nothing", never "say `true`" — a crate that started asserting a control
-///   nobody asked for would change behaviour for every existing consumer who
-///   never mentioned reasoning. `#[serde(skip_serializing_if = "Option::is_none")]`
-///   is what keeps the field off the wire in that case.
+/// * `think` reflects the three positions of [`ReasoningControl`]:
+///   [`ReasoningControl::Disabled`] puts `Some(false)` on the wire,
+///   [`ReasoningControl::Enabled`] puts `Some(true)`, and
+///   [`ReasoningControl::Default`] puts nothing at all — never "say `true`" —
+///   a crate that started asserting a control nobody asked for would change
+///   behaviour for every existing consumer who never mentioned reasoning.
+///   `#[serde(skip_serializing_if = "Option::is_none")]` is what keeps the
+///   field off the wire in that case.
 #[derive(Debug, Serialize)]
 pub(crate) struct NativeRequest {
     pub(crate) model: String,
@@ -184,9 +188,10 @@ impl NativeRequest {
     ///   `options.num_predict` at this boundary.
     /// * `temperature` — sampling temperature, translated to
     ///   `options.temperature`.
-    /// * `reasoning` — whether to ask the backend to skip its reasoning
-    ///   channel. Only [`ReasoningControl::Disabled`] puts a field on the
-    ///   wire; [`ReasoningControl::Default`] puts nothing.
+    /// * `reasoning` — which of the three positions to ask the backend for:
+    ///   [`ReasoningControl::Disabled`] puts `think: false` on the wire,
+    ///   [`ReasoningControl::Enabled`] puts `think: true`, and
+    ///   [`ReasoningControl::Default`] puts nothing at all.
     ///
     /// # Returns
     ///
@@ -198,6 +203,14 @@ impl NativeRequest {
         temperature: f64,
         reasoning: ReasoningControl,
     ) -> Self {
+        // Exhaustive and without a catch-all on purpose: a fourth position added to
+        // `ReasoningControl` must fail to compile here rather than silently fall through to
+        // `Default`'s "say nothing" — `matches!` would give it exactly that catch-all.
+        let think = match reasoning {
+            ReasoningControl::Default => None,
+            ReasoningControl::Disabled => Some(false),
+            ReasoningControl::Enabled => Some(true),
+        };
         Self {
             model: model.to_string(),
             messages,
@@ -207,8 +220,7 @@ impl NativeRequest {
                 num_predict: max_tokens,
                 temperature,
             },
-            // `Default` says NOTHING on the wire; only `Disabled` does.
-            think: matches!(reasoning, ReasoningControl::Disabled).then_some(false),
+            think,
         }
     }
 }
@@ -268,6 +280,8 @@ impl NativeResponse {
     /// * `trace` — whether the caller opted into carrying the reasoning
     ///   trace's **text**, not just its length
     ///   ([`CompletionConfig::reasoning_trace`](crate::provider::CompletionConfig::reasoning_trace)).
+    /// * `control` — which [`ReasoningControl`] position was asked for, resolved against what
+    ///   `thinking` reports **before** the trace is read: see the note below.
     ///
     /// # Returns
     ///
@@ -294,6 +308,7 @@ impl NativeResponse {
         self,
         cap: u32,
         trace: bool,
+        control: ReasoningControl,
     ) -> Result<Completion, ProviderError> {
         let NativeResponse {
             message,
@@ -308,31 +323,30 @@ impl NativeResponse {
         // fix rather than an accident of style. Built after it, the branch returned an error
         // that had thrown away `thinking` -- so on the ONE failure this release exists to
         // diagnose, the report named the cut and lost the measurement that explains it.
-        // A MEASURED zero, not `NotMeasured`, and the asymmetry with the compat path is
-        // deliberate. On THIS wire the crate did look at a channel it knows how to read: the
-        // field appears whenever there is reasoning to report (fixture `native-N2`) and is
-        // omitted when there is none (`native-N1`, `N3`, `N4`). So its absence means the model
-        // did not reason — a real zero — rather than "nobody could tell".
+        //
+        // `resolve_reasoning` reads the CONTROL before the trace: what came back is read in the
+        // light of what was asked. Under `Default` an absent channel is a measured zero rather
+        // than `NotMeasured` -- the shared function's `ChannelAbsence::MeansNoReasoning` policy
+        // for this wire. The registry HAD the measurement since 4.0.0 (`record_attempt`); the
+        // `Display` of `EmptyCompletion` is what did not print it -- that gap is closed
+        // elsewhere, not by this function.
         //
         // Stated as a CONTRACT this crate depends on, not as a fact about the world: it was
         // read off one daemon's captures (Ollama 0.32.13). A version that stopped emitting
         // `thinking` for a model that did reason would make this report a measured zero for
-        // something never measured — the one thing `NotMeasured` exists to prevent. The
-        // fixtures are what pin it: if the shape changes, they are what has to change first.
+        // something never measured. The fixtures are what pin it: if the shape changes, they are
+        // what has to change first.
         //
         // The compat path keeps `NotMeasured` for the same reason read the other way: that wire
         // is spoken by backends that differ on whether they report the channel at all, so
         // absence there is genuinely ambiguous and must not be reported as a measurement.
-        let reasoning = match thinking {
-            Some(s) => ReasoningState::Measured {
-                chars: s.chars().count(),
-                text: trace.then_some(s),
-            },
-            None => ReasoningState::Measured {
-                chars: 0,
-                text: None,
-            },
-        };
+        let reasoning = crate::provider::resolve_reasoning(
+            control,
+            thinking,
+            trace,
+            "ollama",
+            crate::provider::ChannelAbsence::MeansNoReasoning,
+        );
         let mut telemetry = CompletionTelemetry::unmeasured().with_reasoning(reasoning);
         if let Some(f) = done_reason.clone() {
             telemetry = telemetry.with_finish(f);
@@ -612,8 +626,14 @@ mod tests {
         assert!(body(ReasoningControl::Default).get("think").is_none());
         assert_eq!(body(ReasoningControl::Disabled)["think"], false);
         // Exactly the same key set for Default as 4.1.0 produced: five keys minus `think`.
-        assert_eq!(body(ReasoningControl::Default).as_object().unwrap().len(), 4);
-        assert_eq!(body(ReasoningControl::Enabled).as_object().unwrap().len(), 5);
+        assert_eq!(
+            body(ReasoningControl::Default).as_object().unwrap().len(),
+            4
+        );
+        assert_eq!(
+            body(ReasoningControl::Enabled).as_object().unwrap().len(),
+            5
+        );
     }
 
     // -- Task 7: the success response ----------------------------------------
