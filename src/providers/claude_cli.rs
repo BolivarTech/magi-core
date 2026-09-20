@@ -1704,6 +1704,26 @@ mod tests {
         );
     }
 
+    /// Mirror of the `Disabled` test above, for `Enabled`: the CLI exposes no flag for its
+    /// reasoning channel in either direction, so both positions are declared the same way
+    /// rather than one of them silently reporting as though it worked.
+    #[test]
+    fn the_cli_provider_declares_unsupported_when_the_caller_enables_reasoning() {
+        use crate::provider::ReasoningState;
+
+        let raw = r#"{"is_error":false,"result":"hi"}"#;
+        let out =
+            super::parse_completion(raw, ReasoningControl::Enabled).expect("valid envelope parses");
+        assert!(
+            matches!(
+                out.telemetry.reasoning,
+                ReasoningState::Unsupported { ref backend, .. } if backend == "anthropic-cli"
+            ),
+            "expected Unsupported{{backend: \"anthropic-cli\"}}, got {:?}",
+            out.telemetry.reasoning
+        );
+    }
+
     /// The other half of C-8: nothing asked, nothing declared.
     #[test]
     fn the_cli_provider_declares_nothing_when_reasoning_control_is_default() {
