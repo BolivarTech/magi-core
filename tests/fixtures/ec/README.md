@@ -34,6 +34,8 @@ guard**. Adding an artifact here means adding the test that reads it in the same
 | `resp-H.json` | compat | `stop` | `message.reasoning` present, content 1898 chars |
 | `native-think-false-nonthinking-local.json` | native | `stop` | `think:false` on a model with NO thinking capability, **local** |
 | `native-think-false-nonthinking-cloud.json` | native | `stop` | the same, **cloud-routed** |
+| `native-think-false-gpt-oss.json` | native | `stop` | `think:false` **ignored** by `gpt-oss:120b` — `message.thinking` present, 168 chars |
+| `native-think-true-no-channel-mistral.json` | native | `stop` | `think:true` asked of `mistral-large-3:675b`, which has no reasoning channel — `message.thinking` absent |
 
 `native-N2.json` is a **truncated** success rather than a plain one — its `done_reason` is
 `length`. Worth stating, because a test reaching for "a native success carrying thinking" would
@@ -84,3 +86,14 @@ and native behaving differently, and cloud routing is not local routing.
 
 They are kept as fixtures rather than as a note in a review log for the reason every other file
 here is kept: a guarantee that depends on a live backend is a guarantee that stops being checked.
+
+## The two `Enabled`/`Unsupported` captures (Task 2, 4.2.0)
+
+`native-think-false-gpt-oss.json` and `native-think-true-no-channel-mistral.json` capture the two
+symmetric ways a control can go unhonoured: a model that reasons regardless of `think: false`
+(E-8), and a model with no reasoning channel at all asked to switch one on with `think: true`
+(E-10b). Captured 2026-09-20 against a live daemon, no MAGI in flight.
+
+**R-35 redaction, satisfied vacuously.** The native response carries no identifying fields beyond
+`created_at`, the duration and the token counters — no URL, no credential, nothing the redaction
+rule exists to strip. Verbatim, unedited.

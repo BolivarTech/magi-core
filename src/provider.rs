@@ -3119,6 +3119,74 @@ mod tests {
         assert!(err.to_string().contains("budgeted"), "{err}");
     }
 
+    // ---- Task 2 (4.2.0): the shared reasoning resolution table ----
+
+    fn cell(control: ReasoningControl, channel: Option<&str>, absence: ChannelAbsence) -> ReasoningState {
+        resolve_reasoning(control, channel.map(str::to_string), false, "wire", absence)
+    }
+
+    /// The SIX cells of the resolution table, for each of the two absence policies. The control
+    /// resolves BEFORE the trace: what came back is read in the light of what was asked.
+    #[test]
+    fn the_resolution_table_has_six_cells_and_the_control_resolves_before_the_trace() {
+        use ChannelAbsence::*;
+        use ReasoningControl::*;
+        let text = Some("abcde");
+        for absence in [MeansNoReasoning, MeansUnknown] {
+            // Row `Default`, channel with text: measured.
+            assert!(matches!(cell(Default, text, absence), ReasoningState::Measured { chars: 5, .. }));
+            // Row `Disabled`: text means the control was NOT honoured; empty means it was.
+            assert!(matches!(
+                cell(Disabled, text, absence),
+                ReasoningState::Unsupported { chars: Some(5), ref backend, .. } if backend == "wire"
+            ));
+            assert!(matches!(cell(Disabled, Some(""), absence), ReasoningState::Measured { chars: 0, .. }));
+            assert!(matches!(cell(Disabled, None, absence), ReasoningState::Measured { chars: 0, .. }));
+            // Row `Enabled`: text means it worked; nothing came means it was asked and did not come.
+            assert!(matches!(cell(Enabled, text, absence), ReasoningState::Measured { chars: 5, .. }));
+            assert!(matches!(
+                cell(Enabled, Some(""), absence),
+                ReasoningState::Unsupported { chars: Some(0), .. }
+            ));
+            assert!(matches!(
+                cell(Enabled, None, absence),
+                ReasoningState::Unsupported { chars: Some(0), .. }
+            ));
+        }
+    }
+
+    /// The asymmetry is DELIBERATE and this test's name says so: on the native wire an absent
+    /// channel means "the model did not reason" (a fixture contract), on the compat wire it is
+    /// ambiguous. A refactor that "unifies" the two rows must turn this red.
+    #[test]
+    fn default_with_an_absent_channel_is_a_measured_zero_natively_and_not_measured_on_compat() {
+        assert!(matches!(
+            cell(ReasoningControl::Default, None, ChannelAbsence::MeansNoReasoning),
+            ReasoningState::Measured { chars: 0, text: None }
+        ));
+        assert_eq!(
+            cell(ReasoningControl::Default, None, ChannelAbsence::MeansUnknown),
+            ReasoningState::NotMeasured
+        );
+        // An EMPTY but present channel is a measurement on both wires — asserted under BOTH
+        // absence policies, so the asymmetry is pinned to `None` alone.
+        for absence in [ChannelAbsence::MeansNoReasoning, ChannelAbsence::MeansUnknown] {
+            assert!(matches!(
+                cell(ReasoningControl::Default, Some(""), absence),
+                ReasoningState::Measured { chars: 0, .. }
+            ));
+        }
+    }
+
+    /// The trace travels only when opted in, and only when there is one.
+    #[test]
+    fn the_trace_is_carried_only_when_opted_in() {
+        let with = resolve_reasoning(ReasoningControl::Disabled, Some("t".into()), true, "wire", ChannelAbsence::MeansUnknown);
+        assert!(matches!(with, ReasoningState::Unsupported { text: Some(ref t), .. } if t == "t"));
+        let without = resolve_reasoning(ReasoningControl::Disabled, Some("t".into()), false, "wire", ChannelAbsence::MeansUnknown);
+        assert!(matches!(without, ReasoningState::Unsupported { text: None, .. }));
+    }
+
     // -- RetryProvider delegation tests --
 
     /// RetryProvider wraps inner provider and delegates name().

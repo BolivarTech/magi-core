@@ -451,6 +451,10 @@ mod tests {
         include_str!("../../tests/fixtures/ec/native-think-false-nonthinking-local.json");
     const FIX_THINK_CLOUD: &str =
         include_str!("../../tests/fixtures/ec/native-think-false-nonthinking-cloud.json");
+    const FIX_GPT_OSS_THINK_FALSE: &str =
+        include_str!("../../tests/fixtures/ec/native-think-false-gpt-oss.json");
+    const FIX_MISTRAL_THINK_TRUE: &str =
+        include_str!("../../tests/fixtures/ec/native-think-true-no-channel-mistral.json");
 
     /// Builds a minimal native success body carrying only `done_reason`, empty
     /// content and no counters — enough to exercise `done_reason` parsing in
@@ -598,6 +602,20 @@ mod tests {
         );
     }
 
+    /// E-10 (request half): `Enabled` puts `think: true`; the other two stay byte-identical.
+    #[test]
+    fn the_three_controls_serialise_to_true_absent_and_false() {
+        let body = |c: ReasoningControl| {
+            serde_json::to_value(NativeRequest::new("m", vec![], 4, 0.0, c)).unwrap()
+        };
+        assert_eq!(body(ReasoningControl::Enabled)["think"], true);
+        assert!(body(ReasoningControl::Default).get("think").is_none());
+        assert_eq!(body(ReasoningControl::Disabled)["think"], false);
+        // Exactly the same key set for Default as 4.1.0 produced: five keys minus `think`.
+        assert_eq!(body(ReasoningControl::Default).as_object().unwrap().len(), 4);
+        assert_eq!(body(ReasoningControl::Enabled).as_object().unwrap().len(), 5);
+    }
+
     // -- Task 7: the success response ----------------------------------------
 
     #[test]
@@ -642,7 +660,9 @@ mod tests {
         // this fixture, not N2, that exercises the telemetry-carrying branch of
         // `into_completion`.
         let n1: NativeResponse = serde_json::from_str(FIX_N1).unwrap();
-        let c = n1.into_completion(16_384, false).unwrap();
+        let c = n1
+            .into_completion(16_384, false, ReasoningControl::Default)
+            .unwrap();
         assert!(!c.text.is_empty());
         assert_eq!(c.telemetry.finish, Some(FinishReason::Stop));
         assert_eq!(c.telemetry.completion_tokens, Some(6800));
@@ -683,13 +703,17 @@ mod tests {
         .to_string();
 
         let without_trace: NativeResponse = serde_json::from_str(&body).unwrap();
-        let c = without_trace.into_completion(16_384, false).unwrap();
+        let c = without_trace
+            .into_completion(16_384, false, ReasoningControl::Default)
+            .unwrap();
         assert!(
             matches!(c.telemetry.reasoning, ReasoningState::Measured { chars, text: None } if chars == "reasoning text".chars().count())
         );
 
         let with_trace: NativeResponse = serde_json::from_str(&body).unwrap();
-        let c = with_trace.into_completion(16_384, true).unwrap();
+        let c = with_trace
+            .into_completion(16_384, true, ReasoningControl::Default)
+            .unwrap();
         assert!(matches!(
             c.telemetry.reasoning,
             ReasoningState::Measured { text: Some(t), .. } if t == "reasoning text"
@@ -716,7 +740,7 @@ mod tests {
                 serde_json::from_str(raw).unwrap_or_else(|e| panic!("{what} fixture parses: {e}"));
             assert_eq!(r.done_reason, Some(FinishReason::Stop), "{what}");
             let completion = r
-                .into_completion(4_096, false)
+                .into_completion(4_096, false, ReasoningControl::Default)
                 .unwrap_or_else(|e| panic!("{what} must be a success, got {e:?}"));
             assert!(
                 !completion.text.trim().is_empty(),
@@ -733,6 +757,92 @@ mod tests {
                 completion.telemetry.reasoning
             );
         }
+    }
+
+    /// E-8: `gpt-oss:120b` ignores `think: false` — the capture carries `message.thinking`
+    /// anyway. Under `Disabled` that is `Unsupported`, and the length that came back is the
+    /// proof. Under `Default` the same body is a plain measurement.
+    #[test]
+    fn a_control_the_model_ignored_is_declared_unsupported_on_the_native_wire() {
+        let expected = serde_json::from_str::<serde_json::Value>(FIX_GPT_OSS_THINK_FALSE).unwrap()
+            ["message"]["thinking"]
+            .as_str()
+            .expect("the capture carries a thinking channel")
+            .chars()
+            .count();
+        assert!(expected > 0, "the fixture must show the ignored control");
+
+        let r: NativeResponse = serde_json::from_str(FIX_GPT_OSS_THINK_FALSE).unwrap();
+        let c = r
+            .into_completion(16_384, false, ReasoningControl::Disabled)
+            .unwrap();
+        assert_eq!(
+            c.telemetry.reasoning,
+            ReasoningState::Unsupported {
+                backend: "ollama".to_string(),
+                chars: Some(expected),
+                text: None
+            }
+        );
+
+        let r: NativeResponse = serde_json::from_str(FIX_GPT_OSS_THINK_FALSE).unwrap();
+        let c = r
+            .into_completion(16_384, false, ReasoningControl::Default)
+            .unwrap();
+        assert!(
+            matches!(c.telemetry.reasoning, ReasoningState::Measured { chars, .. } if chars == expected)
+        );
+    }
+
+    /// The other half of E-8: a body WITHOUT thinking under `Disabled` is the control working,
+    /// a real zero.
+    #[test]
+    fn disabled_with_no_thinking_is_a_measured_zero() {
+        let r: NativeResponse = serde_json::from_str(FIX_THINK_CLOUD).unwrap(); // `ollama_wire.rs:452`
+        let c = r
+            .into_completion(16_384, false, ReasoningControl::Disabled)
+            .unwrap();
+        assert_eq!(
+            c.telemetry.reasoning,
+            ReasoningState::Measured {
+                chars: 0,
+                text: None
+            }
+        );
+    }
+
+    /// E-10b: a model with no channel asked to reason says so — the symmetric case of E-8.
+    #[test]
+    fn a_backend_without_a_channel_declares_it_when_asked_to_reason() {
+        let r: NativeResponse = serde_json::from_str(FIX_MISTRAL_THINK_TRUE).unwrap();
+        let c = r
+            .into_completion(16_384, false, ReasoningControl::Enabled)
+            .unwrap();
+        assert_eq!(
+            c.telemetry.reasoning,
+            ReasoningState::Unsupported {
+                backend: "ollama".to_string(),
+                chars: Some(0),
+                text: None
+            }
+        );
+    }
+
+    /// `Default` is byte-identical to 4.1.0 on every existing fixture: N1 (no thinking) is a
+    /// measured zero, N2 (thinking present) is measured.
+    #[test]
+    fn default_keeps_the_four_one_zero_reading_on_the_captured_corpus() {
+        let n1: NativeResponse = serde_json::from_str(FIX_N1).unwrap();
+        assert_eq!(
+            n1.into_completion(16_384, false, ReasoningControl::Default)
+                .unwrap()
+                .telemetry
+                .reasoning,
+            ReasoningState::Measured {
+                chars: 0,
+                text: None
+            }
+        );
     }
 
     #[test]
@@ -769,7 +879,7 @@ mod tests {
         })
         .to_string();
         let r: NativeResponse = serde_json::from_str(&body).unwrap();
-        match r.into_completion(16_384, false) {
+        match r.into_completion(16_384, false, ReasoningControl::Default) {
             Err(ProviderError::EmptyCompletion { telemetry, cap }) => {
                 assert_eq!(cap, 16_384);
                 assert_eq!(telemetry.finish, Some(FinishReason::Length));
@@ -790,7 +900,7 @@ mod tests {
         // counters are PRESENT, so it is not our defect — it is the model saying
         // nothing. Mage-local and reversible, never an abort.
         let r: NativeResponse = serde_json::from_str(&native_empty_with_counters(0, 512)).unwrap();
-        match r.into_completion(16_384, false) {
+        match r.into_completion(16_384, false, ReasoningControl::Default) {
             Err(ProviderError::EmptyCompletion { cap, .. }) => assert_eq!(cap, 16_384),
             other => panic!("expected EmptyCompletion, got {other:?}"),
         }
@@ -803,7 +913,7 @@ mod tests {
         // fixture is the fingerprint's positive case.
         let load: NativeResponse = serde_json::from_str(FIX_LOAD).unwrap();
         assert!(matches!(
-            load.into_completion(16_384, false),
+            load.into_completion(16_384, false, ReasoningControl::Default),
             Err(ProviderError::NoGeneration { .. })
         ));
     }
