@@ -732,6 +732,12 @@ fn elided(text: &Option<String>) -> String {
 /// there was reasoning to report, so its absence means the model did not reason — a real zero;
 /// on the OpenAI-compatible wire backends differ on whether they report the channel at all, so
 /// absence is ambiguous and must not be reported as a measurement.
+///
+/// Gated: both wires that read it — native (feature `ollama`, which implies this one) and
+/// OpenAI-compatible (feature `openai-compat`) — live behind this feature. A default build has
+/// neither, and a helper compiled where nothing calls it is dead weight the linter is right to
+/// name, same reasoning as [`ReasoningState::measurement`]'s own gate.
+#[cfg(feature = "openai-compat")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChannelAbsence {
     /// Absent means "the model did not reason": `Measured { chars: 0 }`.
@@ -760,6 +766,10 @@ pub(crate) enum ChannelAbsence {
 /// | `Default`  | `Measured { chars: n, text: trace.then(s) }`     | `Measured { chars: 0, text: None }`               | `MeansNoReasoning` ⇒ `Measured { chars: 0, text: None }` · `MeansUnknown` ⇒ `NotMeasured` |
 /// | `Disabled` | `Unsupported { backend, chars: Some(n), text: trace.then(s) }` — the control was NOT honoured | `Measured { chars: 0, text: None }` — it worked | `Measured { chars: 0, text: None }` — it worked                                  |
 /// | `Enabled`  | `Measured { chars: n, text: trace.then(s) }` — it worked | `Unsupported { backend, chars: Some(0), text: None }` — asked, nothing came | `Unsupported { backend, chars: Some(0), text: None }` — asked, nothing came |
+///
+/// Gated on `openai-compat` for the same reason as [`ChannelAbsence`]: both callers live behind
+/// it, so a default build has none.
+#[cfg(feature = "openai-compat")]
 pub(crate) fn resolve_reasoning(
     control: ReasoningControl,
     channel: Option<String>,
@@ -3216,7 +3226,10 @@ mod tests {
     }
 
     // ---- Task 2 (4.2.0): the shared reasoning resolution table ----
+    // Gated with the items under test (`ChannelAbsence`/`resolve_reasoning`, both behind
+    // `openai-compat`): a default build has neither the type nor the helper to call.
 
+    #[cfg(feature = "openai-compat")]
     fn cell(
         control: ReasoningControl,
         channel: Option<&str>,
@@ -3227,6 +3240,7 @@ mod tests {
 
     /// The SIX cells of the resolution table, for each of the two absence policies. The control
     /// resolves BEFORE the trace: what came back is read in the light of what was asked.
+    #[cfg(feature = "openai-compat")]
     #[test]
     fn the_resolution_table_has_six_cells_and_the_control_resolves_before_the_trace() {
         use ChannelAbsence::*;
@@ -3270,6 +3284,7 @@ mod tests {
     /// The asymmetry is DELIBERATE and this test's name says so: on the native wire an absent
     /// channel means "the model did not reason" (a fixture contract), on the compat wire it is
     /// ambiguous. A refactor that "unifies" the two rows must turn this red.
+    #[cfg(feature = "openai-compat")]
     #[test]
     fn default_with_an_absent_channel_is_a_measured_zero_natively_and_not_measured_on_compat() {
         assert!(matches!(
@@ -3305,6 +3320,7 @@ mod tests {
     }
 
     /// The trace travels only when opted in, and only when there is one.
+    #[cfg(feature = "openai-compat")]
     #[test]
     fn the_trace_is_carried_only_when_opted_in() {
         let with = resolve_reasoning(
