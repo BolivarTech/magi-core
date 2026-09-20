@@ -3049,6 +3049,40 @@ mod tests {
         );
     }
 
+    // ---- Task 1 (4.2.0): ReasoningControl::Enabled + its serde tags ----
+
+    /// The casing of a public enum freezes at tag time; `4.0.0` shipped a `rename_all` that no
+    /// test looked at. These three literals are the contract a consumer of the report parses.
+    #[test]
+    fn reasoning_control_serializes_to_its_three_kebab_case_tags() {
+        for (control, tag) in [
+            (ReasoningControl::Default, "\"default\""),
+            (ReasoningControl::Disabled, "\"disabled\""),
+            (ReasoningControl::Enabled, "\"enabled\""),
+        ] {
+            assert_eq!(serde_json::to_string(&control).unwrap(), tag);
+            let back: ReasoningControl = serde_json::from_str(tag).unwrap();
+            assert_eq!(back, control);
+        }
+    }
+
+    /// DECIDED, not inherited from the derive: an unknown tag is a deserialization ERROR.
+    ///
+    /// Forward-compat cliff, stated where the next developer adding a variant will read it:
+    /// a `4.3.0` report carrying a control this version does not know fails to parse as a
+    /// whole `CompletionRecord`. A `#[serde(other)]` here would be theatre — the neighbouring
+    /// field `CompletionRecord.reasoning` is a `ReasoningState` with no catch-all, so the same
+    /// record would still fail on it — and mapping unknown to `Default` would turn "a control
+    /// this version does not know" into "the caller asked for Default", a hidden rule. The
+    /// forward-compat of `CompletionRecord` as a WHOLE is one decision, deferred to the next
+    /// major (backlog item: "CompletionRecord forward-compat"), never taken per field.
+    #[test]
+    fn an_unknown_reasoning_control_tag_is_a_deserialization_error() {
+        let err = serde_json::from_str::<ReasoningControl>("\"budgeted\"")
+            .expect_err("an unknown tag must not deserialize");
+        assert!(err.to_string().contains("budgeted"), "{err}");
+    }
+
     // -- RetryProvider delegation tests --
 
     /// RetryProvider wraps inner provider and delegates name().

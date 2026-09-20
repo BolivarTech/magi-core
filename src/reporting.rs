@@ -8,7 +8,7 @@ use std::fmt;
 use std::fmt::Write;
 
 use crate::consensus::{Condition, ConsensusResult, DedupFinding, Dissent};
-use crate::provider::{CompletionTelemetry, FinishReason, ReasoningState};
+use crate::provider::{CompletionTelemetry, FinishReason, ReasoningControl, ReasoningState};
 use crate::rotation::{AgentRotation, CandidateEligibility};
 use crate::schema::{AgentName, AgentOutput, Mode};
 use crate::verdict_markers::ExtractionFailureCause;
@@ -3594,6 +3594,40 @@ mod tests {
                 text: None
             }
         );
+    }
+
+    // ---------------------------------------------------------------------
+    // Task 1 (4.2.0) — `CompletionRecord.control` and the forward-compat cliff
+    // seen from the RECORD, not just from the enum.
+    // ---------------------------------------------------------------------
+
+    /// The cliff at the record level: a report from a newer crate carrying a control this
+    /// version does not know fails to parse as a whole record — the decided behaviour, so a
+    /// consumer on an older version learns it from a test and not from production.
+    #[test]
+    fn a_record_with_an_unknown_control_fails_to_parse_as_a_whole() {
+        let newer = r#"{"model":"m","cap":16384,"finish":null,"completion_tokens":null,
+                        "prompt_tokens":null,"reasoning":"NotMeasured","control":"budgeted"}"#;
+        assert!(serde_json::from_str::<CompletionRecord>(newer).is_err());
+    }
+
+    #[test]
+    fn a_completion_record_carries_the_control_that_was_asked_for() {
+        let r = CompletionRecord::new("m".to_string(), 16_384)
+            .with_control(ReasoningControl::Disabled);
+        assert_eq!(r.control, ReasoningControl::Disabled);
+        let json = serde_json::to_value(&r).unwrap();
+        assert_eq!(json["control"], "disabled");
+    }
+
+    /// A report written by `4.1.0` has no `control` key; reading it must not fail, and the
+    /// only honest value for "nobody recorded it" is the crate's own default control.
+    #[test]
+    fn a_record_without_control_reads_back_as_default() {
+        let old = r#"{"model":"m","cap":16384,"finish":null,"completion_tokens":null,
+                      "prompt_tokens":null,"reasoning":"NotMeasured"}"#;
+        let r: CompletionRecord = serde_json::from_str(old).expect("old records still parse");
+        assert_eq!(r.control, ReasoningControl::Default);
     }
 
     #[test]

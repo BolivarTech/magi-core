@@ -1433,6 +1433,28 @@ mod tests {
         );
     }
 
+    /// #14 (a): the provider sends no switch, so BOTH positions are declared.
+    #[test]
+    fn the_provider_declares_unsupported_when_the_caller_enables_reasoning() {
+        use crate::provider::ReasoningState;
+        let json = r#"{"content":[{"type":"text","text":"hi"}]}"#;
+        let out = super::ClaudeProvider::parse_completion(
+            json,
+            super::ReasoningControl::Enabled,
+            4096,
+            false,
+        )
+        .expect("valid body parses");
+        assert!(
+            matches!(
+                out.telemetry.reasoning,
+                ReasoningState::Unsupported { ref backend, chars: None, .. } if backend == "anthropic"
+            ),
+            "got {:?}",
+            out.telemetry.reasoning
+        );
+    }
+
     /// The other half of C-8: with nothing asked, nothing is declared. What pins
     /// that here is the FIXTURE, which carries no `thinking` block — so nothing
     /// was seen, and nothing-seen must be `NotMeasured`, never

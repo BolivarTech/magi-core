@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use crate::agent::{Agent, AgentFactory};
 use crate::consensus::{ConsensusConfig, ConsensusEngine};
 use crate::error::{ExternalErrorKind, MagiError, ProviderError};
-use crate::provider::{Completion, CompletionConfig, LlmProvider};
+use crate::provider::{Completion, CompletionConfig, LlmProvider, ReasoningControl};
 use crate::reporting::{
     CompletionRecord, ExtractionFailure, InputSize, MagiReport, ReportConfig, ReportFormatter,
     TOKENS_PER_BYTE_DIVISOR, estimate_tokens,
@@ -7562,6 +7562,29 @@ mod tests {
             })),
         );
         assert!(records.is_empty());
+    }
+
+    /// Every arm records the control — the successful one, the empty completion, the other
+    /// failures and the timeout — so a report can say what was asked of a seat that measured
+    /// nothing. "Default for failures" would claim nobody asked, on the attempts where the
+    /// question matters most.
+    #[test]
+    fn record_attempt_stamps_the_requested_control_on_every_arm() {
+        let ok: Result<Result<Completion, ProviderError>, tokio::time::error::Elapsed> =
+            Ok(Ok(Completion::new("v".to_string())));
+        let empty = Ok(Err(ProviderError::EmptyCompletion {
+            telemetry: crate::provider::CompletionTelemetry::unmeasured(),
+            cap: 16_384,
+        }));
+        let other = Ok(Err(ProviderError::Timeout {
+            message: "t".to_string(),
+        }));
+        let mut records = Vec::new();
+        for outcome in [&ok, &empty, &other] {
+            record_attempt(&mut records, "m", 16_384, ReasoningControl::Enabled, outcome);
+        }
+        assert_eq!(records.len(), 3);
+        assert!(records.iter().all(|r| r.control == ReasoningControl::Enabled));
     }
 
     #[tokio::test]

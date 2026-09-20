@@ -1159,6 +1159,22 @@ mod tests {
         }
     }
 
+    // E-10c, the half that does not need `ReasoningSpelling` yet.
+    /// Without a declared spelling `Enabled` is exactly `Disabled`: nothing on the wire, and
+    /// `Unsupported` declared — the provider never asked, so it cannot claim the control took.
+    #[test]
+    fn enabled_without_a_declared_spelling_is_declared_unsupported_like_disabled() {
+        let r: OpenAiResponse = serde_json::from_str(FIX_H).expect("fixture parses");
+        let c = r
+            .into_completion(16_384, false, ReasoningControl::Enabled)
+            .expect("content is present");
+        assert!(matches!(
+            c.telemetry.reasoning,
+            ReasoningState::Unsupported { ref backend, chars: Some(3535), .. }
+                if backend == "openai-compatible"
+        ));
+    }
+
     #[test]
     fn into_completion_carries_the_telemetry_of_a_real_success() {
         let r: OpenAiResponse = serde_json::from_str(FIX_H).expect("fixture parses");
