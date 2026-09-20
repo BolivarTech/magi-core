@@ -540,6 +540,52 @@ the checklist.
 
 The probe reads the context window from `POST /api/show` and the weights digest from `GET /api/tags`. Providers without a probe, such as the Claude API or a generic OpenAI-compatible endpoint, have no window or digest measurement and are trusted by their declared `Lineage`.
 
+### Declaring a reasoning spelling for the OpenAI-compatible provider
+
+`ReasoningControl::Disabled` and `ReasoningControl::Enabled` put nothing on the
+`OpenAiCompatibleProvider` wire by default — the vocabulary for switching a backend's reasoning
+channel is not standardized across the OpenAI-compatible ecosystem, and this crate never guesses
+it. Call `with_reasoning_spelling` to declare the grammar your pinned model was measured to
+accept:
+
+```rust
+use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
+use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider, ReasoningSpelling};
+
+let provider = OpenAiCompatibleProvider::with_dialect(
+    "https://openrouter.ai/api/v1",
+    "openai/gpt-oss-120b",
+    Some("sk-...".into()),
+    Dialect::MaxTokens,
+    DEFAULT_CLIENT_TIMEOUT,
+)
+.expect("valid url")
+.with_reasoning_spelling(ReasoningSpelling::EffortNone);
+```
+
+Measurements (2026-09-20):
+
+| Backend | Measured honouring spelling |
+|---|---|
+| Ollama `/v1` | `reasoning_effort: "none"` |
+| OpenRouter | `reasoning_effort: "none"` and `reasoning: { "enabled": bool }` |
+| gpt-5 | `reasoning_effort: "minimal"` (rejects `"none"`) |
+| gpt-5.4 / gpt-5.6 | `reasoning_effort: "none"` (reject `"minimal"`) |
+| gpt-6 | neither (`"low"` is its floor) |
+| gpt-4.x | rejects the field entirely |
+
+Without a call to `with_reasoning_spelling`, `Disabled` and `Enabled` still put nothing on the
+wire and the telemetry reports `ReasoningState::Unsupported` — the crate is honest about not
+having attempted the control, rather than guessing a spelling and risking the paragraph below.
+
+**A wrong declaration condemns the lineage for all three seats, not just the one that asked.** A
+spelling the pinned model rejects comes back as HTTP 400, and this crate reads any non-2xx status
+as `Http`, which is `Transport` — run-wide, the same class of failure as a network outage. It is
+never negotiated or retried under a different spelling. For example, declaring `EffortNone`
+against `gpt-5-nano` returns `400 unsupported_value: "does not support 'none' with this model.
+Supported values are: 'minimal', 'low', 'medium', and 'high'"`. Verify the spelling against the
+model you have pinned before declaring it.
+
 ## Credentials in a provider URL
 
 A `base_url` may carry credentials as userinfo (`https://user:pass@host/v1`) or as a query

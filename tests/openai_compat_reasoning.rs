@@ -284,7 +284,10 @@ async fn enabled_under_an_effort_spelling_puts_nothing_on_the_wire_and_declares_
     .with_reasoning_spelling(ReasoningSpelling::EffortNone);
 
     let cfg = CompletionConfig::default().with_reasoning(ReasoningControl::Enabled);
-    let out = provider.complete("s", "u", &cfg).await.expect("the canned body parses");
+    let out = provider
+        .complete("s", "u", &cfg)
+        .await
+        .expect("the canned body parses");
 
     // The wire: exactly the four keys of a plain request, no reasoning key of either spelling.
     let req = captured.lock().expect("not poisoned");

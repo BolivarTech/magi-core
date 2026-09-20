@@ -44,10 +44,14 @@ pub enum ReasoningControl {
     Default,
     /// Ask the backend to skip its reasoning channel.
     ///
-    /// **Measured inert on the OpenAI-compatible endpoint** (evidence run G:
-    /// accepted with HTTP 200, no effect) and effective on the native one. That
-    /// asymmetry is why `OllamaProvider` completes on the native path
-    /// unconditionally rather than shipping a knob that appears to work.
+    /// Effective on the native Ollama wire (`think: false`). On the OpenAI-compatible wire the
+    /// vocabulary differs by backend, and this crate never guesses it: `think: false` itself is
+    /// measured inert there (evidence run G: accepted with HTTP 200, no effect), but a
+    /// *declared* `ReasoningSpelling` can honour it. Measured 2026-09-20:
+    /// `reasoning_effort: "none"` switches reasoning off on Ollama's `/v1` endpoint (4 of 4
+    /// measurable models) and on OpenRouter (3 of 3); `gpt-oss` did not switch off on either.
+    /// See `OpenAiCompatibleProvider::with_reasoning_spelling` for the full measured table and
+    /// its run-wide 400 warning.
     Disabled,
     /// Ask the backend to force its reasoning channel on.
     ///
@@ -745,11 +749,11 @@ pub(crate) enum ChannelAbsence {
     /// Absent means "nobody could tell": `NotMeasured`.
     ///
     /// The native Ollama wire (`ollama_wire.rs`) always passes
-    /// [`ChannelAbsence::MeansNoReasoning`], so this variant is only constructed
-    /// from the shared resolution table's own tests until the OpenAI-compatible
-    /// wire (`openai_compat.rs`) is wired to pass it in a later task of this
-    /// plan.
-    #[allow(dead_code)]
+    /// [`ChannelAbsence::MeansNoReasoning`]. The OpenAI-compatible wire
+    /// (`openai_compat.rs`) passes this variant instead, for the same reason its own
+    /// `reasoning` field is `Option<String>` rather than a bare `String`: its backends
+    /// disagree on whether they report the channel at all, so an absent field there is
+    /// genuinely ambiguous and must not be read as a measured zero.
     MeansUnknown,
 }
 

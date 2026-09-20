@@ -41,6 +41,12 @@ pub(crate) struct OpenAiRequest {
     #[serde(flatten)]
     pub(crate) cap: TokenCap,
     pub(crate) temperature: f64,
+    /// The reasoning key, under whatever spelling the consumer declared — or no key at all.
+    ///
+    /// Last, so a body built with no declared spelling stays byte-identical to `4.0.0`: flattening
+    /// a `None` emits nothing, and every field ahead of this one keeps its position.
+    #[serde(flatten)]
+    pub(crate) reasoning: Option<ReasoningField>,
 }
 
 /// The generation cap, under exactly one of the two field names a [`Dialect`] selects.
@@ -136,8 +142,11 @@ impl OpenAiResponse {
     ///   the number that cut it instead of leaving the caller to guess.
     /// - `trace` — whether the consumer opted in to carrying the reasoning text itself. The
     ///   **length** travels either way; the flag is additive, never substitutive.
-    /// - `control` — the reasoning control the consumer asked for. This wire has no way to honour
-    ///   `Disabled`, so it is **declared**, never silently ignored.
+    /// - `control` — the reasoning control the consumer asked for.
+    /// - `attempted` — whether [`reasoning_field`] actually put a key on the wire for `control`
+    ///   under this provider's declared [`ReasoningSpelling`]. Without a declared spelling (or
+    ///   under a spelling with no "on" position, such as [`ReasoningSpelling::EffortNone`] asked
+    ///   for `Enabled`) the control was never attempted, and the response decides nothing.
     ///
     /// # Errors
     ///
@@ -153,6 +162,7 @@ impl OpenAiResponse {
         cap: u32,
         trace: bool,
         control: ReasoningControl,
+        attempted: bool,
     ) -> Result<Completion, ProviderError> {
         let usage = self.usage.unwrap_or_default();
         let choice = self
@@ -174,37 +184,41 @@ impl OpenAiResponse {
         // this milestone is named after -- is an EMPTY completion whose `reasoning` field holds
         // the whole budget the model burned. Building the telemetry after the branch dropped
         // exactly that, so the report named the cut and lost its cause.
-
-        // ORDER MATTERS: the CONTROL resolves before the trace. A provider that was asked for
-        // `Disabled` and cannot honour it declares `Unsupported` even when the body carries
-        // `reasoning` — in fact ESPECIALLY then, because reasoning coming back is the proof the
-        // control had no effect. Resolving it the other way round overwrote that declaration in
-        // silence, which is the whole failure mode C-8 exists to prevent.
-        let reasoning = match (control, reasoning) {
-            // The control could not be honoured — and the trace that came back anyway is the
-            // PROOF of that, so its size travels with the declaration instead of being dropped.
-            // Discarding it was the quiet half of the same failure the declaration exists to
-            // prevent: the consumer learns the control did not take, and not how much it cost.
-            //
-            // `Enabled` shares this arm on purpose: this wire has no `ReasoningSpelling` yet
-            // (Task 3 gives it one), so today the provider can honour neither position — it
-            // never puts anything on the wire for either, and the declaration is identical.
-            (ReasoningControl::Disabled | ReasoningControl::Enabled, seen) => {
-                ReasoningState::Unsupported {
-                    backend: COMPAT_BACKEND_NAME.to_string(),
-                    // Absent field means the body never reported the channel; only a
-                    // PRESENT one is a measurement, even when it is empty.
-                    chars: seen.as_ref().map(|s| s.chars().count()),
-                    text: trace.then_some(seen).flatten(),
-                }
+        //
+        // `Default` always resolves through the shared table, regardless of `attempted`: this
+        // wire's backends differ on whether they report the channel at all, so an absent field
+        // under `Default` stays ambiguous (`ChannelAbsence::MeansUnknown`) rather than a measured
+        // zero, exactly as it did before this provider had a declared spelling.
+        //
+        // `Disabled`/`Enabled` route through the shared table ONLY when `attempted` is true --
+        // when this provider's declared spelling actually put a key on the wire for this control.
+        // Without that, the request never asked the backend for anything, so the response cannot
+        // be read as an answer to a question that was never sent: the declaration falls back to
+        // the arm this wire has always used, `Unsupported` regardless of what came back.
+        let reasoning = match control {
+            ReasoningControl::Default => crate::provider::resolve_reasoning(
+                control,
+                reasoning,
+                trace,
+                COMPAT_BACKEND_NAME,
+                crate::provider::ChannelAbsence::MeansUnknown,
+            ),
+            ReasoningControl::Disabled | ReasoningControl::Enabled if attempted => {
+                crate::provider::resolve_reasoning(
+                    control,
+                    reasoning,
+                    trace,
+                    COMPAT_BACKEND_NAME,
+                    crate::provider::ChannelAbsence::MeansUnknown,
+                )
             }
-            (ReasoningControl::Default, Some(s)) => ReasoningState::Measured {
-                chars: s.chars().count(),
-                text: trace.then_some(s),
+            ReasoningControl::Disabled | ReasoningControl::Enabled => ReasoningState::Unsupported {
+                backend: COMPAT_BACKEND_NAME.to_string(),
+                // Absent field means the body never reported the channel; only a
+                // PRESENT one is a measurement, even when it is empty.
+                chars: reasoning.as_ref().map(|s| s.chars().count()),
+                text: trace.then_some(reasoning).flatten(),
             },
-            // Nothing came back on the channel, so nothing was measured — NOT
-            // `Measured { chars: 0 }`, which would assert a look that did happen and saw zero.
-            (ReasoningControl::Default, None) => ReasoningState::NotMeasured,
         };
 
         let mut telemetry = CompletionTelemetry::unmeasured().with_reasoning(reasoning);
@@ -262,6 +276,126 @@ pub enum Dialect {
     MaxCompletionTokens,
 }
 
+/// Consumer-declared spelling for the reasoning control channel.
+///
+/// The consumer declares the spelling **its** backend was measured to honour; this crate never
+/// guesses it. A spelling the model rejects returns HTTP 400, and that 400 is `Transport`: it
+/// condemns the lineage for all three seats and feeds rotation — verify the spelling against the
+/// pinned model before declaring it.
+///
+/// Measurements (2026-09-20):
+///
+/// | Backend | Measured honouring spelling |
+/// |---|---|
+/// | Ollama `/v1` | `reasoning_effort: "none"` |
+/// | OpenRouter | `reasoning_effort: "none"` and `reasoning: { "enabled": bool }` |
+/// | gpt-5 | `reasoning_effort: "minimal"` (rejects `"none"`) |
+/// | gpt-5.4 / gpt-5.6 | `reasoning_effort: "none"` (reject `"minimal"`) |
+/// | gpt-6 | neither (`"low"` is its floor) |
+/// | gpt-4.x | rejects the field entirely |
+///
+/// Example: declaring `EffortNone` against `gpt-5-nano` returns
+/// `400 unsupported_value: "does not support 'none' with this model. Supported values are:
+/// 'minimal', 'low', 'medium', and 'high'"`.
+///
+/// # Examples
+///
+/// ```
+/// use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
+/// use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider, ReasoningSpelling};
+///
+/// // OpenRouter honoured `reasoning_effort: "none"` in the 2026-09-20 measurement.
+/// let provider = OpenAiCompatibleProvider::with_dialect(
+///     "https://openrouter.ai/api/v1",
+///     "openai/gpt-oss-120b",
+///     Some("sk-...".into()),
+///     Dialect::MaxTokens,
+///     DEFAULT_CLIENT_TIMEOUT,
+/// )
+/// .expect("valid url")
+/// .with_reasoning_spelling(ReasoningSpelling::EffortNone);
+/// ```
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningSpelling {
+    /// `reasoning_effort: "none"` switches reasoning off. Measured on Ollama `/v1`, OpenRouter,
+    /// and OpenAI gpt-5.4 / gpt-5.6. This spelling has no "on" position.
+    EffortNone,
+    /// `reasoning_effort: "minimal"` switches reasoning off on OpenAI gpt-5 (pre-5.1), which
+    /// rejects `"none"` with HTTP 400. This spelling has no "on" position.
+    EffortMinimal,
+    /// `reasoning: { "enabled": bool }` — OpenRouter's object form; the only measured spelling
+    /// with both positions (`false` off, `true` on).
+    ReasoningEnabledObject,
+}
+
+const EFFORT_NONE: &str = "none";
+const EFFORT_MINIMAL: &str = "minimal";
+
+/// Inner object for the `reasoning` key, emitted by `#[serde(flatten)]`.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct ReasoningObject {
+    pub(crate) enabled: bool,
+}
+
+/// Serialized form of exactly one reasoning key on the wire.
+///
+/// An enum is used because a state with no key is represented by `None` of the outer
+/// `Option<ReasoningField>`, never by an empty struct. With `#[serde(flatten)]`, the variant
+/// key (`reasoning_effort` or `reasoning`) is emitted inline into the surrounding request body.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) enum ReasoningField {
+    #[serde(rename = "reasoning_effort")]
+    Effort(&'static str),
+    #[serde(rename = "reasoning")]
+    Reasoning(ReasoningObject),
+}
+
+/// Decide what reasoning field, if any, goes on the wire.
+///
+/// `spelling` is the consumer's declared backend spelling, and `control` is the desired
+/// reasoning behaviour. Returns `Some(ReasoningField)` when a key must be emitted, or `None`
+/// when the request body should remain unchanged.
+///
+/// | spelling declared | `Default` | `Disabled` | `Enabled` |
+/// |---|---|---|---|
+/// | `None` | `None` | `None` | `None` |
+/// | `EffortNone` | `None` | `Effort("none")` | `None` — this spelling has no "on" |
+/// | `EffortMinimal` | `None` | `Effort("minimal")` | `None` — this spelling has no "on" |
+/// | `ReasoningEnabledObject` | `None` | `Reasoning({enabled:false})` | `Reasoning({enabled:true})` |
+///
+/// Without a declared spelling nothing goes on the wire for any control, so the 4.0.0 body
+/// stays byte-identical.
+pub(crate) fn reasoning_field(
+    spelling: Option<ReasoningSpelling>,
+    control: ReasoningControl,
+) -> Option<ReasoningField> {
+    match (spelling, control) {
+        (None, ReasoningControl::Default) => None,
+        (None, ReasoningControl::Disabled) => None,
+        (None, ReasoningControl::Enabled) => None,
+        (Some(ReasoningSpelling::EffortNone), ReasoningControl::Default) => None,
+        (Some(ReasoningSpelling::EffortNone), ReasoningControl::Disabled) => {
+            Some(ReasoningField::Effort(EFFORT_NONE))
+        }
+        (Some(ReasoningSpelling::EffortNone), ReasoningControl::Enabled) => None,
+        (Some(ReasoningSpelling::EffortMinimal), ReasoningControl::Default) => None,
+        (Some(ReasoningSpelling::EffortMinimal), ReasoningControl::Disabled) => {
+            Some(ReasoningField::Effort(EFFORT_MINIMAL))
+        }
+        (Some(ReasoningSpelling::EffortMinimal), ReasoningControl::Enabled) => None,
+        (Some(ReasoningSpelling::ReasoningEnabledObject), ReasoningControl::Default) => None,
+        (Some(ReasoningSpelling::ReasoningEnabledObject), ReasoningControl::Disabled) => {
+            Some(ReasoningField::Reasoning(ReasoningObject {
+                enabled: false,
+            }))
+        }
+        (Some(ReasoningSpelling::ReasoningEnabledObject), ReasoningControl::Enabled) => {
+            Some(ReasoningField::Reasoning(ReasoningObject { enabled: true }))
+        }
+    }
+}
+
 /// LLM provider for any endpoint that speaks the OpenAI Chat Completions wire
 /// format.
 ///
@@ -307,6 +441,10 @@ pub struct OpenAiCompatibleProvider {
     /// the wire is [`Self::build_request_body`]; `fmt::Debug` also reads it, but only to print
     /// it back — the rest of the provider does not know a dialect exists.
     dialect: Dialect,
+    /// The reasoning spelling this backend was measured to honour, if the consumer declared one.
+    /// `None` — the default — puts nothing on the wire for any [`ReasoningControl`], byte-
+    /// identical to `4.0.0`. Set with [`Self::with_reasoning_spelling`].
+    reasoning_spelling: Option<ReasoningSpelling>,
 }
 
 impl fmt::Debug for OpenAiCompatibleProvider {
@@ -317,6 +455,7 @@ impl fmt::Debug for OpenAiCompatibleProvider {
             .field("model", &self.model)
             .field("api_key", &"[REDACTED]")
             .field("dialect", &self.dialect)
+            .field("reasoning_spelling", &self.reasoning_spelling)
             .finish()
     }
 }
@@ -481,7 +620,48 @@ impl OpenAiCompatibleProvider {
             model: model.into(),
             api_key,
             dialect,
+            reasoning_spelling: None,
         })
+    }
+
+    /// Declares the [`ReasoningSpelling`] this backend was measured to honour.
+    ///
+    /// Without a call to this method, [`ReasoningControl::Disabled`] and
+    /// [`ReasoningControl::Enabled`] put nothing on the wire and the telemetry declares
+    /// [`ReasoningState::Unsupported`] — this crate never guesses a backend's vocabulary.
+    ///
+    /// # Parameters
+    /// - `spelling`: the grammar this provider's pinned model was measured to accept.
+    ///
+    /// # Returns
+    /// `self`, so calls chain.
+    ///
+    /// # A wrong declaration condemns the lineage for all three seats
+    ///
+    /// A spelling the pinned model rejects returns HTTP 400, which this crate reads as `Http` —
+    /// `Transport`, run-wide — the same class of failure as a network outage. It is not
+    /// negotiated or retried under another spelling: verify the declaration against the model
+    /// before making it. See [`ReasoningSpelling`] for the measured table and a worked 400.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
+    /// use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider, ReasoningSpelling};
+    ///
+    /// let provider = OpenAiCompatibleProvider::with_dialect(
+    ///     "http://localhost:11434/v1",
+    ///     "gpt-oss:120b",
+    ///     None,
+    ///     Dialect::MaxTokens,
+    ///     DEFAULT_CLIENT_TIMEOUT,
+    /// )
+    /// .expect("valid url")
+    /// .with_reasoning_spelling(ReasoningSpelling::EffortNone);
+    /// ```
+    pub fn with_reasoning_spelling(mut self, spelling: ReasoningSpelling) -> Self {
+        self.reasoning_spelling = Some(spelling);
+        self
     }
 
     /// Provider name for diagnostics/telemetry.
@@ -564,6 +744,7 @@ impl OpenAiCompatibleProvider {
             ],
             cap,
             temperature: config.temperature,
+            reasoning: reasoning_field(self.reasoning_spelling, config.reasoning),
         }
     }
 }
@@ -601,6 +782,11 @@ impl LlmProvider for OpenAiCompatibleProvider {
         config: &CompletionConfig,
     ) -> Result<Completion, ProviderError> {
         let body = self.build_request_body(system_prompt, user_prompt, config);
+        // Read off the body that is actually going on the wire, rather than recomputing
+        // `reasoning_field` a second time: the two must never be able to drift apart, and a
+        // single source of truth makes that structural rather than a discipline at two call
+        // sites.
+        let attempted = body.reasoning.is_some();
         let mut req = self
             .base_url
             .request(
@@ -646,7 +832,12 @@ impl LlmProvider for OpenAiCompatibleProvider {
                 reason: ResponseContractCause::Unreadable,
                 detail: String::new(),
             })?;
-        parsed.into_completion(config.max_tokens, config.reasoning_trace, config.reasoning)
+        parsed.into_completion(
+            config.max_tokens,
+            config.reasoning_trace,
+            config.reasoning,
+            attempted,
+        )
     }
 
     fn name(&self) -> &str {
@@ -1058,7 +1249,8 @@ mod tests {
                 r#"{{"choices":[{{"message":{{"content":""}},"finish_reason":"{raw}"}}]}}"#
             );
             let r: OpenAiResponse = serde_json::from_str(&body).expect("parses");
-            let rendered = match r.into_completion(16_384, false, ReasoningControl::Default, false) {
+            let rendered = match r.into_completion(16_384, false, ReasoningControl::Default, false)
+            {
                 Err(e) => e.to_string(),
                 other => panic!("{raw} with empty content must be an empty completion: {other:?}"),
             };
@@ -1434,9 +1626,15 @@ mod tests {
         }
     }
 
-    fn body_with(spelling: Option<ReasoningSpelling>, control: ReasoningControl) -> serde_json::Value {
-        let req = provider_with(spelling)
-            .build_request_body(SYSTEM_PROMPT, USER_PROMPT, &cfg().with_reasoning(control));
+    fn body_with(
+        spelling: Option<ReasoningSpelling>,
+        control: ReasoningControl,
+    ) -> serde_json::Value {
+        let req = provider_with(spelling).build_request_body(
+            SYSTEM_PROMPT,
+            USER_PROMPT,
+            &cfg().with_reasoning(control),
+        );
         serde_json::to_value(&req).unwrap()
     }
 
@@ -1469,13 +1667,19 @@ mod tests {
         // E-10d: the effort spellings have NO "on" — Enabled puts nothing on the wire.
         for s in [EffortNone, EffortMinimal] {
             let b = body_with(Some(s), Enabled);
-            assert!(b.get("reasoning_effort").is_none() && b.get("reasoning").is_none(), "{b}");
+            assert!(
+                b.get("reasoning_effort").is_none() && b.get("reasoning").is_none(),
+                "{b}"
+            );
             assert_eq!(b.as_object().unwrap().len(), BASE_KEYS);
         }
 
         // Default: nothing, whatever the declared spelling.
         for s in [EffortNone, EffortMinimal, ReasoningEnabledObject] {
-            assert_eq!(body_with(Some(s), Default).as_object().unwrap().len(), BASE_KEYS);
+            assert_eq!(
+                body_with(Some(s), Default).as_object().unwrap().len(),
+                BASE_KEYS
+            );
         }
     }
 
@@ -1487,8 +1691,11 @@ mod tests {
             ReasoningControl::Disabled,
             ReasoningControl::Enabled,
         ] {
-            let req = provider_with(None)
-                .build_request_body(SYSTEM_PROMPT, USER_PROMPT, &cfg().with_reasoning(control));
+            let req = provider_with(None).build_request_body(
+                SYSTEM_PROMPT,
+                USER_PROMPT,
+                &cfg().with_reasoning(control),
+            );
             assert_eq!(
                 serde_json::to_string(&req).unwrap(),
                 BODY_AS_OF_4_0_0,
@@ -1561,9 +1768,10 @@ mod tests {
     /// `Default` never attempts anything: absent stays NotMeasured on this wire.
     #[test]
     fn default_on_the_compat_wire_keeps_not_measured_for_an_absent_channel() {
-        let r: OpenAiResponse =
-            serde_json::from_str(r#"{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}"#)
-                .unwrap();
+        let r: OpenAiResponse = serde_json::from_str(
+            r#"{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}"#,
+        )
+        .unwrap();
         let c = r
             .into_completion(4096, false, ReasoningControl::Default, false)
             .unwrap();
