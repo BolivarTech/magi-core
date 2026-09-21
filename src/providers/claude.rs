@@ -295,21 +295,29 @@ impl ClaudeProvider {
     /// * `body` — the raw JSON response body.
     /// * `reasoning` — the caller's [`ReasoningControl`], read only to decide
     ///   whether to DECLARE that this provider cannot honour
-    ///   [`ReasoningControl::Disabled`] (C-8) — the Messages API has no
-    ///   per-request switch for its reasoning channel at all.
+    ///   [`ReasoningControl::Disabled`] or [`ReasoningControl::Enabled`].
+    ///   This provider sends no per-request reasoning switch at all: the
+    ///   Messages API does have one, but it is per model (an "adaptive" /
+    ///   "disabled" / "enabled" shape, with acceptance and required fields
+    ///   that differ across the model line — as read from the Claude API
+    ///   reference on 2026-09-20, not measured in this repository), and
+    ///   sending the wrong value for a given model returns an HTTP 400,
+    ///   which condemns a lineage run-wide. Implementing it is deferred to a
+    ///   release of its own, gated on measuring that matrix model by model.
     ///
     /// # Returns
     /// A [`Completion`] whose telemetry carries `stop_reason` (mapped through
     /// [`FinishReason::from_wire`]) and `usage`'s token counts when Anthropic sent
     /// them, and [`ReasoningState::Unsupported`] when the caller asked to
-    /// disable reasoning. With [`ReasoningControl::Default`] the state follows what
-    /// the wire actually carried: [`ReasoningState::Measured`] when a readable
-    /// `thinking` or `redacted_thinking` block is present, and
-    /// [`ReasoningState::NotMeasured`] when none is — including when the channel
-    /// fired but left nothing this provider can read. *(This clause used to say
-    /// the provider had no trace channel at all. It was wrong, the accounting
-    /// below disproves it, and the correction is recorded rather than quietly
-    /// applied: the same false claim had reached a published table.)*
+    /// either disable or enable reasoning. With [`ReasoningControl::Default`]
+    /// the state follows what the wire actually carried:
+    /// [`ReasoningState::Measured`] when a readable `thinking` or
+    /// `redacted_thinking` block is present, and [`ReasoningState::NotMeasured`]
+    /// when none is — including when the channel fired but left nothing this
+    /// provider can read. *(This clause used to say the provider had no trace
+    /// channel at all. It was wrong, the accounting below disproves it, and
+    /// the correction is recorded rather than quietly applied: the same false
+    /// claim had reached a published table.)*
     ///
     /// # Reads the response ONCE
     ///
@@ -1413,10 +1421,9 @@ mod tests {
         assert_eq!(out.telemetry.prompt_tokens, Some(100));
     }
 
-    /// Task 11 / C-8: the Messages API has no per-request switch for its
-    /// reasoning channel, so `Disabled` is DECLARED rather than silently
-    /// ignored — the forbidden thing was never "carry on", it was carrying on
-    /// in silence.
+    /// This provider sends no per-request reasoning switch, so `Disabled` is
+    /// DECLARED rather than silently ignored — the forbidden thing was never
+    /// "carry on", it was carrying on in silence.
     #[test]
     fn the_provider_declares_unsupported_when_the_caller_disables_reasoning() {
         use crate::provider::ReasoningState;
@@ -1439,7 +1446,7 @@ mod tests {
         );
     }
 
-    /// #14 (a): the provider sends no switch, so BOTH positions are declared.
+    /// The provider sends no switch, so BOTH positions are declared.
     #[test]
     fn the_provider_declares_unsupported_when_the_caller_enables_reasoning() {
         use crate::provider::ReasoningState;
