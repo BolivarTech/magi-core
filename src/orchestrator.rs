@@ -8006,6 +8006,147 @@ mod tests {
         assert_eq!(rotation.chain[0].kind(), RotationKind::EmptyCompletion);
     }
 
+    /// R-7: the rotation event names the model whose attempt caused it and what that
+    /// attempt measured — the two facts the reporter had to cross timestamps to recover
+    /// from the `.magi/` log, because the event carried only `kind=empty_completion`.
+    #[tokio::test]
+    async fn the_rotation_event_names_the_model_and_the_measurement_that_caused_it() {
+        let log = EventLog::default();
+        let _guard = tracing::subscriber::set_default(log.clone());
+
+        let registry = Arc::new(LineageRegistry::new(
+            [(
+                AgentName::Caspar,
+                ActiveEntry {
+                    lineage: Lineage::new("deepseek"),
+                    model: "deepseek-v4.1-flash".to_string(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        ));
+        // The seat's primary burns its whole budget reasoning and returns nothing; the
+        // telemetry is COMPLETE, because the event under test must carry it.
+        let primary = Arc::new(MockProvider::mixed(
+            "mock",
+            "deepseek-v4.1-flash",
+            vec![Err(ProviderError::EmptyCompletion {
+                telemetry: crate::provider::CompletionTelemetry::unmeasured()
+                    .with_finish(FinishReason::Length)
+                    .with_completion_tokens(16_384)
+                    .with_reasoning(ReasoningState::Measured {
+                        chars: 61_204,
+                        text: None,
+                    }),
+                cap: 16_384,
+            })],
+        )) as Arc<dyn LlmProvider>;
+        let fallback = Arc::new(MockProvider::success(
+            "mock",
+            "glm",
+            vec![mock_agent_json("caspar", "approve", 0.95)],
+        )) as Arc<dyn LlmProvider>;
+
+        let agent = Agent::new(AgentName::Caspar, Arc::clone(&primary));
+        let pool = FallbackPool::builder()
+            .push(fallback, Lineage::new("zhipu"))
+            .max_rotations(2)
+            .build();
+
+        let RotatingDispatch { output, .. } = dispatch_one_agent_rotating(
+            agent,
+            "MODE: code-review\n---BEGIN USER CONTEXT n---\nx\n---END USER CONTEXT n---"
+                .to_string(),
+            CompletionConfig::default(),
+            Arc::new(Validator::new()),
+            Duration::from_secs(30),
+            true,
+            Arc::clone(&registry),
+            Arc::new(RotationConfig {
+                primary_lineages: BTreeMap::new(),
+                primary_probes: BTreeMap::new(),
+                pool,
+                strict_context_guard: false,
+            }),
+            Lineage::new("deepseek"),
+            "deepseek-v4.1-flash".to_string(),
+            Arc::new(BTreeMap::new()),
+            false,
+            0,
+        )
+        .await;
+        assert!(output.is_ok(), "the seat rotated and recovered: {output:?}");
+
+        let lines = log.lines();
+        let rot = lines
+            .iter()
+            .find(|l| l.contains("mage rotated to a new lineage"))
+            .unwrap_or_else(|| panic!("no rotation event: {lines:?}"));
+        // `%` fields render without quotes, numbers as numbers (see `FieldWriter`): the
+        // assertions match `name=value`, never the prose around it.
+        for field in [
+            "model=deepseek-v4.1-flash",
+            "kind=empty_completion",
+            "cap=16384",
+            "completion_tokens=16384",
+            "reasoning_chars=61204",
+        ] {
+            assert!(rot.contains(field), "missing `{field}` in: {rot}");
+        }
+    }
+
+    /// R-7: the rejection event stopped saying "this model" without saying which one — the
+    /// text and the identity now agree.
+    #[tokio::test]
+    async fn the_rejection_event_names_the_agent_and_the_model() {
+        let log = EventLog::default();
+        let _guard = tracing::subscriber::set_default(log.clone());
+        // Melchior answers WITHOUT the verdict markers, twice (the corrective retry also fails).
+        let melchior = Arc::new(MockProvider::success(
+            "mock",
+            "gemma4",
+            vec!["no markers here".to_string(), "still none".to_string()],
+        ));
+        let balthasar = Arc::new(MockProvider::success(
+            "mock",
+            "test-model",
+            vec![mock_agent_json("balthasar", "approve", 0.9)],
+        ));
+        let caspar = Arc::new(MockProvider::success(
+            "mock",
+            "test-model",
+            vec![mock_agent_json("caspar", "approve", 0.9)],
+        ));
+        // A fallback pool (empty is enough) engages the ROTATING dispatch path, which is
+        // where `attempt_model` — and the event under test — lives. Without one,
+        // `MagiBuilder::build()` picks the 2.0.x non-rotating path (`dispatch_one_agent`),
+        // whose OWN "agent output rejected" event this task does not touch.
+        let magi = MagiBuilder::new(melchior as Arc<dyn LlmProvider>)
+            .with_agent(
+                AgentName::Balthasar,
+                balthasar as Arc<dyn LlmProvider>,
+                Lineage::new("b"),
+            )
+            .with_agent(
+                AgentName::Caspar,
+                caspar as Arc<dyn LlmProvider>,
+                Lineage::new("c"),
+            )
+            .with_fallback_pool(FallbackPool::builder().build())
+            .build()
+            .expect("builds");
+        let _ = magi.analyze(&Mode::CodeReview, "fn main() {}").await;
+        let lines = log.lines();
+        let rejected = lines
+            .iter()
+            .find(|l| l.contains("agent output rejected"))
+            .unwrap_or_else(|| panic!("no rejection event: {lines:?}"));
+        assert!(rejected.contains("agent=Melchior"), "{rejected}");
+        assert!(rejected.contains("model=gemma4"), "{rejected}");
+        assert!(rejected.contains("cause=MissingMarkers"), "{rejected}");
+        assert!(!rejected.contains("this model"), "{rejected}");
+    }
+
     /// The cross-milestone crossing: what the classifier decided is what the
     /// eligibility snapshot reports.
     ///
