@@ -3475,12 +3475,20 @@ mod tests {
 
     // -- input-size section (Eje B) --
 
-    /// Renders a report with the given input-size telemetry and nothing else going on.
-    fn report_text(size: Option<&InputSize>) -> String {
+    /// The single-agent, clean-consensus fixture every "nothing to report" test builds on,
+    /// extracted so `report_text` and the `## Completions` tests share exactly one
+    /// construction of a clean run instead of two that could drift apart.
+    fn clean_agents_and_consensus() -> (Vec<AgentOutput>, ConsensusResult) {
         let m = make_agent(AgentName::Melchior, Verdict::Approve, 0.9, "S", "R", "Rec");
         let consensus = make_consensus("GO (1-0)", Verdict::Approve, 0.9, 1.0, &[&m]);
+        (vec![m], consensus)
+    }
+
+    /// Renders a report with the given input-size telemetry and nothing else going on.
+    fn report_text(size: Option<&InputSize>) -> String {
+        let (agents, consensus) = clean_agents_and_consensus();
         ReportFormatter::new().format_report_with_input_size(
-            std::slice::from_ref(&m),
+            &agents,
             &consensus,
             &BTreeMap::new(),
             false,
@@ -3570,6 +3578,290 @@ mod tests {
             "removing the section must restore the untouched report exactly"
         );
     }
+
+    // ---------------------------------------------------------------------
+    // Task 6 — `## Completions` in the human report (R-3).
+    // ---------------------------------------------------------------------
+
+    fn rec(
+        finish: Option<FinishReason>,
+        reasoning: ReasoningState,
+        control: ReasoningControl,
+    ) -> CompletionRecord {
+        let mut r = CompletionRecord::new("m".to_string(), 16_384)
+            .with_reasoning(reasoning)
+            .with_control(control);
+        if let Some(f) = finish {
+            r = r.with_finish(f);
+        }
+        r
+    }
+
+    #[test]
+    fn a_record_is_noteworthy_under_exactly_four_conditions() {
+        use ReasoningControl as C;
+        use ReasoningState as S;
+        let zero = || S::Measured {
+            chars: 0,
+            text: None,
+        };
+        // The clean record: nothing to say.
+        assert!(!is_noteworthy(&rec(
+            Some(FinishReason::Stop),
+            zero(),
+            C::Default
+        )));
+        assert!(!is_noteworthy(&rec(None, S::NotMeasured, C::Default)));
+        // 1. cut
+        assert!(is_noteworthy(&rec(
+            Some(FinishReason::Length),
+            zero(),
+            C::Default
+        )));
+        // 2. the channel did something
+        assert!(is_noteworthy(&rec(
+            Some(FinishReason::Stop),
+            S::Measured {
+                chars: 1,
+                text: None
+            },
+            C::Default
+        )));
+        // 3. a control was not honoured — with and without a readable length
+        assert!(is_noteworthy(&rec(
+            Some(FinishReason::Stop),
+            S::Unsupported {
+                backend: "b".into(),
+                chars: None,
+                text: None
+            },
+            C::Default
+        )));
+        assert!(is_noteworthy(&rec(
+            Some(FinishReason::Stop),
+            S::Unsupported {
+                backend: "b".into(),
+                chars: Some(208),
+                text: None
+            },
+            C::Default
+        )));
+        // 4. a control was asked — even when the answer is a measured zero (E-3c)
+        assert!(is_noteworthy(&rec(
+            Some(FinishReason::Stop),
+            zero(),
+            C::Disabled
+        )));
+        assert!(is_noteworthy(&rec(
+            Some(FinishReason::Stop),
+            zero(),
+            C::Enabled
+        )));
+    }
+
+    fn completions_for(
+        entries: Vec<(AgentName, Vec<CompletionRecord>)>,
+    ) -> BTreeMap<AgentName, Vec<CompletionRecord>> {
+        entries.into_iter().collect()
+    }
+
+    /// The report text with the given completions, everything else fixed and clean. Built on
+    /// the same fixtures `report_text` uses, so the ONLY variable is the map.
+    fn report_with_completions(c: &BTreeMap<AgentName, Vec<CompletionRecord>>) -> String {
+        let (agents, consensus) = clean_agents_and_consensus();
+        ReportFormatter::new().format_report_with_completions(
+            &agents,
+            &consensus,
+            &BTreeMap::new(),
+            false,
+            &BTreeMap::new(),
+            None,
+            c,
+        )
+    }
+
+    /// E-3: three cut attempts for Caspar and one clean one for Melchior — all four rows
+    /// render, in seat order then attempt order, once anything is noteworthy.
+    #[test]
+    fn the_completions_section_lists_every_attempt_when_one_is_noteworthy() {
+        let cut = |chars: usize| {
+            CompletionRecord::new("nemotron".to_string(), 16_384)
+                .with_finish(FinishReason::Length)
+                .with_completion_tokens(16_384)
+                .with_reasoning(ReasoningState::Measured { chars, text: None })
+        };
+        let clean = CompletionRecord::new("glm".to_string(), 16_384)
+            .with_finish(FinishReason::Stop)
+            .with_completion_tokens(1_073)
+            .with_reasoning(ReasoningState::Measured {
+                chars: 0,
+                text: None,
+            });
+        let c = completions_for(vec![
+            (
+                AgentName::Caspar,
+                vec![cut(61_204), cut(58_990), cut(63_112)],
+            ),
+            (AgentName::Melchior, vec![clean]),
+        ]);
+        let out = report_with_completions(&c);
+        assert_eq!(out.matches("## Completions").count(), 1, "{out}");
+        let section = ReportFormatter::new().format_completions(&c);
+        let rows: Vec<&str> = section.lines().filter(|l| l.contains(" · ")).collect();
+        assert_eq!(rows.len(), 4, "{section}");
+        // BTreeMap order: Melchior sorts before Caspar? — no: AgentName's Ord decides. Assert
+        // by content, not by position guessed from the enum.
+        let caspar_rows: Vec<&&str> = rows.iter().filter(|r| r.contains("nemotron")).collect();
+        assert_eq!(caspar_rows.len(), 3);
+        for (row, chars) in caspar_rows.iter().zip(["61204", "58990", "63112"]) {
+            assert!(
+                row.contains("length") && row.contains("16384 / 16384") && row.contains(chars),
+                "{row}"
+            );
+        }
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("glm") && r.contains("stop") && r.contains("1073 / 16384")),
+            "{section}"
+        );
+    }
+
+    /// E-3b: a clean run is byte-identical to a report that carries no completions at all.
+    #[test]
+    fn a_clean_run_renders_no_completions_section_and_is_byte_identical() {
+        let clean = CompletionRecord::new("m".to_string(), 16_384)
+            .with_finish(FinishReason::Stop)
+            .with_completion_tokens(900)
+            .with_reasoning(ReasoningState::Measured {
+                chars: 0,
+                text: None,
+            });
+        let c = completions_for(vec![
+            (AgentName::Melchior, vec![clean.clone()]),
+            (AgentName::Balthasar, vec![clean.clone()]),
+            (AgentName::Caspar, vec![clean]),
+        ]);
+        assert_eq!(
+            report_with_completions(&c),
+            report_with_completions(&BTreeMap::new())
+        );
+    }
+
+    /// E-3c: a switch that WORKED is news — a measured zero under `Disabled` renders.
+    #[test]
+    fn a_disabled_control_with_a_measured_zero_is_reported() {
+        let r = CompletionRecord::new("glm".to_string(), 16_384)
+            .with_finish(FinishReason::Stop)
+            .with_reasoning(ReasoningState::Measured {
+                chars: 0,
+                text: None,
+            })
+            .with_control(ReasoningControl::Disabled);
+        let c = completions_for(vec![(AgentName::Caspar, vec![r])]);
+        let out = report_with_completions(&c);
+        assert!(out.contains("## Completions"), "{out}");
+        assert!(
+            out.contains("disabled") && out.contains("0 characters"),
+            "{out}"
+        );
+    }
+
+    /// Absent counts render as `—`, never as `0`; the three reasoning states are told apart.
+    #[test]
+    fn absent_counts_render_as_a_dash_and_the_three_states_are_distinguishable() {
+        let unsupported = CompletionRecord::new("a".to_string(), 16_384).with_reasoning(
+            ReasoningState::Unsupported {
+                backend: "ollama".into(),
+                chars: Some(208),
+                text: None,
+            },
+        );
+        let not_measured =
+            CompletionRecord::new("b".to_string(), 16_384).with_finish(FinishReason::Length);
+        let c = completions_for(vec![(AgentName::Melchior, vec![unsupported, not_measured])]);
+        let section = ReportFormatter::new().format_completions(&c);
+        assert!(
+            section.contains("— / 16384"),
+            "no count rendered as a dash: {section}"
+        );
+        assert!(
+            !section.contains("0 / 16384"),
+            "an absent count must never read as zero: {section}"
+        );
+        assert!(
+            section.contains("unsupported") && section.contains("208"),
+            "{section}"
+        );
+        assert!(section.contains("not measured"), "{section}");
+    }
+
+    /// The spec fixes the POSITION: after `## Model Rotations`, before `## Extraction
+    /// Failures`. Pinned by byte index in a report that carries all three sections — a
+    /// section that renders in the wrong place passes every `contains` and fails only here.
+    #[test]
+    fn the_completions_section_sits_after_model_rotations_and_before_extraction_failures() {
+        let (agents, consensus) = clean_agents_and_consensus();
+        let mut rotations = BTreeMap::new();
+        rotations.insert(
+            AgentName::Caspar,
+            AgentRotation {
+                model_configured: "deepseek".into(),
+                model_used: "glm".into(),
+                chain: vec![RotationEvent::new(
+                    Lineage::new("deepseek"),
+                    Lineage::new("zhipu"),
+                    "glm".to_string(),
+                    RotationKind::EmptyCompletion,
+                    "empty completion".to_string(),
+                )],
+                ran_unmeasured: false,
+            },
+        );
+        let mut failures = BTreeMap::new();
+        failures.insert(
+            AgentName::Melchior,
+            vec![ExtractionFailure {
+                model: "m".into(),
+                attempt: 1,
+                cause: ExtractionFailureCause::MissingMarkers,
+            }],
+        );
+        let cut =
+            CompletionRecord::new("deepseek".to_string(), 16_384).with_finish(FinishReason::Length);
+        let completions = completions_for(vec![(AgentName::Caspar, vec![cut])]);
+        let out = ReportFormatter::new().format_report_with_completions(
+            &agents,
+            &consensus,
+            &rotations,
+            false,
+            &failures,
+            None,
+            &completions,
+        );
+        let rot = out.find("## Model Rotations").expect("rotations render");
+        let comp = out.find("## Completions").expect("completions render");
+        let ext = out.find("## Extraction Failures").expect("failures render");
+        assert!(
+            rot < comp && comp < ext,
+            "order was rotations@{rot}, completions@{comp}, failures@{ext}:\n{out}"
+        );
+    }
+
+    /// The section is the ONLY thing a noteworthy run adds: cut it back out and the clean
+    /// report remains, byte for byte.
+    #[test]
+    fn the_completions_section_is_the_only_thing_a_noteworthy_run_adds() {
+        let cut = CompletionRecord::new("m".to_string(), 16_384).with_finish(FinishReason::Length);
+        let c = completions_for(vec![(AgentName::Caspar, vec![cut])]);
+        let with = report_with_completions(&c);
+        let section = ReportFormatter::new().format_completions(&c);
+        assert!(!section.is_empty());
+        assert_eq!(
+            with.replace(&section, ""),
+            report_with_completions(&BTreeMap::new())
+        );
+    }
+
     // ---------------------------------------------------------------------
     // Task 13 — `CompletionRecord` and the `completions` field.
     //
