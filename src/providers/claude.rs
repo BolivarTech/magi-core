@@ -295,15 +295,8 @@ impl ClaudeProvider {
     /// * `body` — the raw JSON response body.
     /// * `reasoning` — the caller's [`ReasoningControl`], read only to decide
     ///   whether to DECLARE that this provider cannot honour
-    ///   [`ReasoningControl::Disabled`] or [`ReasoningControl::Enabled`].
-    ///   This provider sends no per-request reasoning switch at all: the
-    ///   Messages API does have one, but it is per model (an "adaptive" /
-    ///   "disabled" / "enabled" shape, with acceptance and required fields
-    ///   that differ across the model line — as read from the Claude API
-    ///   reference on 2026-09-20, not measured in this repository), and
-    ///   sending the wrong value for a given model returns an HTTP 400,
-    ///   which condemns a lineage run-wide. Implementing it is deferred to a
-    ///   release of its own, gated on measuring that matrix model by model.
+    ///   [`ReasoningControl::Disabled`] or [`ReasoningControl::Enabled`] — see
+    ///   `# Reasoning control` below.
     ///
     /// # Returns
     /// A [`Completion`] whose telemetry carries `stop_reason` (mapped through
@@ -318,6 +311,23 @@ impl ClaudeProvider {
     /// channel at all. It was wrong, the accounting below disproves it, and
     /// the correction is recorded rather than quietly applied: the same false
     /// claim had reached a published table.)*
+    ///
+    /// # Reasoning control
+    ///
+    /// This provider sends no per-request reasoning switch at all. The Messages API does have
+    /// one, but it is per model, and sending the wrong value for a given model returns an HTTP
+    /// 400 — which condemns a lineage run-wide, not just the one call:
+    ///
+    /// | Model | switch on | switch off |
+    /// |---|---|---|
+    /// | Opus 4.7 / 4.8, Sonnet 4.6 | `thinking: {"type": "adaptive"}` | `{"type": "disabled"}` accepted |
+    /// | Opus 5 | `adaptive` (also its default) | `disabled` only with `effort ≤ high`; HTTP 400 with `xhigh`/`max` |
+    /// | Fable 5 / 5.1 | always on (omit, or `adaptive`) | HTTP 400 — cannot be switched off |
+    /// | Haiku 4.5 and earlier | `{"type": "enabled", "budget_tokens": N}`, `N ≥ 1024` and `< max_tokens` | omit the field |
+    ///
+    /// (As read from the Claude API reference on 2026-09-20; not measured in this repository.)
+    /// Implementing this switch is deferred to a release of its own, gated on measuring that
+    /// matrix model by model.
     ///
     /// # Reads the response ONCE
     ///
@@ -416,8 +426,8 @@ impl ClaudeProvider {
         let text = Self::text_of(response.content);
         telemetry = telemetry.with_reasoning(match (reasoning, readable) {
             // The control cannot be honoured here: this provider sends no switch that turns
-            // extended thinking off, nor one that forces it on (#14: the switch exists on this
-            // API, is per-model, and is deliberate deferred debt -- not measured here). What it
+            // extended thinking off, nor one that forces it on (the switch exists on this API,
+            // is per model, and is deliberately deferred debt -- not measured here). What it
             // CAN do is say how much came back anyway, which is the proof the control had no
             // effect -- the same thing the compat path reports. `Enabled` shares this arm with
             // `Disabled` for exactly that reason: neither position changes what this provider
