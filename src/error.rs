@@ -426,24 +426,24 @@ pub enum ProviderError {
         /// What the provider measured about the completion that came back empty.
         ///
         /// It carries the termination reason, the token counts and -- the reason this is a
-        /// whole telemetry rather than a lone reason -- the **reasoning measurement**. That is
-        /// the exact failure this release exists to diagnose: the model spent its entire output
-        /// budget reasoning and emitted nothing, and the `Display` of this variant prints that
-        /// measurement in its own closing sentence (see `reasoning_clause`), so an operator
-        /// reading `failed_agents` or `rotations[..].detail` sees where the budget went instead
-        /// of a bare "empty, budget 16384" -- the registry had carried the number since
-        /// `4.0.0`; what closed here is that the message finally says it too.
+        /// whole telemetry rather than a lone one -- the **reasoning measurement**. That is the
+        /// exact failure this release exists to diagnose: the model spent its entire output
+        /// budget reasoning and emitted nothing, and the `Display` of this variant now prints
+        /// that measurement in its own closing sentence (see `reasoning_clause`), so an
+        /// operator reading `failed_agents` or `rotations[..].detail` sees where the budget
+        /// went instead of a bare "empty, budget 16384" -- the registry had carried the number
+        /// since `4.0.0`; what closed here is that the message finally says it too.
         ///
         /// # Reading the measurement (2026-09-20)
         ///
         /// When the channel is `Measured` and the completion was cut for running out of
-        /// budget, the count is what the model spent on REASONING ALONE, not on the
-        /// completion as a whole. Measured against a real system prompt and a
-        /// production-sized bundle, across three models that exhausted the configured cap
-        /// reasoning, the ratio landed between 3.8 and 4.6 characters per token of that cap --
-        /// so a `length` cut whose entire budget went to reasoning reads as roughly
-        /// `4-5 * cap` characters on this field, not a lower number that would suggest the
-        /// model stopped reasoning early and simply failed to answer.
+        /// budget, the count is what the model spent on REASONING ALONE, not on the completion
+        /// as a whole. Measured against a real system prompt and a production-sized bundle,
+        /// across three models that each spent their whole cap reasoning, the ratio landed
+        /// between 3.8 and 4.6 characters per token of that cap -- so a `length` cut whose
+        /// entire budget went to reasoning reads as roughly `4-5 * cap` characters on this
+        /// field, not a lower number that would suggest the model stopped reasoning early and
+        /// simply failed to answer.
         ///
         /// It is the same type the success path returns, so
         /// [`CompletionRecord::from_telemetry`](crate::reporting::CompletionRecord::from_telemetry)
