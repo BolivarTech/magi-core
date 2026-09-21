@@ -8157,9 +8157,10 @@ mod tests {
     }
 
     /// R-7: the rejection event stopped saying "this model" without saying which one — the
-    /// text and the identity now agree.
+    /// text and the identity now agree, on the ROTATING dispatch path (`attempt_model`,
+    /// reached only when a fallback pool or a primary probe is declared).
     #[tokio::test]
-    async fn the_rejection_event_names_the_agent_and_the_model() {
+    async fn the_rejection_event_names_the_agent_and_the_model_on_the_rotating_path() {
         let log = EventLog::default();
         let _guard = tracing::subscriber::set_default(log.clone());
         // Melchior answers WITHOUT the verdict markers, twice (the corrective retry also fails).
@@ -8181,7 +8182,7 @@ mod tests {
         // A fallback pool (empty is enough) engages the ROTATING dispatch path, which is
         // where `attempt_model` — and the event under test — lives. Without one,
         // `MagiBuilder::build()` picks the 2.0.x non-rotating path (`dispatch_one_agent`),
-        // whose OWN "agent output rejected" event this task does not touch.
+        // which has its OWN "agent output rejected" event, pinned by the sibling test below.
         let magi = MagiBuilder::new(melchior as Arc<dyn LlmProvider>)
             .with_agent(
                 AgentName::Balthasar,
@@ -8194,6 +8195,59 @@ mod tests {
                 Lineage::new("c"),
             )
             .with_fallback_pool(FallbackPool::builder().build())
+            .build()
+            .expect("builds");
+        let _ = magi.analyze(&Mode::CodeReview, "fn main() {}").await;
+        let lines = log.lines();
+        let rejected = lines
+            .iter()
+            .find(|l| l.contains("agent output rejected"))
+            .unwrap_or_else(|| panic!("no rejection event: {lines:?}"));
+        assert!(rejected.contains("agent=Melchior"), "{rejected}");
+        assert!(rejected.contains("model=gemma4"), "{rejected}");
+        assert!(rejected.contains("cause=MissingMarkers"), "{rejected}");
+        assert!(!rejected.contains("this model"), "{rejected}");
+    }
+
+    /// R-7: the SAME contract on the NON-rotating dispatch path (`dispatch_one_agent`,
+    /// `MagiBuilder::build()`'s 2.0.x default when no fallback pool and no primary probe is
+    /// declared). "The rejection event names the agent and the model" is a class with two
+    /// sites — this is the one the sibling test above does not reach, and it had `agent`/
+    /// `model` in scope all along (`model.clone()` is pushed into the `ExtractionFailure`
+    /// four lines above its `tracing::warn!`) without saying either.
+    #[tokio::test]
+    async fn the_rejection_event_names_the_agent_and_the_model_on_the_non_rotating_path() {
+        let log = EventLog::default();
+        let _guard = tracing::subscriber::set_default(log.clone());
+        // Melchior answers WITHOUT the verdict markers, twice (the corrective retry also fails).
+        let melchior = Arc::new(MockProvider::success(
+            "mock",
+            "gemma4",
+            vec!["no markers here".to_string(), "still none".to_string()],
+        ));
+        let balthasar = Arc::new(MockProvider::success(
+            "mock",
+            "test-model",
+            vec![mock_agent_json("balthasar", "approve", 0.9)],
+        ));
+        let caspar = Arc::new(MockProvider::success(
+            "mock",
+            "test-model",
+            vec![mock_agent_json("caspar", "approve", 0.9)],
+        ));
+        // NO fallback pool, NO primary probe: `engage_rotation` is false, so this exercises
+        // `dispatch_no_rotation` -> `dispatch_one_agent`, not `attempt_model`.
+        let magi = MagiBuilder::new(melchior as Arc<dyn LlmProvider>)
+            .with_agent(
+                AgentName::Balthasar,
+                balthasar as Arc<dyn LlmProvider>,
+                Lineage::new("b"),
+            )
+            .with_agent(
+                AgentName::Caspar,
+                caspar as Arc<dyn LlmProvider>,
+                Lineage::new("c"),
+            )
             .build()
             .expect("builds");
         let _ = magi.analyze(&Mode::CodeReview, "fn main() {}").await;
