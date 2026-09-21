@@ -12,7 +12,9 @@ use std::sync::Mutex;
 use crate::agent::{Agent, AgentFactory};
 use crate::consensus::{ConsensusConfig, ConsensusEngine};
 use crate::error::{ExternalErrorKind, MagiError, ProviderError};
-use crate::provider::{Completion, CompletionConfig, LlmProvider, ReasoningControl};
+use crate::provider::{
+    Completion, CompletionConfig, LlmProvider, ReasoningControl, ReasoningState,
+};
 use crate::reporting::{
     CompletionRecord, ExtractionFailure, InputSize, MagiReport, ReportConfig, ReportFormatter,
     TOKENS_PER_BYTE_DIVISOR, estimate_tokens,
@@ -1960,6 +1962,35 @@ fn record_attempt(
     }
 }
 
+/// Splits a [`ReasoningState`] into the two `tracing` fields the rotation event can carry:
+/// how much was measured, or why nothing was.
+///
+/// # Why two fields instead of one
+///
+/// [`ReasoningState`] only ever knows one of "how much" (a character count) or "why nothing
+/// was measured" (a state token) — never both — so the pair returned here always has exactly
+/// one side `Some`. A single field would need a type that can hold either, which is what the
+/// state enum already does; keeping the split here lets each `tracing` field stay a plain
+/// number or a plain token instead of re-deriving the enum's own distinction in prose.
+///
+/// # Returns
+///
+/// `(chars, reason)`. `chars` is `Some` whenever the channel was read, whether that read came
+/// back through the control (`Measured`) or in spite of it (`Unsupported` with a number).
+/// `reason` is `Some` with a fixed token when nothing was read at all.
+///
+/// # Complexity
+///
+/// O(1).
+fn reasoning_tracing_fields(state: &ReasoningState) -> (Option<usize>, Option<&'static str>) {
+    match state {
+        ReasoningState::Measured { chars, .. } => (Some(*chars), None),
+        ReasoningState::Unsupported { chars: Some(n), .. } => (Some(*n), None),
+        ReasoningState::Unsupported { chars: None, .. } => (None, Some("unsupported")),
+        ReasoningState::NotMeasured => (None, Some("not_measured")),
+    }
+}
+
 /// Whether a surfaced provider failure is a defect of THIS crate, and what to record if so.
 ///
 /// # Why it asks the classifier instead of matching the variant here
@@ -2460,11 +2491,16 @@ async fn attempt_model(
     });
     // See the note at the non-rotating dispatch site: the typed cause is the diagnosis,
     // and on this path it also explains a rotation that would otherwise look arbitrary.
+    // `agent`/`model` were added so the text stopped saying "this model" without saying
+    // which one — a consumer's own daily log had to cross timestamps against the
+    // rotation event to recover an identity this event already had in scope (R-7).
     // warn-once-exempt: per-attempt event, it reports what this model did on this call
     tracing::warn!(
         target: "magi_core::verdict",
+        agent = %agent.name().display_name(),
+        model = %provider.model(),
         cause = ?first_err.cause,
-        "agent output rejected on this model"
+        "agent output rejected by model"
     );
     let is_schema = matches!(
         first_err.error,
@@ -3074,14 +3110,39 @@ pub(crate) async fn dispatch_one_agent_rotating(
                     detail,
                 );
                 state.chain.push(event);
-                // warn-once-exempt: per-rotation event, one telling per hop is the record
-                tracing::warn!(
-                    agent = agent_name.display_name(),
-                    from = %current_lineage,
-                    to = %cand.lineage,
-                    kind = %kind,
-                    "mage rotated to a new lineage"
-                );
+                // The record of the attempt that CAUSED this hop, when one exists. It
+                // always does in practice — `attempt_model` stamps one before returning
+                // any outcome — but this reads it without presuming that: with `None` the
+                // event below still fires, just without the telemetry fields, never with
+                // zeros standing in for a measurement nobody took.
+                match records.last() {
+                    Some(rec) => {
+                        let (reasoning_chars, reasoning) = reasoning_tracing_fields(&rec.reasoning);
+                        // warn-once-exempt: per-rotation event, one telling per hop is the record
+                        tracing::warn!(
+                            agent = agent_name.display_name(),
+                            from = %current_lineage,
+                            to = %cand.lineage,
+                            kind = %kind,
+                            model = %rec.model,
+                            cap = rec.cap,
+                            completion_tokens = rec.completion_tokens,
+                            reasoning_chars = reasoning_chars,
+                            reasoning = reasoning,
+                            "mage rotated to a new lineage"
+                        );
+                    }
+                    None => {
+                        // warn-once-exempt: per-rotation event, one telling per hop is the record
+                        tracing::warn!(
+                            agent = agent_name.display_name(),
+                            from = %current_lineage,
+                            to = %cand.lineage,
+                            kind = %kind,
+                            "mage rotated to a new lineage"
+                        );
+                    }
+                }
                 current_provider = rotation.pool.candidate(cand.provider_ix).provider.clone();
                 current_lineage = cand.lineage.clone();
                 state.used.insert(cand.model.clone());
