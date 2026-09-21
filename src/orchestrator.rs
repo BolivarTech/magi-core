@@ -97,11 +97,13 @@ pub struct MagiConfig {
     /// was chosen for. A **mixed** chain does not fit: a `429` is not attempt-limited, so it keeps
     /// the general count and each honoured `Retry-After` runs in full, bounding such a chain by
     /// `operation_budget + max(client_timeout, retry_after_cap + jitter)` = `1500 s`, **above**
-    /// this ceiling (`900 + max(600, 301)`). The binding term is whichever wait is longer, and it
-    /// is no longer a coincidence at the shipped values: `client_timeout` (600 s) clearly exceeds
-    /// `retry_after_cap + jitter` (301 s), where before `4.2.0` the two sat close enough (300 s vs
-    /// 301 s) to look tied — so naming only the client timeout would still mislead anyone tuning
-    /// the cap.
+    /// this ceiling (`900 + max(600, 301)`). The binding term is whichever wait is longer, and
+    /// either can be: a consumer who raises `retry_after_cap` past `client_timeout` flips which
+    /// one binds without touching this field at all, so the formula keeps both terms rather than
+    /// naming the client timeout alone. At the SHIPPED values `client_timeout` (600 s) now
+    /// clearly exceeds `retry_after_cap + jitter` (301 s); before `4.2.0` the two sat close
+    /// enough (300 s vs 301 s) to look tied, which made it easy to mistake the coincidence for
+    /// the rule.
     ///
     /// **Consequence, stated rather than left to be discovered:** there this timeout cuts first
     /// and the abandonment is an opaque timeout rather than the typed

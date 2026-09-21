@@ -1293,12 +1293,13 @@ pub(crate) const MIN_MEASURED_TOK_S: u64 = 55;
 /// ```
 ///
 /// = `1500 s` with the shipped values (`900 + max(600, 301)`). **The binding term is whichever
-/// of the two is larger**, and it is no longer a coincidence: the shipped `client_timeout` of
-/// 600 s clearly exceeds `retry_after_cap + jitter` of 301 s, where before `4.2.0` the two sat
-/// close enough (300 s vs 301 s) to look tied — so writing it as `budget + client_timeout` would
-/// name the wrong parameter and mislead anyone who tunes only the cap. Above the ceiling either
-/// way, so the outer timeout ends it and the abandonment is opaque rather than the typed
-/// `AbandonReason::OperationBudgetExhausted`. That trade is deliberate — see
+/// of the two is larger**, and either can be: raising `retry_after_cap` past `client_timeout`
+/// flips which one binds, so writing it as `budget + client_timeout` would name the wrong
+/// parameter for that consumer. At the SHIPPED values it is no longer a close call the way it
+/// was before `4.2.0`: `client_timeout` (600 s) clearly exceeds `retry_after_cap + jitter`
+/// (301 s), where the two used to sit close enough (300 s vs 301 s) to look tied. Above the
+/// ceiling either way, so the outer timeout ends it and the abandonment is opaque rather than
+/// the typed `AbandonReason::OperationBudgetExhausted`. That trade is deliberate — see
 /// [`MagiConfig::timeout`] — and is stated rather than left as an implied guarantee.
 ///
 /// **The older form — `operation_budget + client_timeout <= MagiConfig::timeout` — is
