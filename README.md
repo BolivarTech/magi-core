@@ -575,8 +575,8 @@ Measurements (2026-09-20):
 | gpt-4.x | rejects the field entirely |
 
 Without a call to `with_reasoning_spelling`, `Disabled` and `Enabled` still put nothing on the
-wire and the telemetry reports `ReasoningState::Unsupported` — the crate is honest about not
-having attempted the control, rather than guessing a spelling and risking the paragraph below.
+wire, and the telemetry reports `ReasoningState::Unsupported`: the crate declares that it never
+attempted the control, rather than guess a spelling and risk the failure described next.
 
 **A wrong declaration condemns the lineage for all three seats, not just the one that asked.** A
 spelling the pinned model rejects comes back as HTTP 400, and this crate reads any non-2xx status
