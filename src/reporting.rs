@@ -708,6 +708,133 @@ impl CompletionRecord {
     }
 }
 
+/// U+2014 EM DASH, used for absent values.
+const EM_DASH: &str = "—";
+
+/// Section title for the completions report.
+const COMPLETIONS_SECTION_TITLE: &str = "## Completions";
+
+/// Field separator used in each report row.
+const ROW_SEPARATOR: &str = " · ";
+
+/// Determines whether a completion record is worth surfacing in the report.
+///
+/// A record is noteworthy when any of the following holds:
+/// - it was cut off (`FinishReason::Length`);
+/// - it produced reasoning output (`ReasoningState::Measured` with `chars > 0`);
+/// - reasoning was requested but unsupported (`ReasoningState::Unsupported`);
+/// - a reasoning control other than the default was requested (`Disabled` or `Enabled`).
+///
+/// This makes visible seats where a reasoning switch was toggled, even if the
+/// resulting measured reasoning is zero.
+///
+/// # Parameters
+///
+/// - `record`: the completion record to inspect.
+///
+/// # Returns
+///
+/// `true` when the record should appear in the completions section.
+pub(crate) fn is_noteworthy(record: &CompletionRecord) -> bool {
+    if record.finish == Some(FinishReason::Length) {
+        return true;
+    }
+
+    match &record.reasoning {
+        ReasoningState::Measured { chars, text: _ } if *chars > 0 => return true,
+        ReasoningState::Unsupported {
+            backend: _,
+            chars: _,
+            text: _,
+        } => return true,
+        ReasoningState::Measured { chars: _, text: _ } | ReasoningState::NotMeasured => {}
+    }
+
+    match record.control {
+        ReasoningControl::Disabled | ReasoningControl::Enabled => true,
+        ReasoningControl::Default => false,
+    }
+}
+
+/// Renders a finish reason as a lowercase label, or an em dash when absent.
+///
+/// # Parameters
+///
+/// - `finish`: an optional finish reason.
+///
+/// # Returns
+///
+/// `stop`, `length`, `load`, the exact string from `Other`, or `—`.
+fn finish_label(finish: Option<&FinishReason>) -> String {
+    match finish {
+        None => EM_DASH.to_string(),
+        Some(FinishReason::Stop) => "stop".to_string(),
+        Some(FinishReason::Length) => "length".to_string(),
+        Some(FinishReason::Load) => "load".to_string(),
+        Some(FinishReason::Other(s)) => s.clone(),
+    }
+}
+
+/// Renders a token count, or an em dash when it was not recorded.
+///
+/// # Parameters
+///
+/// - `n`: an optional token count.
+///
+/// # Returns
+///
+/// The count as a decimal string, or `—`.
+fn count_or_dash(n: Option<u32>) -> String {
+    match n {
+        Some(v) => v.to_string(),
+        None => EM_DASH.to_string(),
+    }
+}
+
+/// Renders a reasoning state as a short human-readable description.
+///
+/// # Parameters
+///
+/// - `state`: the reasoning state to describe.
+///
+/// # Returns
+///
+/// A description such as `measured 5 characters`, `unsupported (not readable)`,
+/// or `not measured`.
+fn reasoning_label(state: &ReasoningState) -> String {
+    match state {
+        ReasoningState::Measured { chars, text: _ } => format!("measured {chars} characters"),
+        ReasoningState::Unsupported {
+            backend: _,
+            chars: None,
+            text: _,
+        } => "unsupported (not readable)".to_string(),
+        ReasoningState::Unsupported {
+            backend: _,
+            chars: Some(n),
+            text: _,
+        } => format!("unsupported ({n} characters)"),
+        ReasoningState::NotMeasured => "not measured".to_string(),
+    }
+}
+
+/// Renders a reasoning control as its kebab-case serde tag.
+///
+/// # Parameters
+///
+/// - `control`: the reasoning control to render.
+///
+/// # Returns
+///
+/// `default`, `disabled`, or `enabled`.
+fn control_label(control: ReasoningControl) -> &'static str {
+    match control {
+        ReasoningControl::Default => "default",
+        ReasoningControl::Disabled => "disabled",
+        ReasoningControl::Enabled => "enabled",
+    }
+}
+
 /// Maps an [`ExtractionFailureCause`] to a short human label for the
 /// `## Extraction Failures` section.
 ///
@@ -1068,10 +1195,13 @@ impl ReportFormatter {
     /// Like [`format_report_with_telemetry`](Self::format_report_with_telemetry) but also renders
     /// `## Input Size`.
     ///
-    /// The fourth and outermost link in the delegation chain that starts at
+    /// The fourth link in the delegation chain that starts at
     /// [`format_report`](Self::format_report). Each link exists because its predecessor was
     /// already published: growing the chain keeps every earlier signature intact, at the cost of
-    /// one more parameter each time.
+    /// one more parameter each time. Delegates to
+    /// [`format_report_with_completions`](Self::format_report_with_completions), the link that
+    /// now does the assembling, with an empty completions map — so this signature's output stays
+    /// exactly what it was before that link existed.
     ///
     /// # Parameters
     /// - `agents`, `consensus`, `rotations`, `estimated`, `extraction_failures`: as in
@@ -1089,6 +1219,53 @@ impl ReportFormatter {
         extraction_failures: &BTreeMap<AgentName, Vec<ExtractionFailure>>,
         input_size: Option<&InputSize>,
     ) -> String {
+        self.format_report_with_completions(
+            agents,
+            consensus,
+            rotations,
+            estimated,
+            extraction_failures,
+            input_size,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Like [`format_report_with_input_size`](Self::format_report_with_input_size) but also
+    /// renders `## Completions`.
+    ///
+    /// The fifth and outermost link in the delegation chain that starts at
+    /// [`format_report`](Self::format_report), and the one that now assembles the whole report —
+    /// every earlier link delegates here with an empty completions map, so their published
+    /// output stays untouched.
+    ///
+    /// # Parameters
+    /// - `agents`, `consensus`, `rotations`, `estimated`, `extraction_failures`, `input_size`: as
+    ///   in [`format_report_with_input_size`](Self::format_report_with_input_size).
+    /// - `completions`: per-seat completion records, in the order they should render. See
+    ///   [`format_completions`](Self::format_completions) for when the section they produce
+    ///   renders at all.
+    ///
+    /// # Section order
+    ///
+    /// `## Completions` renders right after the rotation block — `## Model Rotations` and the
+    /// estimated-window note both belong to it — and before `## Extraction Failures`. An empty
+    /// map produces text byte-identical to a report from before this feature existed.
+    ///
+    /// `#[allow(too_many_arguments)]`: each parameter belongs to an already-published
+    /// predecessor link in this same chain, so collapsing them into a struct would still need
+    /// every one of those callers touched — the chain grows this way on purpose (see the
+    /// module-level delegation comments above each link).
+    #[allow(clippy::too_many_arguments)]
+    pub fn format_report_with_completions(
+        &self,
+        agents: &[AgentOutput],
+        consensus: &ConsensusResult,
+        rotations: &BTreeMap<AgentName, AgentRotation>,
+        estimated: bool,
+        extraction_failures: &BTreeMap<AgentName, Vec<ExtractionFailure>>,
+        input_size: Option<&InputSize>,
+        completions: &BTreeMap<AgentName, Vec<CompletionRecord>>,
+    ) -> String {
         let mut out = String::new();
 
         // 1. Banner
@@ -1100,6 +1277,7 @@ impl ReportFormatter {
         //     byte-identical 2.0.x output on a plain run.
         out.push_str(&self.format_model_rotations(rotations));
         out.push_str(&self.format_estimated_note(estimated));
+        out.push_str(&self.format_completions(completions));
         out.push_str(&self.format_extraction_failures(extraction_failures));
         out.push_str(&self.format_input_size(input_size));
 
@@ -1173,6 +1351,75 @@ impl ReportFormatter {
                     failure.model,
                     failure.attempt,
                     cause_label(failure.cause)
+                )
+                .ok();
+            }
+        }
+        writeln!(out).ok();
+        out
+    }
+
+    /// Renders the `## Completions` section.
+    ///
+    /// ```text
+    /// ## Completions
+    ///
+    /// Caspar · model · length · 16384 / 16384 · prompt — · reasoning measured 0 characters · control default
+    /// ```
+    ///
+    /// This section is rendered only when at least one completion record is
+    /// noteworthy. A record is considered noteworthy when it was cut off, when
+    /// it produced reasoning output, when reasoning was requested but
+    /// unsupported, or when a non-default reasoning control was requested. This
+    /// follows the same conditional-rendering precedent as `## Input Size`.
+    ///
+    /// # Parameters
+    ///
+    /// - `completions`: per-seat ordered completion records.
+    ///
+    /// # Returns
+    ///
+    /// The formatted section, or an empty string when nothing is noteworthy.
+    ///
+    /// # Complexity
+    ///
+    /// `O(seats × records)` — at most `(1 + max_rotations) × calls_per_model × 3`
+    /// = 18 records with the defaults, iterated flat with no index on purpose.
+    ///
+    /// # Future options
+    ///
+    /// A `ReportConfig` knob (`completions: Always | WhenNoteworthy`, default the
+    /// second) is documented as a possible future option but is not implemented
+    /// here.
+    pub fn format_completions(
+        &self,
+        completions: &BTreeMap<AgentName, Vec<CompletionRecord>>,
+    ) -> String {
+        let any_noteworthy = completions
+            .values()
+            .flat_map(|records| records.iter())
+            .any(is_noteworthy);
+        if !any_noteworthy {
+            return String::new();
+        }
+
+        let mut out = String::new();
+        writeln!(out, "{COMPLETIONS_SECTION_TITLE}\n").ok();
+        for (agent, records) in completions {
+            for record in records {
+                let agent = self.agent_display(agent).0;
+                let model = &record.model;
+                let cap = record.cap;
+                let finish = finish_label(record.finish.as_ref());
+                let completion = count_or_dash(record.completion_tokens);
+                let prompt = count_or_dash(record.prompt_tokens);
+                let reasoning = reasoning_label(&record.reasoning);
+                let control = control_label(record.control);
+                writeln!(
+                    out,
+                    "{agent}{ROW_SEPARATOR}{model}{ROW_SEPARATOR}{finish}{ROW_SEPARATOR}\
+                     {completion} / {cap}{ROW_SEPARATOR}prompt {prompt}{ROW_SEPARATOR}\
+                     reasoning {reasoning}{ROW_SEPARATOR}control {control}"
                 )
                 .ok();
             }

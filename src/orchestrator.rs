@@ -1371,13 +1371,14 @@ impl Magi {
         let estimated = successful
             .iter()
             .any(|o| rotations.get(&o.agent).is_some_and(|r| r.ran_unmeasured));
-        let report = self.formatter.format_report_with_input_size(
+        let report = self.formatter.format_report_with_completions(
             &successful,
             &consensus,
             &rotations,
             estimated,
             &extraction_failures,
             Some(&input_size),
+            &completions,
         );
 
         // 8. Build MagiReport
