@@ -757,7 +757,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
     /// the assistant's reply.
     ///
     /// # Errors
-    /// - `Timeout` if the request exceeds the **total** client timeout (300 s by
+    /// - `Timeout` if the request exceeds the **total** client timeout (600 s by
     ///   default, or the value passed to [`Self::with_dialect`]) — it fires even
     ///   when the server returns headers and then hangs on the body.
     /// - `Network` on connection failures (and on a malformed `base_url`/client).
@@ -1005,7 +1005,7 @@ mod tests {
         let cfg = CompletionConfig::default();
         let body = p.build_request_body("S", "U", &cfg);
         assert_eq!(body.model, "phi4-mini");
-        assert_eq!(body.cap, TokenCap::MaxTokens(16_384));
+        assert_eq!(body.cap, TokenCap::MaxTokens(32_768));
         assert!((body.temperature - 0.0).abs() < f64::EPSILON);
         assert_eq!(body.messages.len(), 2);
         assert_eq!(body.messages[0].role, "system");
@@ -1544,12 +1544,16 @@ mod tests {
     /// as one too few, because a field added upstream reaches the wire without review.
     const EXPECTED_BODY_KEYS: usize = 4;
 
-    /// The body `4.0.0` serializes for `SYSTEM_PROMPT` / `USER_PROMPT` under the default
-    /// config. GENERATED on the untouched tree by an ephemeral test that printed
+    /// The body the current default config serializes for `SYSTEM_PROMPT` / `USER_PROMPT`.
+    /// GENERATED on the untouched tree by an ephemeral test that printed
     /// `serde_json::to_string` of `build_request_body(...)`, then pasted here and the test
     /// deleted; not written by hand, because a hand-written baseline is what one BELIEVES the
     /// code emits, and this constant exists precisely so as not to trust that.
-    const BODY_AS_OF_4_0_0: &str = r#"{"model":"m","messages":[{"role":"system","content":"S"},{"role":"user","content":"U"}],"max_tokens":16384,"temperature":0.0}"#;
+    ///
+    /// Regenerated for `4.2.0`: the only byte that moved is `max_tokens`, `16384` before this
+    /// release, `32768` since `CompletionConfig::max_tokens` raised its default. Everything else
+    /// — key set, order, the cap's position — is unchanged since `4.0.0`.
+    const BODY_AS_OF_4_2_0: &str = r#"{"model":"m","messages":[{"role":"system","content":"S"},{"role":"user","content":"U"}],"max_tokens":32768,"temperature":0.0}"#;
 
     #[test]
     fn the_provider_completes_against_the_dialect_its_backend_demands() {
@@ -1606,7 +1610,10 @@ mod tests {
             body.contains("\"max_tokens\":"),
             "the default dialect stopped emitting `max_tokens`: product regression, not serde"
         );
-        assert_eq!(body, BODY_AS_OF_4_0_0, "byte-identical to 4.0.0");
+        assert_eq!(
+            body, BODY_AS_OF_4_2_0,
+            "byte-identical to the current default"
+        );
     }
 
     // ---- Task 3 (4.2.0): a declared reasoning spelling, and the wire it puts it on ----------
@@ -1683,7 +1690,8 @@ mod tests {
         }
     }
 
-    /// E-9c / E-10c: without a declaration the three controls produce the SAME bytes as 4.0.0.
+    /// E-9c / E-10c: without a declaration the three controls produce the SAME bytes as the
+    /// unadorned default.
     #[test]
     fn without_a_declared_spelling_no_control_changes_the_wire() {
         for control in [
@@ -1698,7 +1706,7 @@ mod tests {
             );
             assert_eq!(
                 serde_json::to_string(&req).unwrap(),
-                BODY_AS_OF_4_0_0,
+                BODY_AS_OF_4_2_0,
                 "{control:?}"
             );
         }

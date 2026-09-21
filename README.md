@@ -33,22 +33,26 @@ consensus engine synthesizes their verdicts into a unified report.
 - **Retry on schema errors** *(v0.4)*: single-shot retry with feedback prompt when an agent returns malformed JSON or fails schema validation. Opt-out via `with_retry_disabled()`. Telemetry surfaces via `MagiReport.retried_agents`.
 - **Retry with backoff** *(2.0)*: opt-in `RetryProvider` wrapper with capped exponential backoff with full jitter, flat backoff for network/timeout classes, `Retry-After` honoring (with abandonment when the server asks for more than the cap), and a total `operation_budget`. Configured via `RetryConfig`, whose fields are public: build one from `default()` and set what you need.
 
-> ⚠️ **How long a call can take.** The HTTP providers apply a **300 s total request
-> timeout** (`with_timeout(...)` to change it), and since `4.0.0` the retry chain is
-> bounded by an attempt **count** rather than by elapsed time: the classes that can
-> each burn a whole client timeout get two attempts, so the worst case per call is
-> `(1 + limited_max_retries) × client_timeout + backoffs` ≈ **601 s**, against an
-> agent ceiling of 660 s. **That bound is for a HOMOGENEOUS chain** of attempt-limited
-> failures. A mixed one (a `429`, which keeps the general count, followed by a hang)
-> is bounded by `operation_budget + max(client_timeout, retry_after_cap + jitter)`
-> ≈ **751 s**, which is ABOVE the ceiling: there the cut is an opaque timeout rather
-> than a typed abandonment. `docs/migration-v4.0.md` §9 has the full table.
+> ⚠️ **How long a call can take.** The HTTP providers apply a **600 s total request
+> timeout** (`with_timeout(...)` to change it; 300 s before `4.2.0`), and since `4.0.0`
+> the retry chain is bounded by an attempt **count** rather than by elapsed time: the
+> classes that can each burn a whole client timeout get two attempts, so the worst case
+> per call is `(1 + limited_max_retries) × client_timeout + backoffs` ≈ **1201 s**,
+> against an agent ceiling of 1320 s. **That bound is for a HOMOGENEOUS chain** of
+> attempt-limited failures. A mixed one (a `429`, which keeps the general count,
+> followed by a hang) is bounded by
+> `operation_budget + max(client_timeout, retry_after_cap + jitter)` ≈ **1500 s**,
+> which is ABOVE the ceiling: there the cut is an opaque timeout rather than a typed
+> abandonment.
 >
 > **Do not compute it as `operation_budget + client_timeout`.** That relation held
 > before `4.0.0` and is now deliberately unsatisfied: the budget became a backstop
 > rather than the operating limit. `Magi::worst_case_per_seat()` derives the number
 > from the configuration you actually built, which is what to read instead of any
-> figure written here. Full table and the reasoning: `docs/migration-v4.0.md` §9.
+> figure written here. `docs/migration-v4.0.md` §9 walks through the mechanism in
+> detail; its own worked numbers predate `4.2.0`'s cap raise, which moved every figure
+> in this callout together (see `CompletionConfig::max_tokens` and
+> `DEFAULT_CLIENT_TIMEOUT` in the rustdoc for the current derivation).
 - **Cost control via complexity gate** *(v0.5)*: a caller-supplied predicate (`Fn(&str, &Mode) -> bool`) short-circuits `analyze` before any LLM dispatch. Composable patterns include length thresholds, rate limiters via atomic counters, and pre-flight cheap-model triage. See [Cost control](#cost-control-with-complexity-gate).
 - **Prompt-injection hardening**: 3-layer sanitization pipeline (normalize newlines → strip invisibles → neutralize headers) + 128-bit per-request nonce with fail-closed collision detection. Retry-feedback envelope has a parallel 4-layer defense covering Unicode-confusable dash variants.
 - **Byte-for-byte parity with MAGI Python reference**: 3 mode-agnostic prompts pinned to the reference implementation's verdict-sentinel release, applied verbatim with no local divergence, verified via SHA-256 fixture in CI

@@ -50,22 +50,24 @@ pub const DEFAULT_INPUT_WARN_TOKENS: usize = 150_000;
 ///
 /// # Where the number comes from
 ///
-/// `(1 + limited_max_retries) x client_timeout + backoffs` = `2 x 300 + 1` = **601 s** for a
-/// hang, and roughly **604 s** through the `Retry-After` path where the backstop cuts. 660 s is
-/// that worst case plus margin.
+/// `(1 + limited_max_retries) x client_timeout + backoffs` = `2 x 600 + 1` = **1201 s** for a
+/// hang, and roughly **1204 s** through the `Retry-After` path where the backstop cuts. 1320 s is
+/// that worst case plus margin (`4.2.0` re-derived this from `601 s`/`604 s`/`660 s` when the
+/// client timeout doubled from 300 s to 600 s; one second matters here — 1200 s would sit ONE
+/// second below the 1201 s hang chain and cut its second attempt opaquely).
 ///
 /// # This is NOT the old invariant, and the old one is deliberately not satisfied
 ///
-/// `operation_budget + client_timeout <= timeout` would give `450 + 300 = 750 > 660`. That
+/// `operation_budget + client_timeout <= timeout` would give `900 + 600 = 1500 > 1320`. That
 /// formulation dates from when the budget was the binding limit; with the attempt count binding
-/// it is a backstop, and adding it to the worst case would charge 25 minutes per seat of ceiling
-/// the chain cannot use.
+/// it is a backstop, and adding it to the worst case would charge about 50 minutes per seat of
+/// ceiling the chain cannot use.
 ///
 /// # It is per CALL, not per chain
 ///
 /// It wraps a single call and is applied twice per model (the call plus the corrective retry).
 /// The worst case per SEAT multiplies it further by `1 + max_rotations`.
-const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(660);
+const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(1_320);
 
 /// Configuration for the MAGI orchestrator.
 ///
@@ -73,7 +75,7 @@ const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(660);
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct MagiConfig {
-    /// Maximum time to wait for each agent (default: **660 seconds**).
+    /// Maximum time to wait for each agent (default: **1 320 seconds**).
     ///
     /// # Layering — the invariant, and why it is not the one you may remember
     ///
@@ -83,28 +85,34 @@ pub struct MagiConfig {
     /// timeout >= (1 + limited_max_retries) * client_timeout + backoffs
     /// ```
     ///
-    /// With the shipped defaults that is `2 * 300 + 1 = 601 s` for a hang, and roughly `604 s`
-    /// through the `Retry-After` path where the backstop cuts, against a ceiling of `660 s`.
+    /// With the shipped defaults that is `2 * 600 + 1 = 1201 s` for a hang, and roughly `1204 s`
+    /// through the `Retry-After` path where the backstop cuts, against a ceiling of `1320 s`
+    /// (`4.2.0` re-derived every number in this section together when
+    /// [`crate::provider::DEFAULT_CLIENT_TIMEOUT`] doubled from 300 s to 600 s; the pre-`4.2.0`
+    /// figures were `601 s`/`604 s`/`660 s`).
     ///
     /// # What it covers, and what it does NOT
     ///
     /// It covers a **homogeneous** chain of attempt-limited failures — the hang case the count
     /// was chosen for. A **mixed** chain does not fit: a `429` is not attempt-limited, so it keeps
     /// the general count and each honoured `Retry-After` runs in full, bounding such a chain by
-    /// `operation_budget + max(client_timeout, retry_after_cap + jitter)` = `751 s`, **above**
-    /// this ceiling. The binding term is whichever wait is longer; with both shipped at 300 s
-    /// they coincide, so naming only the client timeout would mislead anyone tuning the cap.
+    /// `operation_budget + max(client_timeout, retry_after_cap + jitter)` = `1500 s`, **above**
+    /// this ceiling (`900 + max(600, 301)`). The binding term is whichever wait is longer, and it
+    /// is no longer a coincidence at the shipped values: `client_timeout` (600 s) clearly exceeds
+    /// `retry_after_cap + jitter` (301 s), where before `4.2.0` the two sat close enough (300 s vs
+    /// 301 s) to look tied — so naming only the client timeout would still mislead anyone tuning
+    /// the cap.
     ///
     /// **Consequence, stated rather than left to be discovered:** there this timeout cuts first
     /// and the abandonment is an opaque timeout rather than the typed
-    /// `AbandonReason::OperationBudgetExhausted`. Raising the ceiling past `750 s` would recover
+    /// `AbandonReason::OperationBudgetExhausted`. Raising the ceiling past `1500 s` would recover
     /// it for mixed chains at the cost of a longer worst case for every seat; the shipped value
     /// optimises for the common case and says so here instead of implying a guarantee.
     ///
     /// **The older form — `operation_budget + client_timeout <= timeout` — is deliberately NOT
-    /// satisfied** (`450 + 300 = 750 > 660`). It was formulated when the budget was the binding
+    /// satisfied** (`900 + 600 = 1500 > 1320`). It was formulated when the budget was the binding
     /// limit. With the per-class attempt count binding, the budget is a **backstop**, and adding
-    /// it to the worst case would charge about 25 minutes per seat of ceiling the chain cannot
+    /// it to the worst case would charge about 50 minutes per seat of ceiling the chain cannot
     /// use. A reader arriving from `3.1.0` will look for that sum; this is where it went.
     ///
     /// # Where the multiplication comes from — the value alone does not say it
@@ -113,11 +121,11 @@ pub struct MagiConfig {
     /// corrective schema retry), across `1 + max_rotations` models. The worst case **per seat**
     /// is therefore `timeout * calls_per_model * (1 + max_rotations)`.
     ///
-    /// **With the crate's own defaults that is 22 minutes, not 66 — but only if you declared
+    /// **With the crate's own defaults that is 44 minutes, not 132 — but only if you declared
     /// NEITHER a pool nor a probe.** Rotation engages on either one, so `with_probing_agent` with
-    /// no pool substitutes an empty pool carrying `DEFAULT_MAX_ROTATIONS` and the figure is 66
-    /// after all. Measured, not derived: `660 x 2 x 1 = 1320 s` for the bare builder, and
-    /// `660 x 2 x 3 = 3960 s` as soon as either is present. [`Magi::worst_case_per_seat`] computes it from the
+    /// no pool substitutes an empty pool carrying `DEFAULT_MAX_ROTATIONS` and the figure is 132
+    /// after all. Measured, not derived: `1320 x 2 x 1 = 2640 s` for the bare builder, and
+    /// `1320 x 2 x 3 = 7920 s` as soon as either is present. [`Magi::worst_case_per_seat`] computes it from the
     /// effective configuration rather than from either of those numbers.
     ///
     /// **Per seat, never per run:** whether the backend serves the three mages in parallel or
@@ -151,7 +159,7 @@ pub struct MagiConfig {
     ///
     /// **The ordering above assumes you opted into [`RetryProvider`]** — [`MagiBuilder::build`]
     /// does not wrap providers in one, so without it steps 1 and 2 have no subject. **This field
-    /// applies either way**, and a consumer with no `RetryProvider` feels the 300 -> 660 s change
+    /// applies either way**, and a consumer with no `RetryProvider` feels the 660 -> 1320 s change
     /// most directly: nothing else bounds the call.
     ///
     /// [`RetryConfig`]: crate::provider::RetryConfig
@@ -1113,8 +1121,8 @@ fn warn_bit_mask(shift: u32) -> Option<u32> {
 /// "measured versus configured" — two identical numbers say nothing, and the shape invited the
 /// reader to compare them.
 ///
-/// What it does instead is publish our own number plainly: an operator who sees a cut at 600 s
-/// against a configured ceiling of 660 s knows the cut was not ours. That comparison is made by
+/// What it does instead is publish our own number plainly: an operator who sees a cut at 1200 s
+/// against a configured ceiling of 1320 s knows the cut was not ours. That comparison is made by
 /// the operator against their own infrastructure, not by this message — and the case it matters
 /// for arrives as `ProviderError::Network`, not through this path at all, which the migration
 /// guide says explicitly.
@@ -8099,12 +8107,12 @@ mod tests {
             vec![Err(ProviderError::EmptyCompletion {
                 telemetry: crate::provider::CompletionTelemetry::unmeasured()
                     .with_finish(FinishReason::Length)
-                    .with_completion_tokens(16_384)
+                    .with_completion_tokens(32_768)
                     .with_reasoning(ReasoningState::Measured {
                         chars: 61_204,
                         text: None,
                     }),
-                cap: 16_384,
+                cap: 32_768,
             })],
         )) as Arc<dyn LlmProvider>;
         let fallback = Arc::new(MockProvider::success(
@@ -8153,8 +8161,8 @@ mod tests {
         for field in [
             "model=deepseek-v4.1-flash",
             "kind=empty_completion",
-            "cap=16384",
-            "completion_tokens=16384",
+            "cap=32768",
+            "completion_tokens=32768",
             "reasoning_chars=61204",
         ] {
             assert!(rot.contains(field), "missing `{field}` in: {rot}");
@@ -8566,9 +8574,9 @@ x
     /// path is only reached when our own timeout fires, so elapsed is always exactly the ceiling
     /// — printing both would be one number twice, shaped like a comparison.
     ///
-    /// The helper uses a SHORT ceiling and the assertion is about that number, not about 660:
+    /// The helper uses a SHORT ceiling and the assertion is about that number, not about 1320:
     /// the property is "the message publishes the configured ceiling", true for any value, and a
-    /// test that waited 660 s is a test nobody runs.
+    /// test that waited 1320 s is a test nobody runs.
     ///
     /// `Ok` is expected: one hung seat DEGRADES the run. All four timeout sites write into
     /// `failed_agents` and none returns `Err`.

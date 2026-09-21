@@ -81,10 +81,17 @@ pub enum ReasoningControl {
 pub struct CompletionConfig {
     /// Maximum number of tokens in the LLM response.
     ///
-    /// Defaults to `16_384` since `4.0.0`, raised from `4096` because that number was cutting
-    /// verdicts a model had genuinely produced. With the real system prompt on a 62 k-token
-    /// bundle, `glm-5.2` demanded **10 686** completion tokens — so the old default truncated a
-    /// legitimate answer from a model that converges, not merely from a pathological one.
+    /// Defaults to `32_768` since `4.2.0` — the second raise in this field's history. `4.0.0`
+    /// took it from `4096` to `16_384` because that number was cutting verdicts a model had
+    /// genuinely produced: with the real system prompt on a 62 k-token bundle, `glm-5.2`
+    /// demanded **10 686** completion tokens. `4.2.0` raises it again for the pool of models
+    /// measured converging somewhere between `16_384` and `32_768` tokens rather than inside
+    /// the old ceiling — `kimi-k3`, for one, needed 9 220 tokens at a reasoning level that only
+    /// fit once the cap moved. Raising the cap alone is not free: [`DEFAULT_CLIENT_TIMEOUT`],
+    /// [`RetryConfig::operation_budget`](RetryConfig::operation_budget) and
+    /// [`MagiConfig::timeout`](crate::orchestrator::MagiConfig::timeout) moved with it in the
+    /// same release, because a cap the client timeout cannot reach turns every cut into an
+    /// opaque `Timeout` instead of a diagnosable [`ProviderError::EmptyCompletion`].
     ///
     /// # What the raise does NOT buy
     ///
@@ -100,10 +107,18 @@ pub struct CompletionConfig {
     /// than that ceiling is a **400 from Anthropic**, not a degraded answer. It is deliberately
     /// not clamped: a silent clamp would be exactly the quiet no-op this crate refuses elsewhere.
     ///
-    /// The three aliases this crate resolves — `sonnet`, `opus`, `haiku` — are all 4.x models
-    /// whose ceilings are far above `16_384`, so a consumer on the default configuration cannot
-    /// hit this. What can: pinning a **literal pre-4.x model id** through the passthrough and
-    /// never setting `max_tokens`. Set it explicitly if you do that.
+    /// The three aliases this crate resolves — `sonnet`, `opus`, `haiku` — were measured live
+    /// against the Anthropic Models API on 2026-09-20: `claude-sonnet-4-6` and `claude-opus-4-7`
+    /// both publish a **128K** output ceiling, `claude-haiku-4-5-20251001` **64K** — the tightest
+    /// of the three, but still **2x** this default, not merely "far above" it. A `POST
+    /// /v1/messages` at `max_tokens: 32_768` against all three returned `200`/`end_turn`. A
+    /// consumer on the default configuration cannot hit the 400 this section warns about. What
+    /// can: pinning a **literal pre-4.x model id** through the passthrough and never setting
+    /// `max_tokens`. Set it explicitly if you do that.
+    ///
+    /// This check is a snapshot, not a guarantee: [`resolve_claude_alias`] can repoint an alias
+    /// to a narrower model in a future release, and the day it does, this comparison needs
+    /// re-measuring against the Models API rather than trusted from memory.
     pub max_tokens: u32,
     /// Sampling temperature (0.0 = deterministic).
     pub temperature: f64,
@@ -171,7 +186,7 @@ pub struct CompletionConfig {
 impl Default for CompletionConfig {
     fn default() -> Self {
         Self {
-            max_tokens: 16_384,
+            max_tokens: 32_768,
             temperature: 0.0,
             reasoning: ReasoningControl::default(),
             reasoning_trace: false,
@@ -1040,6 +1055,13 @@ pub trait LlmProvider: Send + Sync {
 /// - `"haiku"` → `"claude-haiku-4-5-20251001"`
 /// - Any string containing `"claude-"` passes through as-is
 ///
+/// # This is what `CompletionConfig::max_tokens` measures its ceiling claim against
+///
+/// The rustdoc of [`CompletionConfig::max_tokens`] states, with a date, that the three ids
+/// above all publish an output ceiling at or above the crate's `32_768` default. That is a
+/// snapshot of the Models API on 2026-09-20, tied to THESE THREE ids — moving any one of them
+/// to a narrower model reopens that comparison; it is not re-verified automatically here.
+///
 /// # Errors
 ///
 /// Returns `ProviderError::Auth` if the alias is unknown.
@@ -1099,9 +1121,10 @@ pub fn default_model_for_mode(mode: Mode) -> &'static str {
 
 /// The range `operation_budget` must sit in to preserve BOTH of its properties.
 ///
-/// Derived rather than hardcoded: `[302, 603)` is only what it gives for the shipped
-/// `client_timeout = 300` and `base_delay = 1`. Writing those literals would make the guard lie
-/// for anyone who moves either value — which is the defect this function exists to prevent.
+/// Derived rather than hardcoded: `[602, 1203)` is only what it gives for the shipped
+/// `client_timeout = 600` and `base_delay = 1` (it was `[302, 603)` before `4.2.0` raised the
+/// client timeout from 300 s). Writing those literals would make the guard lie for anyone who
+/// moves either value — which is the defect this function exists to prevent.
 ///
 /// - **Floor, `ct + bd + 1`:** the budget is checked AFTER the first attempt. That attempt costs
 ///   `ct`, and the flat backoff of `Timeout`/`Network` adds `bd`, so the check lands near
@@ -1149,22 +1172,25 @@ const DEFAULT_CAP: Duration = Duration::from_secs(60);
 const DEFAULT_RETRY_AFTER_CAP: Duration = Duration::from_secs(300);
 /// The retry chain's BACKSTOP, not its operating limit.
 ///
-/// # Why 450 and not any other number
+/// # Why 900 and not any other number
 ///
 /// With the per-class attempt count binding (see `DEFAULT_LIMITED_MAX_RETRIES`), the count cuts
-/// the chain before this budget does: its only check lands at roughly 301 s and does not fire on
+/// the chain before this budget does: its only check lands at roughly 601 s and does not fire on
 /// the normal path. It exists so that if something escapes the count, the abandonment is TYPED
 /// (`AbandonReason::OperationBudgetExhausted`) rather than an opaque timeout cut.
 ///
 /// # It sits inside a window, and moving it out breaks something silently
 ///
-/// `[302, 603)` is the ONLY range that preserves both properties at once:
+/// `[602, 1203)` is the ONLY range that preserves both properties at once, for the shipped
+/// `client_timeout` of `600 s` (it was `[302, 603)` against a `300 s` client timeout before
+/// `4.2.0` raised both together — raising one without the other is exactly the silent break this
+/// window formula exists to catch):
 ///
-/// - **Floor (302):** the check after the first attempt must NOT cut, so the second attempt of a
+/// - **Floor (602):** the check after the first attempt must NOT cut, so the second attempt of a
 ///   hang actually runs. That is the determinism the attempt count was chosen for.
-/// - **Ceiling (603):** a `Retry-After` chain — whose waits count toward `elapsed` even though
-///   the sleep is not interrupted — is cut at its SECOND check (~604 s) rather than its third
-///   (~906 s). That is what bounds the `Retry-After` path without lowering `retry_after_cap`,
+/// - **Ceiling (1203):** a `Retry-After` chain — whose waits count toward `elapsed` even though
+///   the sleep is not interrupted — is cut at its SECOND check (~1204 s) rather than its third
+///   (~1504 s). That is what bounds the `Retry-After` path without lowering `retry_after_cap`,
 ///   which would turn honoured waits into abandonments.
 ///
 /// A value below the floor costs the second attempt; above the ceiling costs ~5 more minutes per
@@ -1175,16 +1201,52 @@ const DEFAULT_RETRY_AFTER_CAP: Duration = Duration::from_secs(300);
 /// produces — which the local-deployment guidance prescribes as step one. A notice that fires on
 /// a configuration the crate's own documentation instructs gets filtered, taking the real case
 /// with it.
-const DEFAULT_OPERATION_BUDGET: Duration = Duration::from_secs(450);
+const DEFAULT_OPERATION_BUDGET: Duration = Duration::from_secs(900);
 
 /// Default **total** request timeout for the HTTP providers.
 ///
 /// Total, not connect or read: the failure mode that matters — a model that
 /// accepts the connection, returns headers, and then **hangs generating** — is
-/// caught by no connect-timeout, and a read-timeout resets on each byte. 300 s is
-/// generous for an LLM completion; who needs more uses the provider's
+/// caught by no connect-timeout, and a read-timeout resets on each byte.
+///
+/// # Who this covers, at the raised `32_768`-token default (`4.2.0`)
+///
+/// 600 s covers every measured model at `>= 55` token/s (`glm-5.2` at 72, `qwen3.5:397b` at 77,
+/// `kimi-k3` at 95, `deepseek-v4-pro`/`minimax-m3` above 140) — see
+/// `MIN_MEASURED_TOK_S`, the derivation pin this value is checked against. It does **not**
+/// cover `kimi-k2.6`, measured at 36-51 tok/s on the real prompt: at that speed the default cap
+/// alone needs 650-910 s, above this timeout. That is declared, not silently accepted — two
+/// remedies, both measured on that model: raise this provider's own timeout via
+/// `with_timeout`, or set [`ReasoningControl::Disabled`], which closed the same seat in ~12 000
+/// completion tokens and ~270 s by moving it out of the slow, verbose reasoning channel
+/// entirely.
+///
+/// Generous for an LLM completion regardless; who needs more uses the provider's
 /// `with_timeout` constructor. `Duration::MAX` means "no timeout".
-pub const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(300);
+pub const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The slowest measured generation speed (tokens/second) the shipped [`DEFAULT_CLIENT_TIMEOUT`]
+/// is declared to cover at the shipped [`CompletionConfig::max_tokens`] default of `32_768`.
+///
+/// # This is a derivation PIN, dated 2026-09-20 — it is NOT a runtime guard
+///
+/// The crate cannot know a model's generation speed before it runs, so this constant is never
+/// read at request time; it exists only so that raising the cap or lowering the client timeout
+/// without re-checking this relation goes RED in
+/// `the_client_timeout_covers_the_default_cap_at_the_measured_floor_speed`, instead of shipping
+/// a cap the client timeout cannot reach. Raising `max_tokens` without that test turning red is
+/// what `4.1.0` almost did.
+///
+/// `kimi-k2.6`, measured at 36-51 tok/s on a real system prompt and payload, sits below this
+/// floor and is a KNOWN, DECLARED gap — see [`DEFAULT_CLIENT_TIMEOUT`] for its two remedies.
+/// This pin covers the rest of the measured pool, not every model that might ever be configured.
+//
+// `#[allow(dead_code)]`: its one and only consumer is, by design, the relation test above —
+// nothing in production code reads a speed pin that exists to be checked at compile-review time,
+// never at request time. Silencing the lint here is not hiding a missing caller; the test IS the
+// caller, in the same crate, and `cargo test --all-features` fails loudly if it is ever removed.
+#[allow(dead_code)]
+pub(crate) const MIN_MEASURED_TOK_S: u64 = 55;
 
 /// Retry configuration for [`RetryProvider`].
 ///
@@ -1219,8 +1281,9 @@ pub const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(300);
 /// MagiConfig::timeout >= (1 + limited_max_retries) * client_timeout + backoffs
 /// ```
 ///
-/// Which the defaults meet for a HOMOGENEOUS limited-class chain: `2 * 300 + 1 = 601 s` (and
-/// about `604 s` through the `Retry-After` path) against a `660 s` ceiling.
+/// Which the defaults meet for a HOMOGENEOUS limited-class chain: `2 * 600 + 1 = 1201 s` (and
+/// about `1204 s` through the `Retry-After` path) against a `1320 s` ceiling (`4.2.0` re-derived
+/// all three together from `601 s`/`604 s`/`660 s` when the client timeout doubled from 300 s).
 ///
 /// **A MIXED chain does not fit, and the ceiling cuts first.** A `429` is not attempt-limited, so
 /// it keeps the general count and each honoured `Retry-After` runs in full. The bound is
@@ -1229,17 +1292,20 @@ pub const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(300);
 /// operation_budget + max(client_timeout, retry_after_cap + jitter)
 /// ```
 ///
-/// = `751 s` with the shipped values. **The binding term is whichever of the two is larger**, and
-/// with both at 300 s they coincide — so writing it as `budget + client_timeout` would name the
-/// wrong parameter and mislead anyone who tunes only the cap. Above the ceiling either way, so
-/// the outer timeout ends it and the abandonment is opaque rather than the typed
+/// = `1500 s` with the shipped values (`900 + max(600, 301)`). **The binding term is whichever
+/// of the two is larger**, and it is no longer a coincidence: the shipped `client_timeout` of
+/// 600 s clearly exceeds `retry_after_cap + jitter` of 301 s, where before `4.2.0` the two sat
+/// close enough (300 s vs 301 s) to look tied — so writing it as `budget + client_timeout` would
+/// name the wrong parameter and mislead anyone who tunes only the cap. Above the ceiling either
+/// way, so the outer timeout ends it and the abandonment is opaque rather than the typed
 /// `AbandonReason::OperationBudgetExhausted`. That trade is deliberate — see
 /// [`MagiConfig::timeout`] — and is stated rather than left as an implied guarantee.
 ///
 /// **The older form — `operation_budget + client_timeout <= MagiConfig::timeout` — is
-/// deliberately NOT satisfied** (`450 + 300 = 750 > 660`), and that is not an oversight. It was
+/// deliberately NOT satisfied** (`900 + 600 = 1500 > 1320`), and that is not an oversight. It was
 /// written when this budget was the binding limit; adding a backstop to a worst case it cannot
-/// reach would charge about 25 minutes per seat of ceiling the chain can never use.
+/// reach would charge about 50 minutes per seat of ceiling the chain can never use (the same
+/// waste that was ~25 minutes before `4.2.0` doubled every term in this relation together).
 ///
 /// Said here as well as on [`MagiConfig::timeout`] deliberately: whoever tunes retries does not
 /// necessarily read the orchestrator's config, and a layering rule documented on one side only is
@@ -1295,8 +1361,8 @@ pub struct RetryConfig {
     /// operation_budget >= client_timeout + base_delay + 1
     /// ```
     ///
-    /// With the shipped `client_timeout` of 300 s and `base_delay` of 1 s that is **302 s**, and
-    /// the shipped `450` clears it. Below the floor the budget's first check cuts before the
+    /// With the shipped `client_timeout` of 600 s and `base_delay` of 1 s that is **602 s**, and
+    /// the shipped `900` clears it. Below the floor the budget's first check cuts before the
     /// second attempt of a hang starts, losing the determinism the per-class attempt count exists
     /// for — silently, which is why the crate warns.
     ///
@@ -4217,7 +4283,7 @@ mod tests {
             + u64::from(r.limited_max_retries) * r.base_delay.as_secs();
         assert!(ceiling >= chain, "{ceiling} < {chain}");
         assert!(
-            ceiling < 1_200 || ceiling >= 1_201,
+            !(1_200..1_201).contains(&ceiling),
             "a 'rounded' ceiling sits inside the one-second trap"
         );
     }
@@ -4262,9 +4328,10 @@ mod tests {
     ///
     /// A guard that fires on its own shipped defaults is switched off on day one, and then it
     /// guards nothing. Note this is also why the comparison is not against the ACCUMULATED
-    /// chain: `max_retries * retry_after_cap` is `900 s` against a `450 s` budget, so that form
-    /// would fire on every default run — and it would be a false positive, because the budget
-    /// cutting a Retry-After chain is the design.
+    /// chain: `max_retries * retry_after_cap` is `900 s` (`3 * 300 s`) against a `900 s` budget —
+    /// equal, not merely close, since `4.2.0` doubled the budget alongside the client timeout —
+    /// so that form would fire on every default run — and it would be a false positive, because
+    /// the budget cutting a Retry-After chain is the design.
     #[test]
     fn the_crate_defaults_produce_no_retry_after_warning() {
         let c = RetryConfig::default();
@@ -4296,7 +4363,8 @@ mod tests {
         let secs = Duration::from_secs;
         assert_eq!(budget_window(secs(300), secs(1)), secs(302)..secs(603));
         assert_eq!(budget_window(secs(600), secs(1)), secs(602)..secs(1203));
-        // With a 600 s client timeout the shipped 450 no longer serves, and the guard must say so.
+        // A 450 s budget — correct for the PRE-4.2.0 shipped 300 s client timeout — no longer
+        // serves a 600 s one, and the guard must say so.
         assert!(!budget_window(secs(600), secs(1)).contains(&secs(450)));
         assert_eq!(budget_window(secs(300), secs(5)), secs(306)..secs(611));
         // And the sub-second term survives instead of collapsing into the zero case.
@@ -4310,22 +4378,22 @@ mod tests {
     ///
     /// `budget_window` took whole seconds, so a `base_delay` of 500 ms collapsed into the same
     /// window as a `base_delay` of ZERO, and a budget genuinely below the floor drew no warning.
-    /// The blind band is under a second wide on a 300 s scale — which is exactly why it would
+    /// The blind band is under a second wide on a 600 s scale — which is exactly why it would
     /// never be found by reading the output, only by asserting the property.
     #[test]
     fn the_floor_guard_does_not_round_a_sub_second_base_delay_away() {
-        // Shipped `ct` of 300 s and a 500 ms base delay put the floor at 301.5 s, so 301 s is
-        // below it and must warn. Truncation moves that floor to 301 s and the warning vanishes.
+        // Shipped `ct` of 600 s and a 500 ms base delay put the floor at 601.5 s, so 601 s is
+        // below it and must warn. Truncation moves that floor to 601 s and the warning vanishes.
         let c = RetryConfig {
             base_delay: Duration::from_millis(500),
-            operation_budget: Duration::from_secs(301),
+            operation_budget: Duration::from_secs(601),
             ..Default::default()
         };
         assert!(
             c.dangerous_settings()
                 .iter()
                 .any(|w| w.contains("second attempt")),
-            "301s is below the 301.5s floor a 500ms base_delay implies, and must warn"
+            "601s is below the 601.5s floor a 500ms base_delay implies, and must warn"
         );
     }
 
@@ -4349,7 +4417,7 @@ mod tests {
         // Both under the floor: one just below it, one far below. Over the CEILING no longer
         // warns, deliberately — that is what a raised client timeout produces, and the guard
         // stopped firing on the configuration its own documentation prescribes.
-        for secs in [301u64, 10] {
+        for secs in [601u64, 10] {
             let c = RetryConfig {
                 operation_budget: Duration::from_secs(secs),
                 ..Default::default()
@@ -4361,7 +4429,7 @@ mod tests {
         }
         // The counterpart — a budget above the window staying silent — is
         // `the_documented_local_recipe_does_not_trip_the_window_guard`, which asserts the same
-        // 900 s case with the reasoning attached. Repeating it here would be a third copy.
+        // 1800 s case with the reasoning attached. Repeating it here would be a third copy.
     }
 
     /// The message's printed formula agrees with `budget_window`.
@@ -4374,7 +4442,7 @@ mod tests {
     fn the_window_message_formula_agrees_with_budget_window() {
         // NOT the default `base_delay` of 1 s, and that is the whole point: with `bd = 1` every
         // number the message could hardcode equals the number the function computes, so a message
-        // carrying the literals `302`/`603` would pass this test while calling `budget_window`
+        // carrying the literals `602`/`1203` would pass this test while calling `budget_window`
         // never — which is precisely the drift it exists to catch.
         let bd = Duration::from_secs(5);
         let c = RetryConfig {
