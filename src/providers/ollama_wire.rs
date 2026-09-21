@@ -814,6 +814,31 @@ mod tests {
         );
     }
 
+    /// E-1b: the capture of `gpt-oss:120b` ignoring `think:false`, turned into the error a
+    /// seat would report, names the control that was not honoured — with the number.
+    #[test]
+    fn an_ignored_control_reaches_the_empty_completion_message() {
+        let mut v: serde_json::Value = serde_json::from_str(FIX_GPT_OSS_THINK_FALSE).unwrap();
+        let n = v["message"]["thinking"].as_str().unwrap().chars().count();
+        // TWO synthetic fields, and only two: the content emptied and the terminator set to
+        // `length`, which together turn the capture into the cut it stands for. The capture
+        // itself ended in `stop` with content — everything else is the measured shape, and
+        // `thinking` in particular is untouched: its length is what the message must carry.
+        v["message"]["content"] = serde_json::Value::String(String::new());
+        v["done_reason"] = serde_json::Value::String("length".to_string());
+        let r: NativeResponse = serde_json::from_value(v).unwrap();
+        let err = r
+            .into_completion(16_384, false, ReasoningControl::Disabled)
+            .expect_err("empty content is the typed error");
+        let s = err.to_string();
+        assert!(
+            s.contains(&format!(
+                "did not honour the reasoning control; the channel measured {n} characters"
+            )),
+            "{s}"
+        );
+    }
+
     /// The other half of E-8: a body WITHOUT thinking under `Disabled` is the control working,
     /// a real zero.
     #[test]

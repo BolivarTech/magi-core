@@ -971,6 +971,100 @@ mod tests {
         );
     }
 
+    /// Builds the rendered message for an `EmptyCompletion` carrying the given reasoning
+    /// state, with everything else held fixed at a representative value.
+    fn empty_with(reasoning: ReasoningState) -> String {
+        ProviderError::EmptyCompletion {
+            telemetry: crate::provider::CompletionTelemetry::unmeasured()
+                .with_finish(FinishReason::Length)
+                .with_reasoning(reasoning),
+            cap: 16_384,
+        }
+        .to_string()
+    }
+
+    /// The four clauses, asserted by SUBSTRING and literal: the editorial pass may not touch
+    /// them, and a consumer reading `failed_agents` matches this prose.
+    #[test]
+    fn an_empty_completion_ends_with_the_reasoning_measurement_in_one_of_four_forms() {
+        let measured = empty_with(ReasoningState::Measured {
+            chars: 61_204,
+            text: None,
+        });
+        assert!(
+            measured.ends_with("The reasoning channel measured 61204 characters."),
+            "{measured}"
+        );
+
+        let unsupported = empty_with(ReasoningState::Unsupported {
+            backend: "ollama".to_string(),
+            chars: Some(208),
+            text: None,
+        });
+        assert!(
+            unsupported.ends_with(
+                "The backend `ollama` did not honour the reasoning control; the channel measured 208 characters."
+            ),
+            "{unsupported}"
+        );
+
+        let unreadable = empty_with(ReasoningState::Unsupported {
+            backend: "anthropic".to_string(),
+            chars: None,
+            text: None,
+        });
+        assert!(
+            unreadable.ends_with(
+                "The backend `anthropic` did not honour the reasoning control; the channel was not readable."
+            ),
+            "{unreadable}"
+        );
+
+        let not_measured = empty_with(ReasoningState::NotMeasured);
+        assert!(
+            not_measured.ends_with("The reasoning channel was not measured."),
+            "{not_measured}"
+        );
+    }
+
+    /// A measured ZERO is printed as zero, never omitted: it is the evidence the model did not
+    /// reason, which is the branch that points at the daemon rather than at the budget.
+    #[test]
+    fn a_measured_zero_is_printed_not_omitted() {
+        let s = empty_with(ReasoningState::Measured {
+            chars: 0,
+            text: None,
+        });
+        assert!(
+            s.ends_with("The reasoning channel measured 0 characters."),
+            "{s}"
+        );
+    }
+
+    /// The clause is ADDITIVE: everything the message said before is still there, in order.
+    #[test]
+    fn the_clause_is_appended_after_the_remedy() {
+        let s = empty_with(ReasoningState::Measured {
+            chars: 7,
+            text: None,
+        });
+        let remedy = s.find(REMEDY_PRESCRIBES).expect("the remedy is still there");
+        let clause = s.find("The reasoning channel").expect("and the clause follows");
+        assert!(remedy < clause, "{s}");
+        assert!(s.contains("16384"), "{s}");
+    }
+
+    /// Never the text: the trace stays under `reasoning_trace`, and a Display carrying model
+    /// prose is the leak channel `3.1.0` closed for URLs, reopened for text.
+    #[test]
+    fn the_message_never_carries_the_reasoning_text() {
+        let s = empty_with(ReasoningState::Measured {
+            chars: 6,
+            text: Some("SECRET".to_string()),
+        });
+        assert!(!s.contains("SECRET"), "{s}");
+    }
+
     #[test]
     fn an_empty_completion_prescribes_the_cap_only_where_the_cap_is_the_fix() {
         // BOTH messages state the budget in force, because "what was the budget" is an
@@ -1082,6 +1176,7 @@ mod tests {
     }
     use super::*;
     use crate::provider::FinishReason;
+    use crate::provider::ReasoningState;
 
     // -- MS2: EndpointDown variant --
 

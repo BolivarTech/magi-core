@@ -7447,6 +7447,136 @@ mod tests {
         );
     }
 
+    /// The three reasoning states E-1 names, each one reaching `failed_agents` through the
+    /// non-rotating path. Parametrised so the zero and the NotMeasured branches are asserted
+    /// end to end, not only at the `Display` (Checkpoint 2, Caspar).
+    #[tokio::test]
+    async fn the_failed_agent_detail_carries_the_reasoning_measurement_in_all_three_states() {
+        let cases = [
+            (
+                ReasoningState::Measured {
+                    chars: 61_204,
+                    text: None,
+                },
+                "The reasoning channel measured 61204 characters.",
+            ),
+            (
+                ReasoningState::Measured {
+                    chars: 0,
+                    text: None,
+                },
+                "The reasoning channel measured 0 characters.",
+            ),
+            (
+                ReasoningState::NotMeasured,
+                "The reasoning channel was not measured.",
+            ),
+        ];
+        for (state, clause) in cases {
+            let melchior = Arc::new(MockProvider::success(
+                "mock",
+                "test-model",
+                vec![mock_agent_json("melchior", "approve", 0.9)],
+            ));
+            let balthasar = Arc::new(MockProvider::success(
+                "mock",
+                "test-model",
+                vec![mock_agent_json("balthasar", "approve", 0.85)],
+            ));
+            let caspar = Arc::new(MockProvider::mixed(
+                "mock",
+                "cut-model",
+                vec![Err(ProviderError::EmptyCompletion {
+                    telemetry: crate::provider::CompletionTelemetry::unmeasured()
+                        .with_finish(FinishReason::Length)
+                        .with_reasoning(state.clone()),
+                    cap: 16_384,
+                })],
+            ));
+            let magi = MagiBuilder::new(melchior as Arc<dyn LlmProvider>)
+                .with_agent(
+                    AgentName::Balthasar,
+                    balthasar as Arc<dyn LlmProvider>,
+                    Lineage::new("b"),
+                )
+                .with_agent(
+                    AgentName::Caspar,
+                    caspar as Arc<dyn LlmProvider>,
+                    Lineage::new("c"),
+                )
+                .build()
+                .expect("builds");
+            let report = magi
+                .analyze(&Mode::CodeReview, "fn main() {}")
+                .await
+                .expect("two seats answer");
+            let detail = &report.failed_agents[&AgentName::Caspar];
+            assert!(detail.contains(clause), "{state:?}: {detail}");
+            assert!(detail.contains("16384"), "the cap is still named: {detail}");
+        }
+    }
+
+    /// The other channel E-1 names: a seat that ROTATES after the cut leaves the clause in
+    /// `rotations[seat].chain[0].detail()`. Same builders as
+    /// `the_mage_local_arm_never_condemns_a_lineage_run_wide`, through `Magi` this time so the
+    /// report is the thing asserted.
+    #[tokio::test]
+    async fn the_rotation_detail_carries_the_reasoning_measurement() {
+        let melchior = Arc::new(MockProvider::success(
+            "mock",
+            "test-model",
+            vec![mock_agent_json("melchior", "approve", 0.9)],
+        ));
+        let balthasar = Arc::new(MockProvider::success(
+            "mock",
+            "test-model",
+            vec![mock_agent_json("balthasar", "approve", 0.85)],
+        ));
+        let primary = Arc::new(MockProvider::mixed(
+            "mock",
+            "deepseek",
+            vec![Err(ProviderError::EmptyCompletion {
+                telemetry: crate::provider::CompletionTelemetry::unmeasured()
+                    .with_finish(FinishReason::Length)
+                    .with_reasoning(ReasoningState::Measured {
+                        chars: 61_204,
+                        text: None,
+                    }),
+                cap: 16_384,
+            })],
+        )) as Arc<dyn LlmProvider>;
+        let fallback = Arc::new(MockProvider::success(
+            "mock",
+            "glm",
+            vec![mock_agent_json("caspar", "approve", 0.95)],
+        )) as Arc<dyn LlmProvider>;
+        let pool = FallbackPool::builder()
+            .push(fallback, Lineage::new("zhipu"))
+            .max_rotations(2)
+            .build();
+        let magi = MagiBuilder::new(melchior as Arc<dyn LlmProvider>)
+            .with_agent(
+                AgentName::Balthasar,
+                balthasar as Arc<dyn LlmProvider>,
+                Lineage::new("b"),
+            )
+            .with_agent(AgentName::Caspar, primary, Lineage::new("deepseek"))
+            .with_fallback_pool(pool)
+            .build()
+            .expect("builds");
+        let report = magi
+            .analyze(&Mode::CodeReview, "fn main() {}")
+            .await
+            .expect("Caspar rotates and answers");
+        let chain = &report.rotations[&AgentName::Caspar].chain;
+        assert_eq!(chain.len(), 1, "one hop: {chain:?}");
+        assert!(
+            chain[0].detail().contains("measured 61204 characters"),
+            "{}",
+            chain[0].detail()
+        );
+    }
+
     #[tokio::test]
     async fn the_schema_retry_leaves_two_entries_with_the_same_model() {
         // `21-ter` in its workable form: two calls by the ORCHESTRATOR, both
