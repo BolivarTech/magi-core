@@ -1119,20 +1119,29 @@ pub fn default_model_for_mode(mode: Mode) -> &'static str {
     }
 }
 
-/// The range `operation_budget` must sit in to preserve BOTH of its properties.
+/// The range `operation_budget` must sit in to keep the HANG property this crate promises.
 ///
 /// Derived rather than hardcoded: `[602, 1203)` is only what it gives for the shipped
 /// `client_timeout = 600` and `base_delay = 1` (it was `[302, 603)` before `4.2.0` raised the
 /// client timeout from 300 s). Writing those literals would make the guard lie for anyone who
 /// moves either value — which is the defect this function exists to prevent.
 ///
+/// **This window is about the HANG case only.** A `Retry-After` chain runs on a different clock
+/// — `retry_after_cap`, not `client_timeout` — so it is bounded separately; see
+/// [`retry_after_hops_within`]. Before `4.2.0`, `client_timeout` and `retry_after_cap` happened
+/// to both be `300 s`, which made the ceiling LOOK like it also bounded the `Retry-After` path.
+/// It never did: that was a coincidence of two independent knobs sharing a value, and it broke
+/// the moment only one of them moved.
+///
 /// - **Floor, `ct + bd + 1`:** the budget is checked AFTER the first attempt. That attempt costs
 ///   `ct`, and the flat backoff of `Timeout`/`Network` adds `bd`, so the check lands near
 ///   `ct + bd`. The `+1` makes the comparison strict rather than being a magic number. Below the
 ///   floor the check cuts there and the **second attempt never starts**, losing the determinism
 ///   the per-class count was chosen for.
-/// - **Ceiling, `2*ct + 2*bd + 1`:** above it a `Retry-After` chain reaches its THIRD check
-///   instead of being cut at its second, costing roughly five more minutes per seat.
+/// - **Ceiling, `2*ct + 2*bd + 1`:** above it the budget would still be standing after a THIRD
+///   hang's worth of clock — clock the attempt count already makes unreachable, since a hang
+///   chain ends after its second attempt regardless of how much budget is left. A budget past
+///   this ceiling costs wall clock the hang case cannot spend.
 ///
 /// It lives in production, not in the test module: reimplementing it beside the tests would give
 /// two formulas that can diverge, and the tests would stay green while the guard did something
@@ -1159,6 +1168,59 @@ pub(crate) fn budget_window(
 /// A whole second on a scale of hundreds, so it never competes with the terms it guards.
 const WINDOW_STRICTNESS_MARGIN: Duration = Duration::from_secs(1);
 
+/// How many honoured `Retry-After` waits `budget` admits before its reactive check cuts the
+/// chain, on a chain made ENTIRELY of honoured waits.
+///
+/// # This is a SEPARATE axis from [`budget_window`], not a restatement of it
+///
+/// A `Retry-After` chain's cadence runs on `retry_after_cap`, never on `client_timeout`: each
+/// honoured wait REPLACES that attempt's normal backoff rather than adding to it (see
+/// `next_backoff` in `crate::backoff`), and is bounded above by
+/// `retry_after_cap + crate::backoff::RETRY_AFTER_JITTER`. `base_delay` is not literally what
+/// bounds a honoured wait — [`crate::backoff::RETRY_AFTER_JITTER`] is, and it happens to equal
+/// the shipped `base_delay` (both `1 s`) — but this function is a derivation PIN over the same
+/// `RetryConfig` fields [`budget_window`] already takes, in the same style: informative, never
+/// read at request time, and cheap to re-check when either input moves.
+///
+/// # Parameters
+///
+/// * `budget` — the operation budget the chain must stay under.
+/// * `retry_after_cap` — the ceiling a single honoured wait is held to.
+/// * `base_delay` — the per-hop margin, standing in for the jitter a real honoured wait adds; see
+///   above.
+///
+/// # Returns
+///
+/// The number of full hops (`retry_after_cap + base_delay` each) that fit inside `budget`,
+/// by integer division: `budget / (retry_after_cap + base_delay)`. `budget == Duration::MAX`
+/// returns `u32::MAX` rather than overflowing the division; a `retry_after_cap + base_delay`
+/// that rounds to zero whole seconds also returns `u32::MAX`, since a zero-length hop would
+/// otherwise divide by zero.
+///
+/// With the shipped `4.2.0` defaults (`900 s` / `300 s` / `1 s`) this is `2`; with the `4.0.0`
+/// triple (`450 s` / `300 s` / `1 s`) it was `1`. The count grew when `4.2.0` doubled the budget
+/// alongside `client_timeout` while `retry_after_cap` stayed — the two hop counts used to
+/// coincide only because `client_timeout` and `retry_after_cap` were both `300 s`.
+//
+// `#[allow(dead_code)]`: its one and only consumer is, by design, the relation test above —
+// same reasoning as `MIN_MEASURED_TOK_S`. Nothing in production code needs the hop count at
+// request time; the test is the caller, in the same crate, and removing it fails loudly.
+#[allow(dead_code)]
+pub(crate) fn retry_after_hops_within(
+    budget: Duration,
+    retry_after_cap: Duration,
+    base_delay: Duration,
+) -> u32 {
+    if budget == Duration::MAX {
+        return u32::MAX;
+    }
+    let hop_secs = retry_after_cap.saturating_add(base_delay).as_secs();
+    if hop_secs == 0 {
+        return u32::MAX;
+    }
+    u32::try_from(budget.as_secs() / hop_secs).unwrap_or(u32::MAX)
+}
+
 /// Named default values (no magic numbers).
 const DEFAULT_MAX_RETRIES: u32 = 3;
 /// Retries for a class in `limited_retry_classes`, giving two attempts in total.
@@ -1179,22 +1241,31 @@ const DEFAULT_RETRY_AFTER_CAP: Duration = Duration::from_secs(300);
 /// the normal path. It exists so that if something escapes the count, the abandonment is TYPED
 /// (`AbandonReason::OperationBudgetExhausted`) rather than an opaque timeout cut.
 ///
-/// # It sits inside a window, and moving it out breaks something silently
+/// # The hang property lives in a window; the `Retry-After` path is a SEPARATE axis
 ///
-/// `[602, 1203)` is the ONLY range that preserves both properties at once, for the shipped
-/// `client_timeout` of `600 s` (it was `[302, 603)` against a `300 s` client timeout before
-/// `4.2.0` raised both together — raising one without the other is exactly the silent break this
-/// window formula exists to catch):
+/// `[602, 1203)` — [`budget_window`] for the shipped `client_timeout` of `600 s` (it was
+/// `[302, 603)` against a `300 s` client timeout before `4.2.0` raised both together) — is the
+/// range that keeps the HANG property:
 ///
 /// - **Floor (602):** the check after the first attempt must NOT cut, so the second attempt of a
 ///   hang actually runs. That is the determinism the attempt count was chosen for.
-/// - **Ceiling (1203):** a `Retry-After` chain — whose waits count toward `elapsed` even though
-///   the sleep is not interrupted — is cut at its SECOND check (~1204 s) rather than its third
-///   (~1504 s). That is what bounds the `Retry-After` path without lowering `retry_after_cap`,
-///   which would turn honoured waits into abandonments.
+/// - **Ceiling (1203):** bounds a third hang's worth of clock, which the attempt count already
+///   makes unreachable for the hang case — a budget past it costs nothing there.
 ///
-/// A value below the floor costs the second attempt; above the ceiling costs ~5 more minutes per
-/// seat on the `Retry-After` path.
+/// **The `Retry-After` path does NOT run on this window** — its cadence is `retry_after_cap`
+/// (unchanged at `300 s`), independent of `client_timeout`; see
+/// [`retry_after_hops_within`]. Each honoured wait REPLACES that attempt's normal backoff rather
+/// than adding to it, bounded above by `retry_after_cap + jitter` ≈ `301 s`, so this budget's
+/// reactive check lands near `k × 301 s` for the `k`-th honoured wait. At `900 s` that admits
+/// TWO honoured waits and cuts at the THIRD check (~903 s); before `4.2.0` the `450 s` budget
+/// admitted only ONE and cut at the SECOND check (~604 s) — the count grew because
+/// `client_timeout` doubled while `retry_after_cap` did not, and the two hop counts used to
+/// coincide only because both knobs happened to equal `300 s`.
+///
+/// A value below the floor costs the second attempt, silently. Above the ceiling costs wall
+/// clock the hang case cannot spend, and separately moves the `Retry-After` cut later by one
+/// hop each time the gap between `client_timeout` and `retry_after_cap` widens further — real,
+/// but not silent: it shows up as a slower abandonment, never as a lost property.
 ///
 /// **Only the floor is reported.** Losing the second attempt is silent and irreversible within a
 /// run; being above the ceiling costs wall clock and is exactly what raising `client_timeout`
@@ -1281,9 +1352,11 @@ pub(crate) const MIN_MEASURED_TOK_S: u64 = 55;
 /// MagiConfig::timeout >= (1 + limited_max_retries) * client_timeout + backoffs
 /// ```
 ///
-/// Which the defaults meet for a HOMOGENEOUS limited-class chain: `2 * 600 + 1 = 1201 s` (and
-/// about `1204 s` through the `Retry-After` path) against a `1320 s` ceiling (`4.2.0` re-derived
-/// all three together from `601 s`/`604 s`/`660 s` when the client timeout doubled from 300 s).
+/// Which the defaults meet for a HOMOGENEOUS limited-class chain: `2 * 600 + 1 = 1201 s` against
+/// a `1320 s` ceiling (`4.2.0` re-derived both together from `601 s`/`660 s` when the client
+/// timeout doubled from 300 s). A pure `Retry-After` chain runs a different, SEPARATE check —
+/// see `DEFAULT_OPERATION_BUDGET`'s own rustdoc — and at the shipped budget cuts at ~903 s,
+/// comfortably under this ceiling too.
 ///
 /// **A MIXED chain does not fit, and the ceiling cuts first.** A `429` is not attempt-limited, so
 /// it keeps the general count and each honoured `Retry-After` runs in full. The bound is

@@ -51,10 +51,12 @@ pub const DEFAULT_INPUT_WARN_TOKENS: usize = 150_000;
 /// # Where the number comes from
 ///
 /// `(1 + limited_max_retries) x client_timeout + backoffs` = `2 x 600 + 1` = **1201 s** for a
-/// hang, and roughly **1204 s** through the `Retry-After` path where the backstop cuts. 1320 s is
-/// that worst case plus margin (`4.2.0` re-derived this from `601 s`/`604 s`/`660 s` when the
-/// client timeout doubled from 300 s to 600 s; one second matters here — 1200 s would sit ONE
-/// second below the 1201 s hang chain and cut its second attempt opaquely).
+/// hang — the binding term. A pure `Retry-After` chain runs on a SEPARATE clock
+/// (`retry_after_cap`, not `client_timeout`; see `crate::provider::retry_after_hops_within`) and
+/// cuts at roughly **903 s** at the shipped budget, comfortably under 1201 s too. 1320 s is the
+/// hang worst case plus margin (`4.2.0` re-derived this from `601 s`/`660 s` when the client
+/// timeout doubled from 300 s to 600 s; one second matters here — 1200 s would sit ONE second
+/// below the 1201 s hang chain and cut its second attempt opaquely).
 ///
 /// # This is NOT the old invariant, and the old one is deliberately not satisfied
 ///
@@ -85,11 +87,13 @@ pub struct MagiConfig {
     /// timeout >= (1 + limited_max_retries) * client_timeout + backoffs
     /// ```
     ///
-    /// With the shipped defaults that is `2 * 600 + 1 = 1201 s` for a hang, and roughly `1204 s`
-    /// through the `Retry-After` path where the backstop cuts, against a ceiling of `1320 s`
-    /// (`4.2.0` re-derived every number in this section together when
+    /// With the shipped defaults that is `2 * 600 + 1 = 1201 s` for a hang, against a ceiling of
+    /// `1320 s` (`4.2.0` re-derived both numbers together when
     /// [`crate::provider::DEFAULT_CLIENT_TIMEOUT`] doubled from 300 s to 600 s; the pre-`4.2.0`
-    /// figures were `601 s`/`604 s`/`660 s`).
+    /// figures were `601 s`/`660 s`). A pure `Retry-After` chain runs a SEPARATE check, on
+    /// `retry_after_cap` rather than on `client_timeout`
+    /// (see `retry_after_hops_within` in `crate::provider`), and cuts at roughly `903 s` at the
+    /// shipped budget — comfortably under this ceiling too, but for an independent reason.
     ///
     /// # What it covers, and what it does NOT
     ///
