@@ -1367,11 +1367,10 @@ impl ReportFormatter {
     /// Caspar · model · length · 16384 / 16384 · prompt — · reasoning measured 0 characters · control default
     /// ```
     ///
-    /// This section is rendered only when at least one completion record is
-    /// noteworthy. A record is considered noteworthy when it was cut off, when
-    /// it produced reasoning output, when reasoning was requested but
-    /// unsupported, or when a non-default reasoning control was requested. This
-    /// follows the same conditional-rendering precedent as `## Input Size`.
+    /// Renders only when at least one record is noteworthy — cut off, produced
+    /// reasoning output, requested a control the backend did not honour, or
+    /// asked for a non-default control at all — the same conditional-rendering
+    /// rule `## Input Size` already follows.
     ///
     /// # Parameters
     ///
@@ -1388,9 +1387,9 @@ impl ReportFormatter {
     ///
     /// # Future options
     ///
-    /// A `ReportConfig` knob (`completions: Always | WhenNoteworthy`, default the
-    /// second) is documented as a possible future option but is not implemented
-    /// here.
+    /// A `ReportConfig` knob (`completions: Always | WhenNoteworthy`, default the second) would
+    /// let a consumer opt into always rendering the section. Not implemented here — recorded so
+    /// the shape is settled if it is ever needed.
     pub fn format_completions(
         &self,
         completions: &BTreeMap<AgentName, Vec<CompletionRecord>>,
