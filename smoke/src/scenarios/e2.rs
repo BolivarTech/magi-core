@@ -163,10 +163,10 @@ const NAME_NEW_DEFAULT_APPLIED: &str =
 const NAME_PROMPT_LARGE: &str =
     "the large payload reached the model large IN TOKENS, not just in bytes";
 
-/// The budget this release raised TO. Named rather than inlined because the assertion below
-/// is about this number: on a tree where the raise never happened, every record would carry
-/// the old one instead.
-const RAISED_MAX_TOKENS: u32 = 16_384;
+/// The budget the crate's default raised TO, as of `4.2.0`. Named rather than inlined because
+/// the assertion below is about this number: on a tree where the raise never happened, every
+/// record would carry the old one (`16_384`) instead.
+const RAISED_MAX_TOKENS: u32 = 32_768;
 
 /// `R17` — the large-payload run really is large **in tokens**.
 ///
@@ -266,9 +266,9 @@ fn s10_the_large_payload_costs_no_seat(ctx: &RunContext<'_>) -> Vec<Assertion> {
 
     // Without this the scenario ALSO passes on a tree where the raise never happened: three
     // healthy seats on a large payload satisfy every assertion above whether the budget was
-    // 4 096 or 16 384. What ties it to the raise is the budget each attempt actually ran under.
+    // 16 384 or 32 768. What ties it to the raise is the budget each attempt actually ran under.
     //
-    // NOT "some completion spent more than 4 096", which is what this asserted first and what
+    // NOT "some completion spent more than 16 384", which is what this asserted first and what
     // the plan proposed. That is a property of the MODEL, not of the crate, and it flaked
     // between two consecutive live runs of identical code — green in the first, red in the
     // second. A gate that flickers teaches nothing, and this one would have been read as a

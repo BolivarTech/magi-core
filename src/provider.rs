@@ -2917,10 +2917,10 @@ mod tests {
         assert_eq!(c.base_delay, Duration::from_secs(1));
         assert_eq!(c.cap, Duration::from_secs(60));
         assert_eq!(c.retry_after_cap, Duration::from_secs(300));
-        // 600 -> 450: the budget became a backstop rather than the operating limit, and 450 is
-        // the value that sits in the `[302, 603)` window. See the constant's rustdoc; the window
-        // itself is asserted by `the_backstop_sits_in_the_window_that_preserves_both_properties`.
-        assert_eq!(c.operation_budget, Duration::from_secs(450));
+        // 450 -> 900: re-derived against the 600 s client timeout so the budget still sits
+        // inside its own window. See the constant's rustdoc; the window itself is asserted by
+        // `the_backstop_sits_in_the_window_that_preserves_both_properties`.
+        assert_eq!(c.operation_budget, Duration::from_secs(900));
         assert_eq!(
             c.flat_classes,
             vec![RetryClass::Timeout, RetryClass::Network]
@@ -3150,11 +3150,11 @@ mod tests {
 
     // -- CompletionConfig tests --
 
-    /// CompletionConfig::default has max_tokens=16_384, temperature=0.0.
+    /// CompletionConfig::default has max_tokens=32_768, temperature=0.0.
     #[test]
     fn test_completion_config_default_values() {
         let config = CompletionConfig::default();
-        assert_eq!(config.max_tokens, 16_384);
+        assert_eq!(config.max_tokens, 32_768);
         assert!((config.temperature - 0.0).abs() < f64::EPSILON);
     }
 
@@ -3162,7 +3162,7 @@ mod tests {
     #[test]
     fn test_completion_config_is_non_exhaustive() {
         let config = CompletionConfig::default();
-        assert_eq!(config.max_tokens, 16_384);
+        assert_eq!(config.max_tokens, 32_768);
         assert!((config.temperature).abs() < f64::EPSILON);
     }
 
@@ -3767,15 +3767,17 @@ mod tests {
     #[test]
     fn the_default_covers_the_largest_measured_demand() {
         // A-7. `glm-5.2` demanded 10 686 completion tokens with the REAL system prompt on the
-        // 62k bundle, so 8 192 cuts a demand that was measured, not imagined. And in the
+        // 62k bundle, so 16 384 cut a demand that was measured, not imagined. And in the
         // degraded run `eb-run-1800.json` Caspar's SECOND candidate is measured converging at
-        // both 8 192 and 16 384 — with this default that `degraded 2/3` would have been 3/3.
+        // both 8 192 and 16 384 — with the 4.0.0 default that `degraded 2/3` would have been 3/3.
         //
-        // What it does NOT buy is worth pinning in the same breath: `deepseek-v4-pro` converges
-        // at no value tried, 32 768 included. The budget was never the whole problem; the
-        // reasoning channel was, and that is the C axis. Reading this raise as "fixed" repeats
-        // the reporter's own first hypothesis, which they measured until it broke.
-        assert_eq!(CompletionConfig::default().max_tokens, 16_384);
+        // 32 768 raises it further, for the pool of models measured converging somewhere between
+        // 16 384 and 32 768 tokens (`4.2.0`). What it does NOT buy is worth pinning in the same
+        // breath: `deepseek-v4-pro` converges at no value tried, 32 768 included. The budget was
+        // never the whole problem for a pathological reasoner; the reasoning channel is, and
+        // that is what `ReasoningControl` is for. Reading either raise as "fixed" repeats the
+        // reporter's own first hypothesis, which they measured until it broke.
+        assert_eq!(CompletionConfig::default().max_tokens, 32_768);
     }
     // ---------------------------------------------------------------------
     // Task 16 — `reasoning_trace`: the four things activating it accepts.
@@ -4134,7 +4136,7 @@ mod tests {
         let r = RetryConfig::default();
         // `client_timeout` is not a field of `RetryConfig`: it belongs to each provider's HTTP
         // client, and the shared default is this constant.
-        assert_eq!(DEFAULT_CLIENT_TIMEOUT, Duration::from_secs(300)); // unchanged
+        assert_eq!(DEFAULT_CLIENT_TIMEOUT, Duration::from_secs(600)); // 300 -> 600
         assert_eq!(r.retry_after_cap, Duration::from_secs(300)); // unchanged
         assert_eq!(r.max_retries, 3); // unchanged
         assert_eq!(
@@ -4142,20 +4144,25 @@ mod tests {
             vec![RetryClass::Timeout, RetryClass::Network]
         );
         assert_eq!(r.limited_max_retries, 1);
-        assert_eq!(r.operation_budget, Duration::from_secs(450)); // 600 -> 450
+        assert_eq!(r.operation_budget, Duration::from_secs(900)); // 450 -> 900
+        assert_eq!(CompletionConfig::default().max_tokens, 32_768); // 16_384 -> 32_768
     }
 
     /// The backstop sits in the one window that preserves BOTH properties.
     ///
-    /// `[302, 603)` is the only range where the budget lets the second attempt of a hang run
-    /// (determinism) AND cuts a `Retry-After` chain at its second check rather than its third.
-    /// Moving it outside breaks one of the two, silently.
+    /// The window is DERIVED rather than the literal `[302, 603)`, which was only ever what
+    /// `budget_window` gives for the OLD `client_timeout` of 300 s: a literal range would keep
+    /// passing after the client timeout moved, describing a window the crate no longer uses.
+    /// The budget lets the second attempt of a hang run (determinism) AND cuts a `Retry-After`
+    /// chain at its second check rather than its third. Moving it outside the derived window
+    /// breaks one of the two, silently.
     #[test]
     fn the_backstop_sits_in_the_window_that_preserves_both_properties() {
-        let b = RetryConfig::default().operation_budget.as_secs();
+        let b = RetryConfig::default().operation_budget;
+        let window = budget_window(DEFAULT_CLIENT_TIMEOUT, RetryConfig::default().base_delay);
         assert!(
-            (302..603).contains(&b),
-            "budget {b} fell outside [302, 603): one of the two properties is now broken"
+            window.contains(&b),
+            "budget {b:?} fell outside {window:?}: one of the two properties is now broken"
         );
     }
 
@@ -4182,6 +4189,36 @@ mod tests {
         assert!(
             chain <= ceiling,
             "the chain's worst case ({chain}s) must fit under the agent ceiling ({ceiling}s)"
+        );
+    }
+
+    /// The client timeout covers the default cap at the slowest speed the default is declared
+    /// to cover. `MIN_MEASURED_TOK_S` is a derivation PIN, not a runtime guard: the crate does
+    /// not know a model's speed before it runs. Raising the cap without this test going red is
+    /// what `4.1.0` almost did.
+    #[test]
+    fn the_client_timeout_covers_the_default_cap_at_the_measured_floor_speed() {
+        let cap = u64::from(CompletionConfig::default().max_tokens);
+        let needed = cap.div_ceil(MIN_MEASURED_TOK_S);
+        assert!(
+            DEFAULT_CLIENT_TIMEOUT.as_secs() >= needed,
+            "{cap} tokens at {MIN_MEASURED_TOK_S} tok/s need {needed}s; the client timeout is {}s",
+            DEFAULT_CLIENT_TIMEOUT.as_secs()
+        );
+    }
+
+    /// One second matters: the ceiling must cover the whole chain, and 1 200 would sit one
+    /// second BELOW it (2 × 600 + 1 = 1 201), cutting the second attempt of a hang opaquely.
+    #[test]
+    fn the_agent_ceiling_is_not_rounded_below_the_chain() {
+        let r = RetryConfig::default();
+        let ceiling = crate::orchestrator::MagiConfig::default().timeout.as_secs();
+        let chain = (1 + u64::from(r.limited_max_retries)) * DEFAULT_CLIENT_TIMEOUT.as_secs()
+            + u64::from(r.limited_max_retries) * r.base_delay.as_secs();
+        assert!(ceiling >= chain, "{ceiling} < {chain}");
+        assert!(
+            ceiling < 1_200 || ceiling >= 1_201,
+            "a 'rounded' ceiling sits inside the one-second trap"
         );
     }
 
@@ -4372,14 +4409,15 @@ mod tests {
     /// Following the documented local-deployment recipe must NOT trip the guard.
     ///
     /// The guidance on `MagiConfig::timeout` says to raise `client_timeout` FIRST and then keep
-    /// the budget inside ITS window. A consumer who does exactly that — `ct = 600`, budget `900`
-    /// — was warned, because the guard compares against the shipped 300 s. A notice that fires on
-    /// the configuration its own documentation prescribes is filtered on day one, taking the
-    /// genuinely broken case with it. That is the pattern F-10 was rewritten to remove.
+    /// the budget inside ITS window. A consumer who does exactly that — `ct = 1200`, double the
+    /// shipped default, budget `1800` — would be warned if the guard compared against the raised
+    /// value, because the guard only ever compares against the shipped 600 s. A notice that
+    /// fires on the configuration its own documentation prescribes is filtered on day one, taking
+    /// the genuinely broken case with it. That is the pattern F-10 was rewritten to remove.
     #[test]
     fn the_documented_local_recipe_does_not_trip_the_window_guard() {
         let c = RetryConfig {
-            operation_budget: Duration::from_secs(900),
+            operation_budget: Duration::from_secs(1_800),
             ..Default::default()
         };
         assert!(
@@ -4462,9 +4500,11 @@ mod tests {
             homogeneous <= ceiling,
             "the limited-class chain must fit: {homogeneous} vs {ceiling}"
         );
-        // The BINDING term is whichever of the two waits is larger, not `client_timeout`. With
-        // the shipped values they coincide at 300 s, so deriving it from the client timeout alone
-        // would pin a coincidence and stay green for a consumer who raised only the cap.
+        // The BINDING term is whichever of the two waits is larger, not `client_timeout`. Before
+        // `4.2.0` the shipped values coincided at 300 s, so deriving it from the client timeout
+        // alone would have pinned a coincidence and stayed green for a consumer who raised only
+        // the cap; with the shipped client timeout now clearly the larger of the two (600 s
+        // against 301 s), computing the max explicitly is what keeps this honest either way.
         let longest_wait = DEFAULT_CLIENT_TIMEOUT
             .as_secs()
             .max(r.retry_after_cap.as_secs() + 1); // +1: RETRY_AFTER_JITTER
@@ -4481,20 +4521,21 @@ mod tests {
 
     /// The floor guard cannot see a raised client timeout, and the blind spot is pinned.
     ///
-    /// A consumer who follows step one of the local recipe (`ct = 600`) and leaves the budget at
-    /// 450 is genuinely below THEIR floor of 602 — and gets no warning, because the guard
-    /// computes from the shipped 300. Asserted deliberately: it is the documented limit of a
-    /// guard that cannot reach the provider's client, not an oversight to be found by a consumer.
+    /// A consumer who follows step one of the local recipe (`ct = 1200`, double the shipped
+    /// default) and leaves the budget at the shipped 900 is genuinely below THEIR floor of
+    /// 1 202 — and gets no warning, because the guard computes from the shipped 600. Asserted
+    /// deliberately: it is the documented limit of a guard that cannot reach the provider's
+    /// client, not an oversight to be found by a consumer.
     #[test]
     fn the_floor_guard_cannot_see_a_raised_client_timeout() {
-        let c = RetryConfig::default(); // budget 450, correct for ct = 300
-        let real_floor = budget_window(Duration::from_secs(600), c.base_delay).start;
+        let c = RetryConfig::default(); // budget 900, correct for ct = 600
+        let real_floor = budget_window(Duration::from_secs(1_200), c.base_delay).start;
         assert!(c.operation_budget < real_floor);
         assert!(
             !c.dangerous_settings()
                 .iter()
                 .any(|w| w.contains("second attempt")),
-            "silent by construction: below the real floor of {real_floor:?} for ct = 600, and the guard cannot know"
+            "silent by construction: below the real floor of {real_floor:?} for ct = 1200, and the guard cannot know"
         );
     }
 
@@ -4512,8 +4553,8 @@ mod tests {
         .expect("the default trio builds");
         assert_eq!(
             magi.worst_case_per_seat(),
-            Duration::from_secs(1320),
-            "660 x 2 x 1: rotation is not engaged without a pool, which MagiConfig::timeout publishes as 22 minutes"
+            Duration::from_secs(2_640),
+            "1320 x 2 x 1: rotation is not engaged without a pool, which MagiConfig::timeout publishes as 44 minutes"
         );
     }
 
@@ -4574,7 +4615,7 @@ mod tests {
     /// The floor guard is silent for a LOWERED client timeout too, and the message says why.
     ///
     /// The raised direction is pinned by `the_floor_guard_cannot_see_a_raised_client_timeout`;
-    /// this is its mirror. With `ct = 60` the real floor is 62, so the shipped 450 is comfortably
+    /// this is its mirror. With `ct = 60` the real floor is 62, so the shipped 900 is comfortably
     /// above it and warning would be wrong — the guard cannot see either direction, which is the
     /// premise, and the message now states the assumption rather than implying a verdict.
     #[test]

@@ -5546,14 +5546,14 @@ mod tests {
 
     // -- MagiConfig defaults --
 
-    /// MagiConfig::default has timeout=300s, max_input_len=4MB.
+    /// MagiConfig::default has timeout=1_320s, max_input_len=4MB.
     #[test]
     fn test_magi_config_default_values() {
         let config = MagiConfig::default();
-        // 300 -> 660: the ceiling now covers the worst case of one retry chain rather than one
-        // attempt. `the_agent_ceiling_covers_the_worst_case_of_the_chain` carries the reasoning;
-        // this line moved with the value it pins.
-        assert_eq!(config.timeout, Duration::from_secs(660));
+        // 660 -> 1_320: the ceiling was re-derived against the 600 s client timeout so the chain
+        // it must cover still fits. `the_agent_ceiling_covers_the_worst_case_of_the_chain` carries
+        // the reasoning; this line moved with the value it pins.
+        assert_eq!(config.timeout, Duration::from_secs(1_320));
         assert_eq!(config.max_input_len, 4 * 1024 * 1024);
     }
 
@@ -8527,7 +8527,7 @@ x
     /// The agent ceiling, pinned by its number for the same reason the other six are.
     #[test]
     fn the_agent_ceiling_covers_the_worst_case_of_the_chain() {
-        assert_eq!(MagiConfig::default().timeout, Duration::from_secs(660));
+        assert_eq!(MagiConfig::default().timeout, Duration::from_secs(1_320));
     }
 
     /// The worst case is per SEAT and never multiplies by the trio.
