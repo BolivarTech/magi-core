@@ -2116,11 +2116,16 @@ pub(crate) async fn dispatch_one_agent(
     // record of why. The structured field is the diagnosis an operator needs, and it is
     // deliberately the cause and not the message - the message is prose, the cause is a
     // value you can filter and count on.
+    // `agent`/`model` were both already in scope (`model` is the very value pushed into the
+    // `ExtractionFailure` four lines above) and named neither, the same gap R-7 closed on
+    // the rotating path's sibling event.
     // warn-once-exempt: per-attempt event, it reports what this model did on this call
     tracing::warn!(
         target: "magi_core::verdict",
+        agent = %agent.name().display_name(),
+        model = %model,
         cause = ?first_err.cause,
-        "agent output rejected; attempting one corrective retry"
+        "agent output rejected by model; attempting one corrective retry"
     );
 
     // Retry gate: only on Validation or Deserialization, and only if
