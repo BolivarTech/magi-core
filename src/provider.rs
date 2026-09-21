@@ -4215,21 +4215,53 @@ mod tests {
         assert_eq!(CompletionConfig::default().max_tokens, 32_768); // 16_384 -> 32_768
     }
 
-    /// The backstop sits in the one window that preserves BOTH properties.
+    /// The backstop sits in the window `budget_window` derives, which keeps the HANG floor and
+    /// caps how much of a third hang's clock the budget can waste.
     ///
     /// The window is DERIVED rather than the literal `[302, 603)`, which was only ever what
     /// `budget_window` gives for the OLD `client_timeout` of 300 s: a literal range would keep
     /// passing after the client timeout moved, describing a window the crate no longer uses.
-    /// The budget lets the second attempt of a hang run (determinism) AND cuts a `Retry-After`
-    /// chain at its second check rather than its third. Moving it outside the derived window
-    /// breaks one of the two, silently.
+    /// The budget lets the second attempt of a hang run (determinism) AND does not reach past a
+    /// third hang's worth of clock the attempt count already makes moot. This is NOT a claim
+    /// about the `Retry-After` path — that path's own cadence runs on `retry_after_cap`,
+    /// independent of `client_timeout`; see `retry_after_hops_within`. Moving the budget outside
+    /// this window breaks the hang property, silently.
     #[test]
-    fn the_backstop_sits_in_the_window_that_preserves_both_properties() {
+    fn the_backstop_sits_in_the_hang_window_budget_window_derives() {
         let b = RetryConfig::default().operation_budget;
         let window = budget_window(DEFAULT_CLIENT_TIMEOUT, RetryConfig::default().base_delay);
         assert!(
             window.contains(&b),
-            "budget {b:?} fell outside {window:?}: one of the two properties is now broken"
+            "budget {b:?} fell outside {window:?}: the hang property is now broken"
+        );
+    }
+
+    /// How many honoured `Retry-After` waits the operation budget admits before its reactive
+    /// check cuts the chain — governed by `retry_after_cap`, NOT by `client_timeout`.
+    ///
+    /// `4.2.0` doubled `operation_budget` (450 -> 900) alongside `client_timeout`, but
+    /// `retry_after_cap` did not move (still 300 s): the count this admits grew from ONE to TWO,
+    /// not by design but as a side effect of two numbers that used to coincide
+    /// (`client_timeout == retry_after_cap == 300 s` before `4.2.0`) no longer doing so. Pinned
+    /// by value so a future change to either input has to look at this number rather than
+    /// inherit a stale claim about which check cuts the chain.
+    #[test]
+    fn the_budget_now_admits_two_honoured_retry_after_waits_not_one() {
+        let r = RetryConfig::default();
+        assert_eq!(
+            retry_after_hops_within(r.operation_budget, r.retry_after_cap, r.base_delay),
+            2,
+            "900s / (300s + 1s) must admit exactly two honoured waits"
+        );
+        // The `4.0.0` triple: only ONE fit, because the budget had not yet been raised.
+        assert_eq!(
+            retry_after_hops_within(
+                Duration::from_secs(450),
+                Duration::from_secs(300),
+                Duration::from_secs(1)
+            ),
+            1,
+            "the pre-4.2.0 450s budget must still admit exactly one honoured wait"
         );
     }
 
