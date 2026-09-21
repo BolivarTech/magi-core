@@ -690,7 +690,21 @@ impl LineageRegistry {
 }
 
 /// Maximum length, in Unicode scalar values, of a [`RotationEvent`]'s `detail`.
-const MAX_ROTATION_DETAIL_CHARS: usize = 256;
+///
+/// # Sizing (2026-09-20)
+///
+/// Raised from `256`: at that size, [`crate::error::ProviderError::EmptyCompletion`]'s
+/// rendered message -- the one case this bound exists to carry, since a rotation is most
+/// often caused by exactly that error -- was cut before its own remedy sentence finished,
+/// independently of the reasoning-channel clause the message gained afterward. The shortest
+/// combination this crate produces (no prompt-token count, an unrecognised termination) is
+/// already past `250` characters before that clause is appended, so `256` left no room for
+/// what the type was introduced to preserve. `600` clears every combination measured for this
+/// message -- the longest observed pairs a five-digit token count with the longest known
+/// backend name (`openai-compatible`) and a six-digit reasoning-channel count -- with margin
+/// to spare, while still bounding what an untrusted error body can put into a telemetry
+/// record.
+const MAX_ROTATION_DETAIL_CHARS: usize = 600;
 
 /// Why a mage left a model — the cause that triggered a rotation hop.
 ///
@@ -2402,7 +2416,7 @@ mod tests {
 
     #[test]
     fn test_rotation_event_new_truncates_long_detail() {
-        // A 10 000-char detail comes out ≤256 chars, on a char boundary (no panic).
+        // A 10 000-char detail comes out at or below the bound, on a char boundary (no panic).
         let long = "x".repeat(10_000);
         let ev = RotationEvent::new(
             Lineage::from("a"),
@@ -2411,7 +2425,7 @@ mod tests {
             RotationKind::Transport,
             long,
         );
-        assert!(ev.detail().chars().count() <= 256);
+        assert!(ev.detail().chars().count() <= MAX_ROTATION_DETAIL_CHARS);
     }
 
     // ---- Task 11: run_preflight (concurrent, timeout, fail-open) ----

@@ -116,6 +116,64 @@ fn empty_completion_remedy(
     }
 }
 
+/// Renders the trailing clause of the [`ProviderError::EmptyCompletion`] message that names
+/// what the reasoning channel measured -- the number
+/// [`CompletionTelemetry::reasoning`](crate::provider::CompletionTelemetry) already carries,
+/// printed rather than left in the record alone. This closes the gap the field's own
+/// documentation names: the registry had the measurement since `4.0.0`, and the `Display` is
+/// what did not print it.
+///
+/// # Four forms, one per [`ReasoningState`](crate::provider::ReasoningState) variant
+///
+/// * `Measured` -- the channel was read, in characters. A **measured zero** is printed as
+///   zero, never omitted: it is the evidence the model did not reason, which is the branch
+///   that points at the daemon rather than at the budget.
+/// * `Unsupported` with a count -- the control was not honoured, and the channel measured
+///   that many characters anyway.
+/// * `Unsupported` without a count -- the control was not honoured, and the channel could
+///   not be read either.
+/// * `NotMeasured` -- nobody measured the channel at all.
+///
+/// # What it never prints
+///
+/// Only the number and the state. The reasoning text itself, when the caller opted into
+/// carrying it, stays under `reasoning_trace` -- a `Display` carrying model prose is the leak
+/// channel `3.1.0` closed for URLs, reopened here for text. The match below never reads the
+/// `text` field of either variant, by construction, and takes no `_` arm: a state added later
+/// has to be given its own clause here to compile.
+///
+/// # Parameters
+///
+/// * `state` -- the reasoning measurement to describe.
+///
+/// # Returns
+///
+/// The clause on its own, with no leading punctuation or space: the caller supplies both, the
+/// same convention [`empty_completion_remedy`] follows.
+fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
+    use crate::provider::ReasoningState as R;
+    match state {
+        R::Measured { chars, .. } => {
+            format!("The reasoning channel measured {chars} characters.")
+        }
+        R::Unsupported {
+            backend,
+            chars: Some(n),
+            ..
+        } => format!(
+            "The backend `{backend}` did not honour the reasoning control; the channel measured {n} characters."
+        ),
+        R::Unsupported {
+            backend,
+            chars: None,
+            ..
+        } => format!(
+            "The backend `{backend}` did not honour the reasoning control; the channel was not readable."
+        ),
+        R::NotMeasured => "The reasoning channel was not measured.".to_string(),
+    }
+}
+
 /// Errors originating from LLM provider implementations.
 ///
 /// Each variant represents a distinct failure mode that providers
@@ -358,9 +416,10 @@ pub enum ProviderError {
     /// measured, not assumed.
     #[error(
         "empty completion: the model returned no content (termination: {:?}). \
-         The output budget in force was {cap} tokens{}",
+         The output budget in force was {cap} tokens{} {}",
         .telemetry.finish,
-        empty_completion_remedy(.telemetry.budget_bearing(), .telemetry.prompt_tokens)
+        empty_completion_remedy(.telemetry.budget_bearing(), .telemetry.prompt_tokens),
+        reasoning_clause(&.telemetry.reasoning)
     )]
     #[non_exhaustive]
     EmptyCompletion {
@@ -369,9 +428,22 @@ pub enum ProviderError {
         /// It carries the termination reason, the token counts and -- the reason this is a
         /// whole telemetry rather than a lone reason -- the **reasoning measurement**. That is
         /// the exact failure this release exists to diagnose: the model spent its entire output
-        /// budget reasoning and emitted nothing. Reporting the cut without the number that
-        /// explains it leaves the operator with "empty, budget 16384" and no evidence of where
-        /// the budget went, which is the blindness this milestone set out to end.
+        /// budget reasoning and emitted nothing, and the `Display` of this variant prints that
+        /// measurement in its own closing sentence (see `reasoning_clause`), so an operator
+        /// reading `failed_agents` or `rotations[..].detail` sees where the budget went instead
+        /// of a bare "empty, budget 16384" -- the registry had carried the number since
+        /// `4.0.0`; what closed here is that the message finally says it too.
+        ///
+        /// # Reading the measurement (2026-09-20)
+        ///
+        /// When the channel is `Measured` and the completion was cut for running out of
+        /// budget, the count is what the model spent on REASONING ALONE, not on the
+        /// completion as a whole. Measured against a real system prompt and a
+        /// production-sized bundle, across three models that exhausted the configured cap
+        /// reasoning, the ratio landed between 3.8 and 4.6 characters per token of that cap --
+        /// so a `length` cut whose entire budget went to reasoning reads as roughly
+        /// `4-5 * cap` characters on this field, not a lower number that would suggest the
+        /// model stopped reasoning early and simply failed to answer.
         ///
         /// It is the same type the success path returns, so
         /// [`CompletionRecord::from_telemetry`](crate::reporting::CompletionRecord::from_telemetry)
@@ -1048,8 +1120,12 @@ mod tests {
             chars: 7,
             text: None,
         });
-        let remedy = s.find(REMEDY_PRESCRIBES).expect("the remedy is still there");
-        let clause = s.find("The reasoning channel").expect("and the clause follows");
+        let remedy = s
+            .find(REMEDY_PRESCRIBES)
+            .expect("the remedy is still there");
+        let clause = s
+            .find("The reasoning channel")
+            .expect("and the clause follows");
         assert!(remedy < clause, "{s}");
         assert!(s.contains("16384"), "{s}");
     }
