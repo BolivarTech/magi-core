@@ -32,6 +32,7 @@
 mod e;
 mod e1;
 mod e2;
+mod ee;
 mod f;
 mod r5;
 mod r7;
