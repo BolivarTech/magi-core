@@ -134,10 +134,14 @@ fn s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(ctx: &RunContext<'_>) 
         Err(skip) => return vec![skip],
     };
 
+    // The crate's own `Timeout` Display is `"timeout: {message}"`, but a timeout that
+    // reached `failed_agents` through the corrective retry is wrapped as
+    // `"retry-failed: {}"` around it (orchestrator.rs:2184, :2213), so the token has to be
+    // found ANYWHERE in the value — `starts_with` alone misses the wrapped form.
     if report
         .failed_agents
         .values()
-        .any(|message| message.starts_with("timeout:"))
+        .any(|message| message.contains("timeout:"))
     {
         return vec![assert_that(NAME_CUT_ARRIVES_AS_CUT, false)];
     }
@@ -159,12 +163,16 @@ fn s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(ctx: &RunContext<'_>) 
         }
     }
 
-    if length_with_number {
-        return vec![assert_that(NAME_CUT_ARRIVES_AS_CUT, true)];
-    }
-
+    // The LOSS must win: a seat whose cut lost its measurement fails the row even when
+    // another seat's cut carried one. Checking `length_with_number` first would let one
+    // seat's good reading paper over another's — fail-closed across records, not the first
+    // record that happens to carry a number.
     if length_without_number {
         return vec![assert_that(NAME_CUT_ARRIVES_AS_CUT, false)];
+    }
+
+    if length_with_number {
+        return vec![assert_that(NAME_CUT_ARRIVES_AS_CUT, true)];
     }
 
     vec![Assertion::skip(
