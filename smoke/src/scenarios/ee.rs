@@ -484,7 +484,52 @@ mod tests {
         let timeout = err.to_string();
         let report = report_with(
             &BTreeMap::new(),
-            &BTreeMap::from([(AgentName::Caspar, timeout)]),
+            &BTreeMap::from([(AgentName::Caspar, timeout.clone())]),
+        );
+        let rows = s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(&RunContext {
+            report: Some(&report),
+            ..RunContext::blank(run)
+        });
+        assert!(
+            matches!(rows[0].state, ScenarioState::Fail),
+            "{:?}",
+            rows[0].state
+        );
+
+        // A timeout that reached failed_agents through the corrective retry wraps the
+        // crate's own Display in "retry-failed: {}" (orchestrator.rs:2184, :2213) rather
+        // than leaving it bare, so `starts_with("timeout:")` alone would miss it.
+        let report = report_with(
+            &BTreeMap::new(),
+            &BTreeMap::from([(AgentName::Caspar, format!("retry-failed: {timeout}"))]),
+        );
+        let rows = s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(&RunContext {
+            report: Some(&report),
+            ..RunContext::blank(run)
+        });
+        assert!(
+            matches!(rows[0].state, ScenarioState::Fail),
+            "{:?}",
+            rows[0].state
+        );
+
+        // One seat's Length cut carries its characters; ANOTHER seat's Length cut does not.
+        // The loss must win: fail-closed across records, not pass on the first record that
+        // happens to carry a number.
+        let with_number = CompletionRecord::new("m".to_string(), 32_768)
+            .with_finish(FinishReason::Length)
+            .with_completion_tokens(32_768)
+            .with_reasoning(measured(140_000));
+        let without_number = CompletionRecord::new("m2".to_string(), 32_768)
+            .with_finish(FinishReason::Length)
+            .with_completion_tokens(32_768)
+            .with_reasoning(ReasoningState::NotMeasured);
+        let report = report_with(
+            &BTreeMap::from([
+                (AgentName::Caspar, vec![with_number]),
+                (AgentName::Melchior, vec![without_number]),
+            ]),
+            &BTreeMap::new(),
         );
         let rows = s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(&RunContext {
             report: Some(&report),
