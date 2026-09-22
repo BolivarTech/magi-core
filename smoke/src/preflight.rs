@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-13
+// Version: 4.2.0
+// Date: 2026-09-21
 
 //! The fail-closed preflight: everything that must be true BEFORE a single
 //! scenario runs, in R26's fixed order — config, fixtures, workspace, lock,

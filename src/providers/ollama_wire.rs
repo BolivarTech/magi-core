@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.0.0
-// Date: 2026-08-23
+// Version: 4.2.0
+// Date: 2026-09-20
 
 //! The native Ollama wire format (`POST {base}/api/chat`).
 //!

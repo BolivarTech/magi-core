@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-09
+// Version: 4.2.0
+// Date: 2026-09-20
 
 use crate::error::ProviderError;
 use crate::provider::{

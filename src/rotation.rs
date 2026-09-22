@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-11
+// Version: 4.2.0
+// Date: 2026-09-20
 
 //! Per-agent lineage rotation: a dead model **rotates** to another lineage
 //! instead of degrading the run.

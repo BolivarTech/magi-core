@@ -1,5 +1,5 @@
 // Author: Julian Bolivar
-// Version: 1.0.0
+// Version: 4.2.0
 // Date: 2026-09-21
 
 //! The native-reasoning-control and payload-cut scenarios: `S-EE8`, `S-EE10` and `S-EE6`.

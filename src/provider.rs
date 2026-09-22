@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-06
+// Version: 4.2.0
+// Date: 2026-09-21
 
 use crate::backoff::RetryClass;
 use crate::error::{AbandonReason, ExternalErrorKind, ProviderError, ResponseContractCause};
