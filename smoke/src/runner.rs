@@ -452,6 +452,17 @@ pub enum ProviderKind {
     /// `InsufficientAgents` with the completion telemetry gone. One direct completion keeps
     /// the telemetry, costs a third of the prompt and none of the corrective retries.
     SingleCompletion(Dialect),
+    /// No trio either: ONE `OllamaProvider` speaking the NATIVE wire, asked for ONE completion
+    /// directly, with the run's own [`RunSpec::reasoning`] on the wire.
+    ///
+    /// The property `S-EE8` and `S-EE10` read is per completion, on the native path
+    /// specifically: whether a given model actually honours `think:false` / `think:true`, which
+    /// [`ReasoningState::Unsupported`](crate::alias::magi_core::provider::ReasoningState) exists
+    /// to declare when it does not. The OpenAI-compatible wire cannot exercise this — it speaks
+    /// a different spelling of the control — so this variant, and the model it runs against,
+    /// are fixed on the [`RunSpec`] rather than read from the configured seats: the property is
+    /// per MODEL, not per profile.
+    SingleCompletionNative,
 }
 
 /// One shared run's configuration.
@@ -725,7 +736,7 @@ pub fn build_magi_against(
         // here. Refused rather than given a trio it never asked for, so a caller that
         // misroutes it reads "could not test" with the reason instead of a run that
         // measured the wrong thing.
-        ProviderKind::SingleCompletion(_) => Err(
+        ProviderKind::SingleCompletion(_) | ProviderKind::SingleCompletionNative => Err(
             "a single-completion run builds no trio; it is dispatched to one direct \
              completion, never to the builder"
                 .to_string(),
@@ -773,6 +784,8 @@ pub fn stage_e1_run_ids(no_backend: bool) -> Vec<RunId> {
         RunId::EndpointDown,
         RunId::DialectMaxTokens,
         RunId::DialectMaxCompletionTokens,
+        RunId::NativeReasoningDisabled,
+        RunId::NativeReasoningEnabled,
         RunId::NoBackend,
     ]
 }
@@ -856,6 +869,11 @@ impl RunSpec {
         // spelling of the cap, so the cheapest payload serves and both must send the same one.
         let small_for_legacy_dialect = small.clone();
         let small_for_modern_dialect = small.clone();
+        // The two native-reasoning-control runs are about ONE MODEL each, not about the
+        // content: the cheapest payload serves, and the real system prompt is what the
+        // request already carries via `system_prompt_for`.
+        let small_for_reasoning_disabled = small.clone();
+        let small_for_reasoning_enabled = small.clone();
         let large_no_reasoning = payload::generate(repo_root, cfg.payload_target_bytes)?;
         Ok(vec![
             RunSpec {
@@ -1075,6 +1093,30 @@ impl RunSpec {
                 reasoning: ReasoningControl::Default,
                 trace: false,
             },
+            // The two native-reasoning-control runs, one completion each, on the model the
+            // property was measured against — never a configured seat. See
+            // `native_reasoning_seat` for why the seat is fixed here rather than read from
+            // `cfg.seats`.
+            RunSpec {
+                id: RunId::NativeReasoningDisabled,
+                seats: vec![native_reasoning_seat(NATIVE_REASONING_DISABLED_MODEL)],
+                fallbacks: Vec::new(),
+                payload: small_for_reasoning_disabled,
+                injection: None,
+                providers: ProviderKind::SingleCompletionNative,
+                reasoning: ReasoningControl::Disabled,
+                trace: false,
+            },
+            RunSpec {
+                id: RunId::NativeReasoningEnabled,
+                seats: vec![native_reasoning_seat(NATIVE_REASONING_ENABLED_MODEL)],
+                fallbacks: Vec::new(),
+                payload: small_for_reasoning_enabled,
+                injection: None,
+                providers: ProviderKind::SingleCompletionNative,
+                reasoning: ReasoningControl::Enabled,
+                trace: false,
+            },
             no_backend_spec,
         ])
     }
@@ -1102,6 +1144,34 @@ pub(crate) const BLIP_SEATS: usize = 2;
 /// the evidence, and the cost announcement prices the run by it — one number, not a copy in
 /// each that keeps agreeing with itself after this one moves.
 pub(crate) const DIALECT_PROBE_CAP: u32 = 16;
+
+/// The model `S-EE8` measures: it accepted `think:false` and reasoned anyway (208 characters,
+/// stable across three repetitions against the real system prompts).
+const NATIVE_REASONING_DISABLED_MODEL: &str = "gpt-oss:120b-cloud";
+
+/// The model `S-EE10` measures: it reasons only when the control asks for it (0 characters
+/// unasked, 328 with `think:true`, against the real system prompts).
+const NATIVE_REASONING_ENABLED_MODEL: &str = "gemma4:cloud";
+
+/// A seat for one of the two native-reasoning-control runs: the model the property was
+/// MEASURED against, never a configured one — the property is per model, not per profile seat.
+///
+/// The agent name exists only to pick a system prompt through [`system_prompt_for`]; neither run
+/// reads a seat identity back, so any of the three mages would do. `"caspar"` is fixed rather
+/// than borrowed from the config, for the same reason the model is: a profile substitution must
+/// not silently change which prompt these two runs measure against.
+///
+/// # Parameters
+///
+/// * `model` — the model tag the run exists to measure.
+fn native_reasoning_seat(model: &str) -> Seat {
+    Seat {
+        agent: "caspar".to_string(),
+        model: model.to_string(),
+        lineage: "reasoning-control-probe".to_string(),
+        supports_reasoning_control: true,
+    }
+}
 
 /// The status the proxy injects when a run wants a model to fail.
 ///
@@ -1380,6 +1450,9 @@ impl Runner {
         if let ProviderKind::SingleCompletion(dialect) = spec.providers {
             return Self::complete_once(proxy, spec, dialect, mark).await;
         }
+        if spec.providers == ProviderKind::SingleCompletionNative {
+            return Self::complete_once_native(proxy, spec, mark).await;
+        }
         let magi = match build_magi_against(
             &proxy.base_url(),
             &spec.seats,
@@ -1515,6 +1588,84 @@ impl Runner {
             // `Environment` here means "not this run's subject", not "the backend is
             // down" — see the doc comment above. A crate defect surfacing through this
             // one completion is not distinguished from a transport failure, on purpose.
+            Err(e) => (None, Some(e.to_string()), Some(ErrorClass::Environment)),
+        };
+        RunResult {
+            run: spec.id,
+            outcome: RunOutcome::Complete,
+            report: None,
+            error,
+            error_class,
+            reported_endpoint_down: false,
+            records: proxy.records_since(mark),
+            proxy_degraded: proxy.is_degraded(),
+            attempts: 1,
+            budget_exceeded: None,
+            injected_agent: None,
+            completion,
+        }
+    }
+
+    /// One direct completion through the NATIVE Ollama wire, pointed at the proxy, carrying
+    /// this run's [`RunSpec::reasoning`] and the crate's default output cap — `S-EE8` and
+    /// `S-EE10` read whether the model measured honoured the control, never a cut.
+    ///
+    /// # Which seat, and why it is fixed rather than read from the config
+    ///
+    /// The LAST seat of [`RunSpec::seats`], which for these two runs is a single seat this
+    /// module builds with the model the property was MEASURED against
+    /// ([`native_reasoning_seat`]) — never a configured one. The property is per model: a
+    /// profile that swaps its cheap seats for cheaper ones must not silently start measuring a
+    /// different model's behaviour under a name that still says `S-EE8`.
+    ///
+    /// # What becomes evidence
+    ///
+    /// The same two cases as [`Self::complete_once`]: a completion the crate returned, and one
+    /// it classified as empty, both carrying the whole telemetry. Any other failure travels as
+    /// the error and the scenario skips naming it.
+    ///
+    /// # Parameters
+    ///
+    /// * `proxy` — the spy every request goes through.
+    /// * `spec` — the run: its fixed seat, payload and reasoning control.
+    /// * `mark` — the proxy mark taken before the run, so `records` is this run's traffic.
+    async fn complete_once_native(proxy: &mut SpyProxy, spec: &RunSpec, mark: usize) -> RunResult {
+        let Some(seat) = spec.seats.last() else {
+            return RunResult::cannot_test(spec.id, "no seats configured".to_string());
+        };
+        let name = match seat.agent_name() {
+            Ok(n) => n,
+            Err(e) => return RunResult::cannot_test(spec.id, e.to_string()),
+        };
+        let provider = match OllamaProvider::with_timeout(
+            proxy.base_url(),
+            &seat.model,
+            DEFAULT_CLIENT_TIMEOUT,
+        ) {
+            Ok(p) => p,
+            Err(e) => return RunResult::cannot_test(spec.id, e.to_string()),
+        };
+        let config = CompletionConfig::default()
+            .with_reasoning(spec.reasoning)
+            .with_reasoning_trace(spec.trace);
+        let (completion, error, error_class) = match provider
+            .complete(system_prompt_for(name), &spec.payload.text, &config)
+            .await
+        {
+            Ok(c) => (
+                Some(CompletionEvidence {
+                    cap: config.max_tokens,
+                    telemetry: c.telemetry,
+                }),
+                None,
+                None,
+            ),
+            Err(ProviderError::EmptyCompletion { telemetry, cap, .. }) => {
+                (Some(CompletionEvidence { cap, telemetry }), None, None)
+            }
+            // Same narrower `Environment` label as `complete_once`: the only question this
+            // run asks is whether the control reached the backend, and neither a transport
+            // failure nor a genuine crate defect answers it.
             Err(e) => (None, Some(e.to_string()), Some(ErrorClass::Environment)),
         };
         RunResult {

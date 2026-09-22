@@ -184,10 +184,11 @@ The order is enforced rather than conventional: the ledger refuses to produce a 
 estimate was announced first. Before the spend the number is a decision the operator can still
 make; after it, the same number is only a receipt.
 
-The default invocation runs **twelve** backend runs: eight trio runs over a small payload —
+The default invocation runs **fourteen** backend runs: eight trio runs over a small payload —
 happy path, rotation, degradation, mixed trio, the crate-defect replay, the pool-eligibility
 one, the endpoint blip and the dead endpoint — plus **two** over the large one, plus the
-**two request-dialect runs**, which are not trios at all, and one run with no backend.
+**two request-dialect runs** and the **two native-reasoning-control runs** (§6.1), none of
+which are trios, and one run with no backend.
 
 **The two dialect runs are one direct completion each, and the cheapest thing here after the
 dead endpoint.** Both send the small payload through one `OpenAiCompatibleProvider` on the last
@@ -309,6 +310,31 @@ estimate of your own.
 modes are specific and cannot be guessed: one model never reasons, another ignores the flag that
 turns reasoning off, another truncates once in three. And **model tables do not transfer between
 projects** — the prompts are different.
+
+### The three reasoning-budget scenarios (`S-EE8`, `S-EE10`, `S-EE6`)
+
+**`S-EE8` and `S-EE10` are one direct completion each, through the NATIVE Ollama wire, on the
+model the property was measured against — never a configured seat.** `S-EE8` sends
+`think:false` to `gpt-oss:120b-cloud`, a model measured to ignore the flag and reason anyway;
+the row passes when the crate declares that ignored control `Unsupported` rather than calling
+it a measurement, and records an `OBSERVED` row the day the backend starts honouring it. `S-EE10`
+sends `think:true` to `gemma4:cloud`, a model that never reasons unasked; the row passes on a
+positive character count. Both run at the crate's **default** output cap (32 768 tokens, not the
+sixteen-token dialect probe) with the small run payload, and cost about as little as the dialect
+pair — measured 2026-09-21: no time added that the run-to-run variance did not already cover.
+
+**`S-EE6` reads the existing `Large62k` run — no completion of its own.** It asserts that a
+length cut on the large payload carries its reasoning characters, never a client timeout, which
+is the property R-6 raised the default cap to preserve. **It SKIPPED on this profile, twice,
+measured 2026-09-21**: none of the cheap trio's three seats spent the raised 32 768-token cap
+reasoning on the large payload, so there was no cut to read. That is not a gap in coverage — the
+seats that `4.0.0`'s own evidence campaign measured exhausting a cap this size
+(`kimi-k2.6`, `deepseek-v4-pro`) are not in this profile's trio, on purpose, for the same reason
+`S11` cannot go green cheaply (`magi-smoke.toml`). **A TIMEOUT is the other legitimate outcome on
+this profile** — 32 768 tokens at a cheap model's own pace can exceed the harness's time budget —
+and neither reading is a crate defect: both are properties of the profile. `S-EE6` is exercised
+for real only by the certificate run, against the product defaults, which is where the
+pathological reasoners this REQ exists to catch actually sit.
 
 ### Not to be confused with the MAGI gate's economy
 

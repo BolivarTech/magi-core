@@ -3,9 +3,264 @@
 // Date: 2026-09-21
 
 //! The native-reasoning-control and payload-cut scenarios: `S-EE8`, `S-EE10` and `S-EE6`.
-//! (Red: the adjudication is pinned; the scenario functions and the two native runs do
-//! not exist yet, so this module does not compile — see the Red commit for why that is
-//! the expected shape of this step.)
+//!
+//! # The property, and why these need a run, not a unit test
+//!
+//! `ReasoningControl` asks the backend to include or suppress a reasoning channel, but whether
+//! the backend honours the request is a property of the wire and the model, not of the crate's
+//! internal resolution table. `S-EE8` and `S-EE10` record what the native Ollama wire actually
+//! does with `think:false` and `think:true` on two models measured to behave differently, and
+//! `S-EE6` reads a real ~62k-token payload to confirm that a length cut is reported as a cut
+//! with its reasoning characters, never as a client timeout.
+//!
+//! # Three runs, one assertion each
+//!
+//! `S-EE8` runs `Disabled` against a model known to ignore the flag. If the crate reports the
+//! ignored control as `Unsupported`, the row passes: the crate is not falsely calling it a
+//! measurement. If the backend has started honouring the flag, the row records the news about
+//! the backend; if reasoning still comes back, the row is red because the crate called it a
+//! measurement under `Disabled`.
+//!
+//! `S-EE10` runs `Enabled` against a model that reasons only when asked. A positive character
+//! count is a pass; an unsupported channel is an observation about the model; a measured
+//! zero or `NotMeasured` is red because the native wire should have measured the channel.
+//!
+//! `S-EE6` runs the ~62k payload with the product defaults. A seat that dies with the client
+//! timeout is red: the cut arrived as a `Timeout` instead of an `EmptyCompletion`. A length
+//! cut that carries its reasoning characters passes; a length cut that lost its measurement is
+//! red; no length cut at all skips, because there is no cut to read.
+
+use crate::alias::magi_core::provider::{FinishReason, ReasoningState};
+use crate::alias::magi_core::reporting::MagiReport;
+use crate::config::RunId;
+use crate::outcome::ScenarioState;
+use crate::runner::{
+    assert_that, Assertion, BackendNeed, CompletionEvidence, RunContext, Scenario, Source,
+};
+
+const NAME_DISABLED_ON_IGNORING_MODEL: &str =
+    "`Disabled` on a model that ignores it is declared `Unsupported`, not measured";
+const NAME_ENABLED_ON_REASONING_MODEL: &str =
+    "`Enabled` on a model that reasons only when asked produces a measured channel";
+const NAME_CUT_ARRIVES_AS_CUT: &str =
+    "a cut on the large payload arrives as `Length` with its reasoning characters, never as a \
+     client timeout";
+
+/// The skip reason for a run that produced neither evidence nor an error.
+const NEVER_HAPPENED: &str = "the run never happened";
+
+/// `S-EE8` — `Disabled` on `gpt-oss:120b-cloud`, a model measured to ignore `think:false`.
+///
+/// One row. Pass when the crate declares the ignored control as `Unsupported`; observed when
+/// the backend has started honouring the flag; red when reasoning comes back and the crate
+/// calls it a measurement; skipped when nothing was measured or the run never happened.
+fn s_ee8_disabled_on_a_model_that_ignores_it(ctx: &RunContext<'_>) -> Vec<Assertion> {
+    let evidence = match completion_or_skip(ctx, NAME_DISABLED_ON_IGNORING_MODEL) {
+        Ok(e) => e,
+        Err(skip) => return vec![skip],
+    };
+
+    let row = match &evidence.telemetry.reasoning {
+        ReasoningState::Unsupported { .. } => assert_that(NAME_DISABLED_ON_IGNORING_MODEL, true),
+        ReasoningState::Measured { chars: 0, .. } => Assertion {
+            name: NAME_DISABLED_ON_IGNORING_MODEL,
+            state: ScenarioState::Observed(
+                "the backend now honours `think:false`: reasoning measured as zero characters \
+                 under `Disabled`, which is news about the backend"
+                    .to_string(),
+            ),
+        },
+        ReasoningState::Measured { .. } => assert_that(NAME_DISABLED_ON_IGNORING_MODEL, false),
+        ReasoningState::NotMeasured => Assertion::skip(
+            NAME_DISABLED_ON_IGNORING_MODEL,
+            "nothing was measured about the reasoning channel",
+        ),
+        _ => Assertion::skip(
+            NAME_DISABLED_ON_IGNORING_MODEL,
+            "an unrecognised reasoning state was reported",
+        ),
+    };
+
+    vec![row]
+}
+
+/// `S-EE10` — `Enabled` on `gemma4:cloud`, a model that reasons only when asked.
+///
+/// One row. Pass when the forced channel comes back with a positive character count; observed
+/// when the backend reports it as unsupported; red on a measured zero or on `NotMeasured`,
+/// because the native wire always measures; skipped when the run never happened or an
+/// unrecognised state appears.
+fn s_ee10_enabled_on_a_model_that_reasons_when_asked(ctx: &RunContext<'_>) -> Vec<Assertion> {
+    let evidence = match completion_or_skip(ctx, NAME_ENABLED_ON_REASONING_MODEL) {
+        Ok(e) => e,
+        Err(skip) => return vec![skip],
+    };
+
+    let row = match &evidence.telemetry.reasoning {
+        ReasoningState::Measured { chars, .. } if *chars > 0 => {
+            assert_that(NAME_ENABLED_ON_REASONING_MODEL, true)
+        }
+        ReasoningState::Unsupported { chars, .. } => Assertion {
+            name: NAME_ENABLED_ON_REASONING_MODEL,
+            state: ScenarioState::Observed(format!(
+                "the backend reported `Enabled` reasoning as unsupported{} — asked and nothing came",
+                match chars {
+                    Some(n) => format!(" with {n} characters"),
+                    None => String::new(),
+                }
+            )),
+        },
+        ReasoningState::Measured { chars: 0, .. } => {
+            assert_that(NAME_ENABLED_ON_REASONING_MODEL, false)
+        }
+        ReasoningState::NotMeasured => assert_that(NAME_ENABLED_ON_REASONING_MODEL, false),
+        _ => Assertion::skip(
+            NAME_ENABLED_ON_REASONING_MODEL,
+            "an unrecognised reasoning state was reported",
+        ),
+    };
+
+    vec![row]
+}
+
+/// `S-EE6` — over the ~62k payload, a cut must arrive as a cut, with its characters.
+///
+/// One row. Red when any seat died on the client timeout, red when a length cut lost its
+/// measurement, pass when a length cut carries its measurement, and skipped when no seat
+/// reached the cap.
+fn s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(ctx: &RunContext<'_>) -> Vec<Assertion> {
+    let report = match report_or_skip(ctx, NAME_CUT_ARRIVES_AS_CUT) {
+        Ok(r) => r,
+        Err(skip) => return vec![skip],
+    };
+
+    if report
+        .failed_agents
+        .values()
+        .any(|message| message.starts_with("timeout:"))
+    {
+        return vec![assert_that(NAME_CUT_ARRIVES_AS_CUT, false)];
+    }
+
+    let mut length_with_number = false;
+    let mut length_without_number = false;
+
+    for record in report
+        .completions
+        .values()
+        .flat_map(|records| records.iter())
+    {
+        if record.finish == Some(FinishReason::Length) {
+            if reasoning_carries_number(&record.reasoning) {
+                length_with_number = true;
+            } else {
+                length_without_number = true;
+            }
+        }
+    }
+
+    if length_with_number {
+        return vec![assert_that(NAME_CUT_ARRIVES_AS_CUT, true)];
+    }
+
+    if length_without_number {
+        return vec![assert_that(NAME_CUT_ARRIVES_AS_CUT, false)];
+    }
+
+    vec![Assertion::skip(
+        NAME_CUT_ARRIVES_AS_CUT,
+        "no attempt reached the cap, so there is no cut to read",
+    )]
+}
+
+/// The completion evidence a run left, or the skip that says why there is none.
+///
+/// A transport or contract failure is named, and a run that never happened is described as
+/// such. Neither is a verdict about the property under test.
+///
+/// # Parameters
+///
+/// * `ctx` — the run context.
+/// * `name` — the property the skip is about, when there is one.
+///
+/// # Errors
+///
+/// The skip row to emit in place of evidence.
+fn completion_or_skip<'a>(
+    ctx: &RunContext<'a>,
+    name: &'static str,
+) -> Result<&'a CompletionEvidence, Assertion> {
+    match (ctx.completion, ctx.error) {
+        (Some(e), _) => Ok(e),
+        (None, Some(error)) => Err(Assertion::skip(
+            name,
+            format!("the completion failed before anything could be measured: {error}"),
+        )),
+        (None, None) => Err(Assertion::skip(name, NEVER_HAPPENED)),
+    }
+}
+
+/// The report a run produced, or the skip that says why there is none.
+///
+/// # Parameters
+///
+/// * `ctx` — the run context.
+/// * `name` — the property the skip is about, when there is one.
+///
+/// # Errors
+///
+/// The skip row to emit in place of a report.
+fn report_or_skip<'a>(
+    ctx: &RunContext<'a>,
+    name: &'static str,
+) -> Result<&'a MagiReport, Assertion> {
+    match (ctx.report, ctx.error) {
+        (Some(r), _) => Ok(r),
+        (None, Some(error)) => Err(Assertion::skip(
+            name,
+            format!("the report failed before it could be read: {error}"),
+        )),
+        (None, None) => Err(Assertion::skip(name, NEVER_HAPPENED)),
+    }
+}
+
+/// Whether the reasoning state carried a measurable character count.
+///
+/// The `text` field is never read.
+///
+/// # Parameters
+///
+/// * `reasoning` — the crate's reading of the reasoning channel.
+fn reasoning_carries_number(reasoning: &ReasoningState) -> bool {
+    matches!(
+        reasoning,
+        ReasoningState::Measured { .. } | ReasoningState::Unsupported { chars: Some(_), .. }
+    )
+}
+
+/// The three end-to-end scenarios, each over the run that exists for it.
+pub fn ee_scenarios() -> Vec<Scenario> {
+    vec![
+        Scenario {
+            id: "S-EE8",
+            source: Source::Run(RunId::NativeReasoningDisabled),
+            backend_tag: BackendNeed::Required,
+            assert_fn: s_ee8_disabled_on_a_model_that_ignores_it,
+        },
+        Scenario {
+            id: "S-EE10",
+            source: Source::Run(RunId::NativeReasoningEnabled),
+            backend_tag: BackendNeed::Required,
+            assert_fn: s_ee10_enabled_on_a_model_that_reasons_when_asked,
+        },
+        Scenario {
+            id: "S-EE6",
+            source: Source::Run(RunId::Large62k),
+            backend_tag: BackendNeed::Required,
+            assert_fn: s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout,
+        },
+    ]
+}
 
 #[cfg(test)]
 mod tests {

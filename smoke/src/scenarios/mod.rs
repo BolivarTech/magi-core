@@ -25,6 +25,11 @@
 //!   under each spelling to a backend that honours one and discards the other. One verifies,
 //!   one records — a mock respects the field by construction, so only a run can show that a
 //!   backend does not.
+//! - `ee` — the reasoning-budget scenarios (`S-EE8`, `S-EE10`, `S-EE6`): whether the native
+//!   Ollama wire actually honours `think:false`/`think:true` on two models measured to differ,
+//!   and whether a length cut on the large payload arrives with its reasoning characters
+//!   instead of as a client timeout. Named for the request that motivated it rather than for a
+//!   milestone, since it landed as a single addition to `4.2.0` rather than its own stage.
 //!
 //! Split per milestone rather than living directly here, so each has a sibling to land in
 //! without reshaping this file.
@@ -40,6 +45,7 @@ mod r7;
 pub use e::e_scenarios;
 pub use e1::e1_scenarios;
 pub use e2::e2_scenarios;
+pub use ee::ee_scenarios;
 pub use f::f_scenarios;
 pub use r5::r5_scenarios;
 pub use r7::r7_scenarios;

@@ -1325,6 +1325,8 @@ fn output_cap_for(run: RunId) -> usize {
         | RunId::PoolEligibility
         | RunId::EndpointBlip
         | RunId::EndpointDown
+        | RunId::NativeReasoningDisabled
+        | RunId::NativeReasoningEnabled
         | RunId::NoBackend => CompletionConfig::default().max_tokens as usize,
     }
 }
@@ -1343,7 +1345,10 @@ fn output_cap_for(run: RunId) -> usize {
 /// * `run` — the run in question.
 fn is_single_completion(run: RunId) -> bool {
     match run {
-        RunId::DialectMaxTokens | RunId::DialectMaxCompletionTokens => true,
+        RunId::DialectMaxTokens
+        | RunId::DialectMaxCompletionTokens
+        | RunId::NativeReasoningDisabled
+        | RunId::NativeReasoningEnabled => true,
         RunId::HappySmall
         | RunId::Large62k
         | RunId::Rotation
@@ -1992,6 +1997,7 @@ mod tests {
             let by_provider_kind = matches!(
                 spec.providers,
                 crate::runner::ProviderKind::SingleCompletion(_)
+                    | crate::runner::ProviderKind::SingleCompletionNative
             );
             assert_eq!(
                 by_predicate, by_provider_kind,
@@ -2263,6 +2269,8 @@ mod tests {
             RunId::EndpointDown,
             RunId::DialectMaxTokens,
             RunId::DialectMaxCompletionTokens,
+            RunId::NativeReasoningDisabled,
+            RunId::NativeReasoningEnabled,
             RunId::NoBackend,
         ];
         for id in all {
@@ -2279,6 +2287,8 @@ mod tests {
                 | RunId::EndpointDown
                 | RunId::DialectMaxTokens
                 | RunId::DialectMaxCompletionTokens
+                | RunId::NativeReasoningDisabled
+                | RunId::NativeReasoningEnabled
                 | RunId::NoBackend => {}
             }
         }
@@ -2453,6 +2463,10 @@ mod tests {
             // its own end — measured either way.
             Ok("cut at the cap"),
             Ok("cap discarded"),
+            // The two native-reasoning-control runs: one completion each, on the model the
+            // property was measured against.
+            Ok("native reasoning disabled"),
+            Ok("native reasoning enabled"),
         ];
         assert_eq!(outcomes.len(), announced, "one outcome per announced run");
         for outcome in outcomes {

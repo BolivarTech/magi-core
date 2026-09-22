@@ -250,6 +250,7 @@ async fn main() -> std::process::ExitCode {
     scenarios.extend(scenarios::e_scenarios());
     scenarios.extend(scenarios::r5_scenarios());
     scenarios.extend(scenarios::r7_scenarios());
+    scenarios.extend(scenarios::ee_scenarios());
 
     // 1. Config, printed BEFORE anything runs: a run whose configuration is
     //    unstated cannot be read afterwards.

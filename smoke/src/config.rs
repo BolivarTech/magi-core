@@ -294,6 +294,15 @@ pub enum RunId {
     /// back is recorded rather than judged: a cut here would mean the backend
     /// started honouring the field, which is news about the backend.
     DialectMaxCompletionTokens,
+    /// ONE completion through the native Ollama wire, on `gpt-oss:120b-cloud` — a model
+    /// measured to IGNORE `think:false` — asking `ReasoningControl::Disabled`. `S-EE8` reads
+    /// whether the crate still declares the ignored control `Unsupported` rather than calling
+    /// it a measurement.
+    NativeReasoningDisabled,
+    /// ONE completion through the native Ollama wire, on `gemma4:cloud` — a model that reasons
+    /// only when asked — asking `ReasoningControl::Enabled`. `S-EE10` reads whether the forced
+    /// channel comes back measured.
+    NativeReasoningEnabled,
     NoBackend,
 }
 
@@ -314,6 +323,8 @@ impl RunId {
             Self::EndpointDown => "endpoint_down",
             Self::DialectMaxTokens => "dialect_max_tokens",
             Self::DialectMaxCompletionTokens => "dialect_max_completion_tokens",
+            Self::NativeReasoningDisabled => "native_reasoning_disabled",
+            Self::NativeReasoningEnabled => "native_reasoning_enabled",
             Self::NoBackend => "no_backend",
         }
     }
@@ -336,7 +347,9 @@ impl RunId {
             | Self::EndpointBlip
             | Self::EndpointDown
             | Self::DialectMaxTokens
-            | Self::DialectMaxCompletionTokens => true,
+            | Self::DialectMaxCompletionTokens
+            | Self::NativeReasoningDisabled
+            | Self::NativeReasoningEnabled => true,
             Self::NoBackend => false,
         }
     }
@@ -521,8 +534,13 @@ impl Config {
             // so it borrows that budget rather than inventing a knob nobody would tune.
             RunId::PoolEligibility => self.budgets.happy_secs,
             // ONE small completion each, nothing injected: a strict subset of what the
-            // happy run pays for, so its budget is a generous cap here too.
-            RunId::DialectMaxTokens | RunId::DialectMaxCompletionTokens => self.budgets.happy_secs,
+            // happy run pays for, so its budget is a generous cap here too. The two native
+            // reasoning-control runs are the same shape — one completion, nothing injected —
+            // and borrow it for the same reason.
+            RunId::DialectMaxTokens
+            | RunId::DialectMaxCompletionTokens
+            | RunId::NativeReasoningDisabled
+            | RunId::NativeReasoningEnabled => self.budgets.happy_secs,
             RunId::NoBackend => self.budgets.no_backend_secs,
         };
         Duration::from_secs(secs)
