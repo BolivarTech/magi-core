@@ -86,3 +86,8 @@ smoke/corpus/
 
 # Checkpoint 2 payload scratch: process artefacts, never product.
 .ckp2/
+
+# MAGI plugin >= 6.0.0 state: `magi-rs init` writes the trio config, an
+# encrypted memory DB and per-run logs here. Local to the developer, like
+# `.claude/`; the old `.claude/magi-ollama.toml` is no longer read.
+.magi/
