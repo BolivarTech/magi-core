@@ -1141,6 +1141,25 @@ mod tests {
         assert!(!s.contains("SECRET"), "{s}");
     }
 
+    /// Same leak channel, the `Unsupported` variant: the control was not honoured, the channel
+    /// carries a count AND, when the caller opted in, a trace -- and the trace must not leak
+    /// any more than `Measured`'s does.
+    #[test]
+    fn the_unsupported_clause_never_carries_the_reasoning_text_either() {
+        let s = empty_with(ReasoningState::Unsupported {
+            backend: "ollama".to_string(),
+            chars: Some(6),
+            text: Some("SECRET".to_string()),
+        });
+        assert!(
+            s.ends_with(
+                "The backend `ollama` did not honour the reasoning control; the channel measured 6 characters."
+            ),
+            "{s}"
+        );
+        assert!(!s.contains("SECRET"), "{s}");
+    }
+
     #[test]
     fn an_empty_completion_prescribes_the_cap_only_where_the_cap_is_the_fix() {
         // BOTH messages state the budget in force, because "what was the budget" is an
