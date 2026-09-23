@@ -156,15 +156,15 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1790140571.2053628,
-    "seen": 1790140614.1938918,
-    "ast_hash": "6262f16ddc05c0742aca9338d318fa07",
+    "mtime": 1790146289.565789,
+    "seen": 1790146367.7750096,
+    "ast_hash": "fb9c9f2413a2b2f5e4f5a0c710dd0ae5",
     "semantic_hash": ""
   },
   "docs/MAGI-System-Documentation.md": {
-    "mtime": 1789386738.2003624,
-    "seen": 1789386796.3326633,
-    "ast_hash": "68a7b5328a8961fa6fb395fae669461a",
+    "mtime": 1790145537.529327,
+    "seen": 1790146367.7750258,
+    "ast_hash": "929ae048a72b8ece5002ca48f8aaeb5a",
     "semantic_hash": ""
   },
   "src/prompts_md/README.md": {
@@ -1146,9 +1146,9 @@
     "semantic_hash": ""
   },
   "ci/check_changelog_disclosures.py": {
-    "mtime": 1789280990.7671902,
-    "seen": 1789281096.3450816,
-    "ast_hash": "6972e26cfc4295cf5b02b01a780eb5d9",
+    "mtime": 1790145321.7199183,
+    "seen": 1790145532.6714776,
+    "ast_hash": "b3c472d78389faeb396a9ec3ffe22cb0",
     "semantic_hash": ""
   },
   "ci/check_fixture_redaction.py": {
