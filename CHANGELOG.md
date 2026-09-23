@@ -76,9 +76,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   check (about 903 s) instead of its second.
 - **The native Ollama wire now reports a reasoning switch the model ignored.** When
   `ReasoningControl::Disabled` was requested and a reasoning trace came back anyway (measured:
-  `gpt-oss:120b` ignores `think: false`), the telemetry is now `ReasoningState::Unsupported`.
-  Before, it was a `Measured` count, which read as though the switch had worked and the model
-  reasoned regardless. Likewise, `Enabled` with no channel in the reply is `Unsupported` with a
+  `gpt-oss:120b` ignores `think: false`), the telemetry is now `ReasoningState::Unsupported`
+  with backend `ollama`. Before, it was a `Measured` count, which read as though the switch had
+  worked and the model reasoned regardless. Likewise, `Enabled` with no channel in the reply is `Unsupported` with a
   count of zero. The OpenAI-compatible wire already worked this way.
 - **Two `tracing` events on the failure path carry more fields.** The lineage-rotation event
   now names the outgoing model and, when the attempt has them, its cap, completion tokens and
