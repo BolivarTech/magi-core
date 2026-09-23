@@ -138,6 +138,16 @@ fn s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(ctx: &RunContext<'_>) 
     // reached `failed_agents` through the corrective retry is wrapped as
     // `"retry-failed: {}"` around it (orchestrator.rs:2184, :2213), so the token has to be
     // found ANYWHERE in the value — `starts_with` alone misses the wrapped form.
+    //
+    // What this matches: `ProviderError::Timeout`'s Display, bare (`"timeout: ..."`) or
+    // wrapped by the corrective retry (`"retry-failed: timeout: ..."`).
+    //
+    // Accepted false positive: any other failure text containing `"timeout:"` — e.g. an
+    // HTTP error whose echoed server body reads "Gateway timeout: ..." — also reds out
+    // this row. That is deliberate: the error is on the FAIL side (a spurious red a human
+    // reads and dismisses), never on the PASS side. Narrowing the match to exact prefixes
+    // risks the opposite error: a real client timeout in a wrapping this check did not
+    // anticipate, read as a pass.
     if report
         .failed_agents
         .values()
