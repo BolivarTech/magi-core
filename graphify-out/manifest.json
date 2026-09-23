@@ -150,15 +150,15 @@
     "semantic_hash": ""
   },
   "CHANGELOG.md": {
-    "mtime": 1789386982.6812766,
-    "seen": 1789387028.4378788,
-    "ast_hash": "a6f45c45bab65aec206dc1aee7b7a85b",
+    "mtime": 1790140636.9047725,
+    "seen": 1790140651.291648,
+    "ast_hash": "2a98858c95d3d83efbe4365e46fe4b71",
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1790128069.1730592,
-    "seen": 1790128289.877611,
-    "ast_hash": "2a0598adcccedb9653cb4d522efe20f5",
+    "mtime": 1790140571.2053628,
+    "seen": 1790140614.1938918,
+    "ast_hash": "6262f16ddc05c0742aca9338d318fa07",
     "semantic_hash": ""
   },
   "docs/MAGI-System-Documentation.md": {
@@ -852,9 +852,9 @@
     "semantic_hash": ""
   },
   "Cargo.toml": {
-    "mtime": 1789386738.1983547,
-    "seen": 1789386796.3326633,
-    "ast_hash": "6c5345ba7974285454d2318cc0aa4495",
+    "mtime": 1790140571.142152,
+    "seen": 1790140614.1933656,
+    "ast_hash": "3872babfc57f4bf339496d56aae16cb9",
     "semantic_hash": ""
   },
   "smoke/Cargo.toml": {
