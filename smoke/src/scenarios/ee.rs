@@ -148,6 +148,11 @@ fn s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(ctx: &RunContext<'_>) 
     // reads and dismisses), never on the PASS side. Narrowing the match to exact prefixes
     // risks the opposite error: a real client timeout in a wrapping this check did not
     // anticipate, read as a pass.
+    //
+    // This match depends on `ProviderError::Timeout`'s Display format; the unit test
+    // `s_ee6_passes_when_a_cut_carries_its_chars_fails_on_a_client_timeout_and_skips_when_
+    // nothing_was_cut` pins it, so a format change turns the harness's own tests red
+    // instead of silently weakening a smoke run.
     if report
         .failed_agents
         .values()
