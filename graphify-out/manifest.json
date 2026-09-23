@@ -54,9 +54,9 @@
     "semantic_hash": ""
   },
   "src/provider.rs": {
-    "mtime": 1790048192.9764202,
-    "seen": 1790048251.487485,
-    "ast_hash": "617f2a82faed5871f3a5015561441867",
+    "mtime": 1790128797.768407,
+    "seen": 1790128799.1559603,
+    "ast_hash": "42dcc7fed680a0c19a31e53de55319c3",
     "semantic_hash": ""
   },
   "src/providers/claude.rs": {
@@ -78,15 +78,15 @@
     "semantic_hash": ""
   },
   "src/providers/openai_compat.rs": {
-    "mtime": 1790048193.840985,
-    "seen": 1790048251.4875774,
-    "ast_hash": "be4650c242fefa7f39e8c1ec47e8ec53",
+    "mtime": 1790128038.7444453,
+    "seen": 1790128289.8774116,
+    "ast_hash": "7c50e0e7c2d1725f92e0a14c9fe115ae",
     "semantic_hash": ""
   },
   "src/reporting.rs": {
-    "mtime": 1790048194.0198479,
-    "seen": 1790048251.487597,
-    "ast_hash": "bc70d763db6487c222abb1fef8d76a19",
+    "mtime": 1790129047.4151857,
+    "seen": 1790129173.4179454,
+    "ast_hash": "d9460753e7146edc71f8962534beafd5",
     "semantic_hash": ""
   },
   "src/schema.rs": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1789977194.7386627,
-    "seen": 1789977398.3212836,
-    "ast_hash": "96d3c1182127fb84f1b80c04f6784e17",
+    "mtime": 1790128069.1730592,
+    "seen": 1790128289.877611,
+    "ast_hash": "2a0598adcccedb9653cb4d522efe20f5",
     "semantic_hash": ""
   },
   "docs/MAGI-System-Documentation.md": {
@@ -246,9 +246,9 @@
     "semantic_hash": ""
   },
   "src/providers/ollama.rs": {
-    "mtime": 1790048193.5094652,
-    "seen": 1790048251.4875598,
-    "ast_hash": "663caab5fba3616482af6b72426bc252",
+    "mtime": 1790128886.454163,
+    "seen": 1790129173.4178903,
+    "ast_hash": "2f4661abde256ae58db26b6d06ed2a80",
     "semantic_hash": ""
   },
   "src/verdict_markers.rs": {
