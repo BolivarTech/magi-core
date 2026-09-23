@@ -1,14 +1,14 @@
 # Smoke Certificate
 
-- version: 4.1.0
-- commit: d6aafdc
-- date: 2026-09-14 (UTC)
+- version: 4.2.0
+- commit: 43ff707
+- date: 2026-09-23 (UTC)
 - dependency mode: tree
-- real cost: 12 backend run(s) in 882.9s
-- rounds needed: 3
-- invocation: --smoke-2 --build-matrix --round 3
+- real cost: 14 backend run(s) in 860.8s
+- rounds needed: 2
+- invocation: --smoke-2 --build-matrix --round 2
 - fixtures: 0 declared, 0 verified by a live scenario, 0 unverified
-- result: 55 passed, 2 observed, 7 not passed, 64 total
+- result: 57 passed, 2 observed, 8 not passed, 67 total
 
 > NOTE: this certificate covers the ONE invocation named above. A green release is the      union of several — the preflight stops at its first failure, so the scenarios that need      it to stop at different steps cannot share a command line.
 
@@ -22,6 +22,7 @@
 [PASS] S10 run=large_62k — the large payload reached the model large IN TOKENS, not just in bytes
 [PASS] S11 run=large_62k — a reasoning trace was measured on the large-payload run
 [PASS] S11 run=large_62k — with the flag on, the trace carries its text as well as its length
+[SKIP] S-EE6 run=large_62k — a cut on the large payload arrives as `Length` with its reasoning characters, never as a client timeout (skipped: no attempt reached the cap, so there is no cut to read)
 [PASS] S1 run=no_backend — an outside LlmProvider fails typed, classified mage-local (never endpoint-down)
 [PASS] S2 run=happy_small — all three mages returned a verdict
 [PASS] S2 run=happy_small — the run is not degraded
@@ -75,4 +76,6 @@
 [PASS] S-R5b run=endpoint_down — a dead endpoint aborts the run with a typed EndpointDown
 [PASS] S-R7a run=dialect_max_tokens — the default dialect's cap reaches the backend: the completion comes back cut at the cap
 [OBSERVED] S-R7a run=dialect_max_tokens — what the backend reported for the capped completion, beside the verdict (observed: cap 16: finish length, 16 completion tokens, 2692 prompt tokens)
-[OBSERVED] S-R7b run=dialect_max_completion_tokens — the modern dialect's cap against this backend is recorded, not verified: a cut here means the backend now honours the field and the default's justification has changed (observed: the backend discarded the cap — cap 16: finish stop, 2184 completion tokens, 2692 prompt tokens)
+[OBSERVED] S-R7b run=dialect_max_completion_tokens — the modern dialect's cap against this backend is recorded, not verified: a cut here means the backend now honours the field and the default's justification has changed (observed: the backend discarded the cap — cap 16: finish stop, 1487 completion tokens, 2692 prompt tokens)
+[PASS] S-EE8 run=native_reasoning_disabled — `Disabled` on a model that ignores it is declared `Unsupported`, not measured
+[PASS] S-EE10 run=native_reasoning_enabled — `Enabled` on a model that reasons only when asked produces a measured channel
