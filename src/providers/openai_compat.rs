@@ -1761,6 +1761,51 @@ mod tests {
         }
     }
 
+    /// E-10, compat half: with a declared spelling and `Enabled` attempted, the response
+    /// decides the opposite way from `Disabled` — text means the control worked, absent or
+    /// empty means it was asked for and nothing came.
+    #[test]
+    fn enabled_with_a_declared_spelling_reads_text_as_measured_and_silence_as_unsupported() {
+        let bodies = [
+            (
+                r#"{"choices":[{"message":{"content":"x"},"finish_reason":"stop"}]}"#,
+                0usize,
+                true,
+            ),
+            (
+                r#"{"choices":[{"message":{"content":"x","reasoning":""},"finish_reason":"stop"}]}"#,
+                0,
+                true,
+            ),
+            (
+                r#"{"choices":[{"message":{"content":"x","reasoning":"texto"},"finish_reason":"stop"}]}"#,
+                5,
+                false,
+            ),
+        ];
+        for (body, chars, unsupported) in bodies {
+            let r: OpenAiResponse = serde_json::from_str(body).unwrap();
+            let c = r
+                .into_completion(4096, false, ReasoningControl::Enabled, true)
+                .unwrap();
+            match (unsupported, c.telemetry.reasoning) {
+                (false, ReasoningState::Measured { chars: got, .. }) => assert_eq!(got, chars),
+                (
+                    true,
+                    ReasoningState::Unsupported {
+                        chars: Some(got),
+                        ref backend,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(got, chars);
+                    assert_eq!(backend, "openai-compatible");
+                }
+                (_, other) => panic!("{body}: got {other:?}"),
+            }
+        }
+    }
+
     /// E-9c / E-10c / E-10d, telemetry half: nothing attempted ⇒ `Unsupported`, both controls,
     /// with the length of whatever came back — byte-identical to 4.1.0's declaration.
     #[test]
