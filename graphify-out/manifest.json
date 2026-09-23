@@ -1242,9 +1242,9 @@
     "semantic_hash": ""
   },
   "smoke/src/scenarios/ee.rs": {
-    "mtime": 1790135566.8039017,
-    "seen": 1790135853.5217712,
-    "ast_hash": "6527052310f22f0cd32b66dfce689d3b",
+    "mtime": 1790137968.4720829,
+    "seen": 1790138073.9611108,
+    "ast_hash": "ef1d74061989be7d9620561da95bc18f",
     "semantic_hash": ""
   }
 }
