@@ -417,6 +417,24 @@ mod tests {
         );
     }
 
+    /// S-EE10 — a measured zero under `Enabled` is red: the native wire always measures, so a
+    /// zero here means the forced channel did not fire, not that nothing was asked.
+    #[test]
+    fn s_ee10_fails_on_a_measured_zero() {
+        let run = RunId::NativeReasoningEnabled;
+        let ev = evidence(measured(0));
+        let rows = s_ee10_enabled_on_a_model_that_reasons_when_asked(&RunContext {
+            completion: Some(&ev),
+            ..RunContext::blank(run)
+        });
+        assert_eq!(rows.len(), 1);
+        assert!(
+            matches!(rows[0].state, ScenarioState::Fail),
+            "{:?}",
+            rows[0].state
+        );
+    }
+
     /// A report with the two maps S-EE6 reads. The skeleton is deserialized from a literal the
     /// way `e.rs:140` does it (`MagiReport` is `#[non_exhaustive]`); the two maps are NOT
     /// hand-written: they are serialized by the crate itself, so the fixture can never drift
