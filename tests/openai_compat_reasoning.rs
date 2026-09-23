@@ -307,3 +307,124 @@ async fn enabled_under_an_effort_spelling_puts_nothing_on_the_wire_and_declares_
     );
     handle.abort();
 }
+
+/// `ReasoningEnabledObject` DOES have an "on" position, unlike the two `Effort*` spellings
+/// above: `Enabled` under it must put `reasoning: {"enabled": true}` on the wire, and nothing
+/// else reasoning-related. End to end through `complete()`, mirroring E-10d's shape for the
+/// spelling that actually has something to attempt.
+#[tokio::test]
+async fn enabled_under_the_enabled_object_spelling_puts_the_object_on_the_wire() {
+    use magi_core::providers::openai_compat::{Dialect, ReasoningSpelling};
+    let (url, captured, handle) = mock_server::spawn_capturing(200, OK_BODY).await;
+    let provider = OpenAiCompatibleProvider::with_dialect(
+        url,
+        "m",
+        None,
+        Dialect::MaxTokens,
+        magi_core::provider::DEFAULT_CLIENT_TIMEOUT,
+    )
+    .expect("constructs")
+    .with_reasoning_spelling(ReasoningSpelling::ReasoningEnabledObject);
+
+    let cfg = CompletionConfig::default().with_reasoning(ReasoningControl::Enabled);
+    let _ = provider
+        .complete("s", "u", &cfg)
+        .await
+        .expect("the canned body parses");
+
+    let req = captured.lock().expect("not poisoned");
+    let req = req.as_ref().expect("the server recorded a request");
+    let body = req.body.as_object().expect("an object");
+    assert!(
+        body.get("reasoning_effort").is_none(),
+        "no Effort* key travels alongside the object spelling, got {}",
+        req.body
+    );
+    assert_eq!(
+        body.get("reasoning"),
+        Some(&serde_json::json!({"enabled": true})),
+        "expected exactly {{\"enabled\": true}}, got {}",
+        req.body
+    );
+    assert_eq!(
+        body.len(),
+        5,
+        "the plain four keys plus reasoning, got {}",
+        req.body
+    );
+    handle.abort();
+}
+
+/// The other half of the object spelling, with the response telling the two stories `Enabled`
+/// can end in: the model actually reasoned (`Measured`), or the backend never gave the channel
+/// back at all (`Unsupported` with a measured zero — the control was asked for and nothing
+/// answered it, which is distinct from asking for nothing).
+#[tokio::test]
+async fn enabled_object_spelling_resolves_from_the_response_reasoning_field() {
+    use magi_core::providers::openai_compat::{Dialect, ReasoningSpelling};
+
+    // (b) The channel came back with text: Measured, with the exact character count.
+    let body_with_reasoning =
+        r#"{"choices":[{"message":{"content":"a verdict","reasoning":"texto"}}]}"#;
+    let (url, _captured, handle) = mock_server::spawn_capturing(200, body_with_reasoning).await;
+    let provider = OpenAiCompatibleProvider::with_dialect(
+        url,
+        "m",
+        None,
+        Dialect::MaxTokens,
+        magi_core::provider::DEFAULT_CLIENT_TIMEOUT,
+    )
+    .expect("constructs")
+    .with_reasoning_spelling(ReasoningSpelling::ReasoningEnabledObject);
+
+    let cfg = CompletionConfig::default().with_reasoning(ReasoningControl::Enabled);
+    let out = provider
+        .complete("s", "u", &cfg)
+        .await
+        .expect("the canned body parses");
+    assert!(
+        matches!(
+            out.telemetry.reasoning,
+            ReasoningState::Measured {
+                chars: 5,
+                text: None
+            }
+        ),
+        "expected Measured{{chars: 5}}, got {:?}",
+        out.telemetry.reasoning
+    );
+    handle.abort();
+
+    // (c) No reasoning field at all in the response: the control was attempted (the object
+    // went on the wire) and nothing answered it, so the channel is Unsupported with a
+    // measured-zero, never the unmeasured NotMeasured of Default.
+    let (url, _captured, handle) = mock_server::spawn_capturing(200, OK_BODY).await;
+    let provider = OpenAiCompatibleProvider::with_dialect(
+        url,
+        "m",
+        None,
+        Dialect::MaxTokens,
+        magi_core::provider::DEFAULT_CLIENT_TIMEOUT,
+    )
+    .expect("constructs")
+    .with_reasoning_spelling(ReasoningSpelling::ReasoningEnabledObject);
+
+    let cfg = CompletionConfig::default().with_reasoning(ReasoningControl::Enabled);
+    let out = provider
+        .complete("s", "u", &cfg)
+        .await
+        .expect("the canned body parses");
+    assert!(
+        matches!(
+            out.telemetry.reasoning,
+            ReasoningState::Unsupported {
+                chars: Some(0),
+                ref text,
+                ..
+            } if text.is_none()
+        ),
+        "expected Unsupported{{chars: Some(0)}}, got {:?}",
+        out.telemetry.reasoning
+    );
+    handle.abort();
+}
