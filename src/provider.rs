@@ -84,10 +84,11 @@ pub struct CompletionConfig {
     /// Defaults to `32_768` since `4.2.0` — the second raise in this field's history. `4.0.0`
     /// took it from `4096` to `16_384` because that number was cutting verdicts a model had
     /// genuinely produced: with the real system prompt on a 62 k-token bundle, `glm-5.2`
-    /// demanded **10 686** completion tokens. `4.2.0` raises it again for the pool of models
-    /// measured converging somewhere between `16_384` and `32_768` tokens rather than inside
-    /// the old ceiling — `kimi-k3`, for one, needed 9 220 tokens at a reasoning level that only
-    /// fit once the cap moved. Raising the cap alone is not free: [`DEFAULT_CLIENT_TIMEOUT`],
+    /// demanded **10 686** completion tokens. `4.2.0` raises it again as a declared bet on the
+    /// pool of models measured converging somewhere between `16_384` and `32_768` tokens rather
+    /// than inside the old ceiling — not a guarantee. The reasoning-channel character count that
+    /// now rides in the [`ProviderError::EmptyCompletion`] message is what confirms or refutes
+    /// that bet, run by run. Raising the cap alone is not free: [`DEFAULT_CLIENT_TIMEOUT`],
     /// [`RetryConfig::operation_budget`](RetryConfig::operation_budget) and
     /// [`MagiConfig::timeout`](crate::orchestrator::MagiConfig::timeout) moved with it in the
     /// same release, because a cap the client timeout cannot reach turns every cut into an
