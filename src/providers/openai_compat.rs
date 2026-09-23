@@ -294,6 +294,11 @@ pub enum Dialect {
 /// | gpt-6 | neither (`"low"` is its floor) |
 /// | gpt-4.x | rejects the field entirely |
 ///
+/// `gpt-oss` is the measured exception to both entries above: on OpenRouter it **rejects**
+/// `reasoning_effort: "none"` with `400 "Reasoning is mandatory for this endpoint and cannot be
+/// disabled"`, and on Ollama `/v1` it **ignores** the same field — the channel keeps coming back,
+/// so the resolution table reports `Unsupported` instead of a measured zero.
+///
 /// Example: declaring `EffortNone` against `gpt-5-nano` returns
 /// `400 unsupported_value: "does not support 'none' with this model. Supported values are:
 /// 'minimal', 'low', 'medium', and 'high'"`.
@@ -307,7 +312,7 @@ pub enum Dialect {
 /// // OpenRouter honoured `reasoning_effort: "none"` in the 2026-09-20 measurement.
 /// let provider = OpenAiCompatibleProvider::with_dialect(
 ///     "https://openrouter.ai/api/v1",
-///     "openai/gpt-oss-120b",
+///     "z-ai/glm-5.2",
 ///     Some("sk-...".into()),
 ///     Dialect::MaxTokens,
 ///     DEFAULT_CLIENT_TIMEOUT,
@@ -651,7 +656,7 @@ impl OpenAiCompatibleProvider {
     ///
     /// let provider = OpenAiCompatibleProvider::with_dialect(
     ///     "http://localhost:11434/v1",
-    ///     "gpt-oss:120b",
+    ///     "glm-5.2:cloud",
     ///     None,
     ///     Dialect::MaxTokens,
     ///     DEFAULT_CLIENT_TIMEOUT,

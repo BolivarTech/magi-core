@@ -558,7 +558,7 @@ use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider, Rea
 
 let provider = OpenAiCompatibleProvider::with_dialect(
     "https://openrouter.ai/api/v1",
-    "openai/gpt-oss-120b",
+    "z-ai/glm-5.2",
     Some("sk-...".into()),
     Dialect::MaxTokens,
     DEFAULT_CLIENT_TIMEOUT,
@@ -577,6 +577,11 @@ Measurements (2026-09-20):
 | gpt-5.4 / gpt-5.6 | `reasoning_effort: "none"` (reject `"minimal"`) |
 | gpt-6 | neither (`"low"` is its floor) |
 | gpt-4.x | rejects the field entirely |
+
+`gpt-oss` is the measured exception to both `Ollama /v1` and `OpenRouter` above: on OpenRouter it
+**rejects** `reasoning_effort: "none"` with `400 "Reasoning is mandatory for this endpoint and
+cannot be disabled"`, and on Ollama `/v1` it **ignores** the same field — the channel keeps coming
+back, so the crate reports `Unsupported` instead of a measured zero.
 
 Without a call to `with_reasoning_spelling`, `Disabled` and `Enabled` still put nothing on the
 wire, and the telemetry reports `ReasoningState::Unsupported`: the crate declares that it never
