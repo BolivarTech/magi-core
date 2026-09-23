@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "src/error.rs": {
-    "mtime": 1790048192.612086,
-    "seen": 1790048251.4874215,
-    "ast_hash": "472f1de62e5a333e40077981baf481c4",
+    "mtime": 1790133662.5849404,
+    "seen": 1790133947.8854825,
+    "ast_hash": "710fc3617db85358ff192ab84ad135e0",
     "semantic_hash": ""
   },
   "src/finding_id.rs": {
@@ -54,8 +54,8 @@
     "semantic_hash": ""
   },
   "src/provider.rs": {
-    "mtime": 1790128797.768407,
-    "seen": 1790128799.1559603,
+    "mtime": 1790133038.250867,
+    "seen": 1790133300.3966138,
     "ast_hash": "42dcc7fed680a0c19a31e53de55319c3",
     "semantic_hash": ""
   },
@@ -78,9 +78,9 @@
     "semantic_hash": ""
   },
   "src/providers/openai_compat.rs": {
-    "mtime": 1790128038.7444453,
-    "seen": 1790128289.8774116,
-    "ast_hash": "7c50e0e7c2d1725f92e0a14c9fe115ae",
+    "mtime": 1790132000.5565193,
+    "seen": 1790132649.4817085,
+    "ast_hash": "c277ace959f5b606d3dec14e2d36f418",
     "semantic_hash": ""
   },
   "src/reporting.rs": {
@@ -1032,9 +1032,9 @@
     "semantic_hash": ""
   },
   "src/providers/ollama_wire.rs": {
-    "mtime": 1790048193.677521,
-    "seen": 1790048251.487569,
-    "ast_hash": "b5b32850152fb75ecc7465744e8cffeb",
+    "mtime": 1790132648.420936,
+    "seen": 1790132649.4817007,
+    "ast_hash": "40181c9b7fea2f100083adb10e58954e",
     "semantic_hash": ""
   },
   "tests/ollama_native.rs": {
@@ -1242,9 +1242,9 @@
     "semantic_hash": ""
   },
   "smoke/src/scenarios/ee.rs": {
-    "mtime": 1790048192.2935517,
-    "seen": 1790048251.48729,
-    "ast_hash": "dcf35fc119a90c8f6699110e0b16c9bd",
+    "mtime": 1790135566.8039017,
+    "seen": 1790135853.5217712,
+    "ast_hash": "6527052310f22f0cd32b66dfce689d3b",
     "semantic_hash": ""
   }
 }
