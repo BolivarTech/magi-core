@@ -873,6 +873,37 @@ mod tests {
         );
     }
 
+    /// The sixth cell of the resolution table: `Enabled` with `thinking` present is the
+    /// control working, a real measurement -- the mirror of E-10b's silence.
+    #[test]
+    fn enabled_with_thinking_present_is_a_real_measurement() {
+        let body = serde_json::json!({
+            "model": "m",
+            "message": {
+                "role": "assistant",
+                "content": "a verdict",
+                "thinking": "reasoning text",
+            },
+            "done": true,
+            "done_reason": "stop",
+            "eval_count": 10,
+            "prompt_eval_count": 20,
+        })
+        .to_string();
+
+        let r: NativeResponse = serde_json::from_str(&body).unwrap();
+        let c = r
+            .into_completion(16_384, false, ReasoningControl::Enabled)
+            .unwrap();
+        assert_eq!(
+            c.telemetry.reasoning,
+            ReasoningState::Measured {
+                chars: "reasoning text".chars().count(),
+                text: None
+            }
+        );
+    }
+
     /// `Default` is byte-identical to 4.1.0 on every existing fixture: N1 (no thinking) is a
     /// measured zero, N2 (thinking present) is measured.
     #[test]
