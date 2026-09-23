@@ -1203,10 +1203,11 @@ const WINDOW_STRICTNESS_MARGIN: Duration = Duration::from_secs(1);
 /// alongside `client_timeout` while `retry_after_cap` stayed — the two hop counts used to
 /// coincide only because `client_timeout` and `retry_after_cap` were both `300 s`.
 //
-// `#[allow(dead_code)]`: its one and only consumer is, by design, the relation test above —
-// same reasoning as `MIN_MEASURED_TOK_S`. Nothing in production code needs the hop count at
-// request time; the test is the caller, in the same crate, and removing it fails loudly.
-#[allow(dead_code)]
+// `#[cfg(test)]`: its one and only consumer is, by design,
+// `the_budget_now_admits_two_honoured_retry_after_waits_not_one` below — same reasoning as
+// `MIN_MEASURED_TOK_S`. Nothing in production code needs the hop count at request time; the
+// test is the caller, in the same crate, and removing it fails loudly.
+#[cfg(test)]
 pub(crate) fn retry_after_hops_within(
     budget: Duration,
     retry_after_cap: Duration,
@@ -1313,11 +1314,12 @@ pub const DEFAULT_CLIENT_TIMEOUT: Duration = Duration::from_secs(600);
 /// floor and is a KNOWN, DECLARED gap — see [`DEFAULT_CLIENT_TIMEOUT`] for its two remedies.
 /// This pin covers the rest of the measured pool, not every model that might ever be configured.
 //
-// `#[allow(dead_code)]`: its one and only consumer is, by design, the relation test above —
-// nothing in production code reads a speed pin that exists to be checked at compile-review time,
-// never at request time. Silencing the lint here is not hiding a missing caller; the test IS the
+// `#[cfg(test)]`: its one and only consumer is, by design,
+// `the_client_timeout_covers_the_default_cap_at_the_measured_floor_speed` below — nothing in
+// production code reads a speed pin that exists to be checked at compile-review time, never at
+// request time. Gating it out of non-test builds is not hiding a missing caller; the test IS the
 // caller, in the same crate, and `cargo test --all-features` fails loudly if it is ever removed.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) const MIN_MEASURED_TOK_S: u64 = 55;
 
 /// Retry configuration for [`RetryProvider`].
