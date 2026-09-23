@@ -135,8 +135,8 @@ impl OllamaProvider {
     /// covers completions and the probe alike — they share it.
     ///
     /// [`new`](Self::new) delegates here with [`DEFAULT_CLIENT_TIMEOUT`], so the default is
-    /// unchanged: 600 s, which is generous on purpose because a local daemon may be loading a
-    /// model from cold on the first call.
+    /// 600 s since `4.2.0` (300 s before), which is generous on purpose because a local daemon
+    /// may be loading a model from cold on the first call.
     ///
     /// The timeout covers the entire request, from send to the last body byte. It said "both
     /// clients" until `4.0.0`, which was true while this type wrapped an `OpenAiCompatibleProvider`

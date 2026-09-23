@@ -1372,6 +1372,9 @@ impl ReportFormatter {
     /// asked for a non-default control at all — the same conditional-rendering
     /// rule `## Input Size` already follows.
     ///
+    /// Its rows use non-ASCII separators — `—` for an absent value, ` · ` between fields — and
+    /// are therefore outside the 52-byte ASCII banner invariant documented on [`ReportConfig`].
+    ///
     /// # Parameters
     ///
     /// - `completions`: per-seat ordered completion records.
@@ -3955,8 +3958,8 @@ mod tests {
         let section = ReportFormatter::new().format_completions(&c);
         let rows: Vec<&str> = section.lines().filter(|l| l.contains(" · ")).collect();
         assert_eq!(rows.len(), 4, "{section}");
-        // BTreeMap order: Melchior sorts before Caspar? — no: AgentName's Ord decides. Assert
-        // by content, not by position guessed from the enum.
+        // Row order follows AgentName's Ord (alphabetical: Balthasar < Caspar < Melchior), so
+        // Caspar's three rows precede Melchior's one. Assert by content, not by position.
         let caspar_rows: Vec<&&str> = rows.iter().filter(|r| r.contains("nemotron")).collect();
         assert_eq!(caspar_rows.len(), 3);
         for (row, chars) in caspar_rows.iter().zip(["61204", "58990", "63112"]) {
