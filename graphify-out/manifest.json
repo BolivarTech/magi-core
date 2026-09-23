@@ -1098,9 +1098,9 @@
     "semantic_hash": ""
   },
   "docs/test/smoke-certificate.md": {
-    "mtime": 1789390010.312937,
-    "seen": 1789390045.6974366,
-    "ast_hash": "254c9b7c4251f3a867b69d9c7b38bfcb",
+    "mtime": 1790150729.8689675,
+    "seen": 1790150775.059888,
+    "ast_hash": "4f408877149c978df1f2457986f1f37b",
     "semantic_hash": ""
   },
   "tests/retry_helpers.rs": {
