@@ -547,7 +547,7 @@ The probe reads the context window from `POST /api/show` and the weights digest 
 ### Declaring a reasoning spelling for the OpenAI-compatible provider
 
 `ReasoningControl::Disabled` and `ReasoningControl::Enabled` put nothing on the
-`OpenAiCompatibleProvider` wire by default — the vocabulary for switching a backend's reasoning
+`OpenAiCompatibleProvider` wire by default. The vocabulary for switching a backend's reasoning
 channel is not standardized across the OpenAI-compatible ecosystem, and this crate never guesses
 it. Call `with_reasoning_spelling` to declare the grammar your pinned model was measured to
 accept:
@@ -580,7 +580,7 @@ Measurements (2026-09-20):
 
 `gpt-oss` is the measured exception to both `Ollama /v1` and `OpenRouter` above: on OpenRouter it
 **rejects** `reasoning_effort: "none"` with `400 "Reasoning is mandatory for this endpoint and
-cannot be disabled"`, and on Ollama `/v1` it **ignores** the same field — the channel keeps coming
+cannot be disabled"`, and on Ollama `/v1` it **ignores** the same field: the channel keeps coming
 back, so the crate reports `Unsupported` instead of a measured zero.
 
 Without a call to `with_reasoning_spelling`, `Disabled` and `Enabled` still put nothing on the
