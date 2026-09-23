@@ -1354,6 +1354,26 @@ mod tests {
                 disabled.telemetry.reasoning
             );
 
+            // ENABLED SHARES THE SAME ARM AS DISABLED (`ReasoningControl::Disabled |
+            // ReasoningControl::Enabled` in `into_completion`), so an unreadable block must
+            // resolve identically under it. Mirrored rather than assumed, because the arm
+            // being shared in the implementation is exactly the fact a test has to pin.
+            let enabled = super::ClaudeProvider::parse_completion(
+                &json,
+                super::ReasoningControl::Enabled,
+                4096,
+                false,
+            )
+            .expect("the text block makes this a success");
+            assert!(
+                matches!(
+                    enabled.telemetry.reasoning,
+                    crate::provider::ReasoningState::Unsupported { chars: None, .. }
+                ),
+                "{blocks} (Enabled): the declaration must survive with NO count, got {:?}",
+                enabled.telemetry.reasoning
+            );
+
             // THE SIBLING FIELD, in the same struct literal. Sweeping `chars` and leaving
             // `text` beside it produced `Some("")` where `chars` was `None` — an empty trace
             // offered as though it were the trace. Both come from one decision now, and this
@@ -1386,6 +1406,7 @@ mod tests {
         for (control, expect_some) in [
             (super::ReasoningControl::Default, true),
             (super::ReasoningControl::Disabled, true),
+            (super::ReasoningControl::Enabled, true),
         ] {
             let out = super::ClaudeProvider::parse_completion(readable, control, 4096, false)
                 .expect("parses");
@@ -1474,6 +1495,36 @@ mod tests {
                 ReasoningState::Unsupported { ref backend, chars: None, .. } if backend == "anthropic"
             ),
             "got {:?}",
+            out.telemetry.reasoning
+        );
+    }
+
+    /// The missing cell: `Enabled` with a thinking block that fired anyway.
+    ///
+    /// This provider sends no switch, so `Enabled` shares the same `Unsupported` arm as
+    /// `Disabled` -- and a count on that arm is the proof the control had no effect, the
+    /// same thing the compat wire reports. The sibling test above pins the case with
+    /// nothing to count (`chars: None`); this one pins the case where the channel fired
+    /// regardless and the count survives.
+    #[test]
+    fn enabling_reasoning_does_not_discard_a_thinking_block_that_fired() {
+        use crate::provider::ReasoningState;
+
+        let json = r#"{"content":[{"type":"thinking","thinking":"deliberating"},
+                                  {"type":"text","text":"hi"}]}"#;
+        let out = super::ClaudeProvider::parse_completion(
+            json,
+            super::ReasoningControl::Enabled,
+            4096,
+            false,
+        )
+        .expect("valid body parses");
+        assert!(
+            matches!(
+                out.telemetry.reasoning,
+                ReasoningState::Unsupported { ref backend, chars: Some(12), .. } if backend == "anthropic"
+            ),
+            "the channel fired anyway -- that IS the proof the control had no effect: got {:?}",
             out.telemetry.reasoning
         );
     }
