@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Author: Julian Bolivar
 # Version: 1.0.0
-# Date: 2026-09-05
+# Date: 2026-09-23
 #
 # Every SILENT change must be named in the CHANGELOG section of its own version.
 #
@@ -11,8 +11,8 @@
 # name -- which is why this floor exists and why it goes ROW BY ROW.
 #
 # ROW BY ROW, never a bag of tokens: a grep over a flat list lets one row HIDE
-# BEHIND another's token -- `ProviderError::Http` appears for R-3 and would cover
-# R-2. Fifteen independent conditions, each naming the row it failed.
+# BEHIND another's token. Each row is an independent condition, and a failure
+# names the row it failed.
 #
 # SCOPED to the current version's section. Without scoping, the tokens are found
 # in any older entry and the floor passes while THIS version says nothing -- a
@@ -24,10 +24,7 @@
 #
 # WHAT THIS DOES NOT DO, said so the floor is not read as wider than it is: a grep
 # catches the total omission, not a mention that fails to EXPLAIN. That half stays
-# with the person writing the release. And one row of the contract's fifteen is
-# NOT here at all -- R-1's derivation caveat (`register_transport_failure`) is
-# verified by READING, because what it asserts is that a function has a single
-# production caller, which no grep over prose can answer.
+# with the person writing the release.
 import re
 import sys
 import tempfile
@@ -36,90 +33,55 @@ from pathlib import Path
 # (row, kind, tokens)
 #   "all"     -> every token must appear somewhere in the version section
 #   "cooccur" -> every token must appear inside the SAME subsection
+#
+# The row LABEL deliberately avoids its own tokens: the self-test builds its
+# fixture from these labels, and a label carrying its own token would satisfy the
+# search after the token was removed -- a fixture that cannot go red. The
+# self-test asserts this for every row.
 DISCLOSURES = [
-    ("R-1  the abandoned-retry error keeps its original class",
-     "all", ["RetryAbandoned"]),
-    # The row LABEL deliberately avoids the literal token: the self-test builds its
-    # fixture from these labels, and a label carrying its own token would satisfy the
-    # search after the token was removed -- a fixture that cannot go red.
-    ("R-2  the overloaded status becomes retryable", "all", ["529"]),
-    ("R-3  CLI failures move from Process to Http",
-     "all", ["ProviderError::Process", "ProviderError::Http"]),
-    ("R-4  a replaced primary clears its declared probe",
-     "all", ["with_provider"]),
-    ("R-5  a recovered run no longer aborts", "all", ["EndpointDown"]),
-    ("R-6  the preflight keeps a measurement it already paid for",
-     "all", ["run_preflight"]),
-    ("R-8  the summary carries the emitted side", "all", ["majority_summary"]),
-    ("R-8  confidence sums the emitted side", "all", ["ConsensusResult::confidence"]),
-    ("R-8  dissent lists other agents", "all", ["ConsensusResult::dissent"]),
-    ("R-9  schema failures stop being InvalidJson", "all", ["MalformedObject"]),
-    ("R-22 sources stops repeating an agent", "all", ["DedupFinding::sources"]),
-    # R-23 does NOT have a row here. Its finding closed with the comparison
-    # left at `>` and the `HOLD (reject-approve)` label UNCHANGED (MS4 Task 4,
-    # user decision 2026-09-07): inverting the label was withdrawn once it was
-    # measured to be documented as deliberate in two published documents. With
-    # nothing observable changing, there is no silent change to disclose, and a
-    # row demanding `ConsensusResult::consensus` would ask every future
-    # CHANGELOG for a token this release never emits -- the exact
-    # self-disarming shape this floor exists to prevent. Retired here rather
-    # than left dangling; contract §1.1(e) prunes a row the same way whether
-    # its REQ changed nothing observable or its milestone did not land.
-    ("R-26 the CLI reports what the backend said",
-     "all", ["FinishReason", "completion_tokens"]),
-    ("R-32 tests, .github and ci leave the package", "all", ["exclude = ["]),
-    # COMPOUND and CO-OCCURRENT: two loose greps over the whole section would be
-    # satisfied by any pair of sentences -- `Process.stderr` from R-3's own row and
-    # `diagnosis` from anywhere -- without a row that says BOTH things. Same
-    # SUBSECTION, not same LINE: `humanize` runs before this floor and reflows
-    # prose, so a line-scoped guard reddens a correct CHANGELOG.
-    ("R-3  the CONTENT of Process.stderr changes",
-     "cooccur", ["Process.stderr", "diagnosis"]),
-    # Added by MS2, in the same commit that introduces the constant. A guard row and
-    # the thing it guards arrive together: adding the row at closing time leaves a
-    # window in which the disclosure exists and nothing watches it, and in that
-    # window the floor passes green over a row nobody is checking.
-    ("R-10 a failed prompt write is labelled, never a bare io error",
-     "all", ["label_prompt_write_diagnosis"]),
+    ("R-1  the empty-completion message gains a reasoning clause",
+     "all", ["EmptyCompletion", "characters"]),
+    ("R-3  the human report gains a completions section",
+     "all", ["## Completions"]),
+    ("R-6  the defaults move",
+     "all", ["32768", "DEFAULT_CLIENT_TIMEOUT", "operation_budget", "MagiConfig::timeout"]),
+    ("R-8  the native wire declares an ignored switch",
+     "all", ["ReasoningState::Unsupported", "ollama"]),
+    ("R-9  the compat wire gains an opt-in spelling",
+     "all", ["ReasoningSpelling"]),
+    ("R-10 the enabled position of the switch",
+     "all", ["ReasoningControl::Enabled"]),
+    ("R-1  rotation details widen",
+     "all", ["MAX_ROTATION_DETAIL_CHARS"]),
+    ("R-6  the budget admits a second honoured wait",
+     "all", ["Retry-After"]),
 ]
 
 # Not silent -- the compiler announces them -- but they BREAK a strict build, so
 # they reach a consumer as a broken build rather than as a warning. Scoped to the
-# `### Deprecated` subsection, which is what keeps `majority_summary` from
-# satisfying its own row and its deprecation with one mention.
-DEPRECATIONS = [
-    ("new", "OpenAiCompatibleProvider::new"),
-    ("with_timeout", "OpenAiCompatibleProvider::with_timeout"),
-    ("majority_summary", "majority_summary"),
-    ("ZERO_WIDTH_PATTERN", "ZERO_WIDTH_PATTERN"),
-]
+# `### Deprecated` subsection, which is what keeps a token from satisfying both
+# its content row and its deprecation with one mention.
+#
+# EMPTY for 4.2.0: the release deprecates nothing. The `### Deprecated` heading is
+# required ONLY when this list is non-empty; demanding an empty heading would make
+# every release without deprecations write a hollow section to satisfy the floor.
+DEPRECATIONS = []
 
 DEPRECATED_HEADING = "### Deprecated"
 
 # THE LIST DESCRIBES ONE RELEASE, so it only judges that release. Without this the
-# guard demands 4.1.0's nineteen disclosures from EVERY future version: the 4.2.0
+# guard demands one release's disclosures from EVERY future version: the next
 # release engineer meets a red naming defects that are not theirs, and the two
 # cheapest ways out are emptying the list (retiring the guard with no decision) or
-# copying 4.1.0's rows into 4.2.0's section (a false record). A guard that is red by
-# default is a guard that gets ignored.
+# copying the old rows into the new section (a false record). A guard that is red
+# by default is a guard that gets ignored.
 #
-# It SKIPS loudly rather than passing quietly: a silent OK on another version would
-# read as "checked and clean", which is the opposite of what happened. When the next
-# release needs a floor, it gets its own list and its own APPLIES_TO.
-# A DROPPED MILESTONE PRUNES ROWS, and this guard has no mechanism for it -- said
-# here because the alternative is a release engineer meeting a red on a CORRECT
-# CHANGELOG with nothing in the file to explain it, whose cheapest escape is emptying
-# the list. That is the same "guard retired with no decision" the scoping below was
-# written to prevent, reached by another door.
-#
-# Contract §1.1(e): if a milestone does not land, the rows its REQ produce have no
-# entry to be named in, so they come OUT of this list in the same reported decision
-# that drops the milestone. The correspondence row -> milestone is direct: R-1/R-2 are
-# MS1, R-3/R-26 MS2, R-4/R-5/R-6 MS3, R-8/R-9/R-22 MS4, R-7's deprecations MS5,
-# R-21's deprecation MS6, R-32 MS0 (R-23 is MS4 too, but never had a row -- see
-# where it is described above). Pruning is mechanical; what is inadmissible is
-# pruning a row whose REQ DID land.
-APPLIES_TO = "4.1.0"
+# A DROPPED REQ PRUNES ROWS, and this guard has no mechanism for it -- said here
+# because the alternative is a release engineer meeting a red on a CORRECT
+# CHANGELOG with nothing in the file to explain it. If a REQ does not land, its
+# rows come OUT of this list in the same reported decision that drops it. Pruning
+# is mechanical; what is inadmissible is pruning a row whose REQ DID land.
+APPLIES_TO = "4.2.0"
 
 # Versions EXAMINED and found to carry no silent change, with the reason. This is
 # the deliberate escape from the failure above: a docs-only patch does not need a
@@ -154,17 +116,17 @@ def version_section(changelog_text, version):
 def present(token, text):
     """Whether ``token`` appears in ``text`` as a whole token, not a substring.
 
-    `in` was the first form and it is a FALSE NEGATIVE waiting to happen: the row
-    whose token is `529` is satisfied by any `5291` anywhere in the section, so a
-    release could disclose nothing about the retry change and the floor would still
+    `in` was the first form and it is a FALSE NEGATIVE waiting to happen: a row
+    whose token is `32768` is satisfied by any `327680` anywhere in the section, so
+    a release could disclose nothing about the change and the floor would still
     report OK. The tokens are identifiers and numbers, which is exactly the shape
     substring matching gets wrong.
 
     The boundary is applied per END, not blanket, because several tokens are not
-    bare identifiers: `exclude = [` finishes on a bracket and `Process.stderr`
-    carries a dot. Demanding a word boundary beside a non-word character would
-    never match. So each side gets one only when the token's own character there is
-    a word character -- which is what `\\b` means, spelled out because `re.escape`
+    bare identifiers: `## Completions` starts on a hash and `Retry-After` carries
+    a dash. Demanding a word boundary beside a non-word character would never
+    match. So each side gets one only when the token's own character there is a
+    word character -- which is what `\\b` means, spelled out because `re.escape`
     plus a blanket `\\b` does not survive these tokens.
     """
     pat = re.escape(token)
@@ -180,10 +142,9 @@ def subsections(section_text):
 
     The PREAMBLE -- anything written before the first `###` -- is deliberately not a
     subsection, which puts a structural requirement on whoever writes the CHANGELOG:
-    the compound row and the deprecations must live under a heading, not loose at the
-    top. It fails CLOSED (the row is reported missing rather than silently accepted),
-    and it is said here because an undocumented requirement is one someone meets by
-    accident.
+    rows and deprecations must live under a heading, not loose at the top. It fails
+    CLOSED (the row is reported missing rather than silently accepted), and it is
+    said here because an undocumented requirement is one someone meets by accident.
     """
     out = {}
     parts = re.split(r"^(### .*)$", section_text, flags=re.M)
@@ -192,8 +153,17 @@ def subsections(section_text):
     return out
 
 
-def check(changelog=Path("CHANGELOG.md"), manifest=Path("Cargo.toml")):
-    """Run the floor. Returns ``(exit_code, lines)``."""
+def check(changelog=Path("CHANGELOG.md"), manifest=Path("Cargo.toml"),
+          disclosures=None, deprecations=None):
+    """Run the floor. Returns ``(exit_code, lines)``.
+
+    ``disclosures`` and ``deprecations`` default to the module lists; the self-test
+    injects synthetic lists to exercise mechanics the current release does not use
+    (a "cooccur" row, a non-empty deprecation list).
+    """
+    disclosures = DISCLOSURES if disclosures is None else disclosures
+    deprecations = DEPRECATIONS if deprecations is None else deprecations
+
     m = re.search(r'^version\s*=\s*"([^"]+)"', manifest.read_text(encoding="utf-8"), re.M) \
         if manifest.is_file() else None
     if not m:
@@ -202,28 +172,23 @@ def check(changelog=Path("CHANGELOG.md"), manifest=Path("Cargo.toml")):
 
     if version != APPLIES_TO and version not in NO_DISCLOSURES:
         # FAIL, not SKIP. Returning 0 here made this floor DISARM ITSELF on the
-        # next version bump: 4.2.0 would run it, be told the list describes 4.1.0,
-        # and pass having checked nothing -- a guard reporting success while the
-        # thing it guards is unexamined, which is the class this milestone exists
-        # to remove. It ran on the release path, so the silence landed at the one
-        # moment it could not be recovered from.
+        # next version bump: the new version would run it, be told the list
+        # describes another release, and pass having checked nothing -- a guard
+        # reporting success while the thing it guards is unexamined. It runs on the
+        # release path, so the silence would land at the one moment it could not be
+        # recovered from.
         #
         # The escape is DELIBERATE rather than silent: a release with no silent
-        # changes says so by name in NO_DISCLOSURES. Writing that line is a
-        # decision someone makes and a reviewer can see; skipping by default was
-        # neither.
+        # changes says so by name in NO_DISCLOSURES.
         return 1, ["FAIL: this disclosure list describes %s and the tree is at %s. "
                    "A release needs its own list: either add one for %s and point "
                    "APPLIES_TO at it, or record %s in NO_DISCLOSURES to state that "
                    "it carries no silent change."
                    % (APPLIES_TO, version, version, version)]
-    # THE TWO CANNOT BOTH BE TRUE, and checking it is not pedantry: with the
-    # release's own version in NO_DISCLOSURES, the escape fired FIRST and returned
-    # 0 while every disclosure row and deprecation went unchecked -- the WHOLE
-    # list, not just the contradiction, on an input that carried none of it. The
-    # escape was hardened to cost a reason and stayed open on the flank nobody
-    # looked at: a version that HAS a list cannot simultaneously claim it carries
-    # nothing to disclose.
+    # THE TWO CANNOT BOTH BE TRUE: with the release's own version in
+    # NO_DISCLOSURES, the escape would fire FIRST and return 0 while every
+    # disclosure row and deprecation went unchecked. A version that HAS a list
+    # cannot simultaneously claim it carries nothing to disclose.
     if APPLIES_TO in NO_DISCLOSURES:
         return 1, ["FAIL: %s is both APPLIES_TO and in NO_DISCLOSURES. A version "
                    "with a disclosure list cannot also declare it has no silent "
@@ -251,264 +216,261 @@ def check(changelog=Path("CHANGELOG.md"), manifest=Path("Cargo.toml")):
     missing = []
 
     # The disclosure rows are searched against the section MINUS the `### Deprecated`
-    # body. Without that subtraction the `majority_summary` row is satisfied by its own
-    # deprecation line: the round's single silent content change could go unmentioned
-    # while the floor reported OK, and the comment above claimed the scoping prevented
-    # exactly that. It prevented one direction only.
+    # body, so a token that is both a content change and a deprecation cannot satisfy
+    # its row from its own deprecation line.
+    #
     # BUILT, not subtracted. `section.replace(subs[heading], "")` removes every
     # occurrence of that text, and an EMPTY `### Deprecated` has a body of "\n" --
-    # so the subtraction stripped every newline in the section and the rows were
-    # searched against one collapsed line. The tokens here are contiguous, so they
-    # survived it and the damage stayed invisible; a token that ever spans a line
-    # break would have gone missing with the floor reporting OK.
-    #
-    # Concatenation cannot do that: it selects what to search instead of deleting
-    # what not to, so no content outside the excluded subsection can be touched.
-    body_only = "\n".join(b for h, b in subs.items() if h != DEPRECATED_HEADING)
+    # so the subtraction stripped every newline in the section. Concatenation selects
+    # what to search instead of deleting what not to, so no content outside the
+    # excluded subsection can be touched.
+    searchable = [b for h, b in subs.items() if h != DEPRECATED_HEADING]
+    body_only = "\n".join(searchable)
 
-    for row, kind, tokens in DISCLOSURES:
+    for row, kind, tokens in disclosures:
         if kind == "all":
             gone = [t for t in tokens if not present(t, body_only)]
             if gone:
                 missing.append("%s -- missing: %s" % (row, ", ".join(gone)))
         else:
-            # The SAME subtraction the `all` rows get. Searching `subs.values()`
-            # included the Deprecated body, so a compound row could be satisfied
-            # from inside the block that exists to list deprecations -- the exact
-            # leak the `all` rows already close, left open one branch over.
-            searchable = [b for h, b in subs.items() if h != DEPRECATED_HEADING]
+            # The SAME exclusion the `all` rows get: a compound row cannot be
+            # satisfied from inside the block that exists to list deprecations.
             if not any(all(present(t, body) for t in tokens)
                        for body in searchable):
                 missing.append("%s -- no single subsection carries both: %s"
                                % (row, " AND ".join(tokens)))
 
-    deprecated_body = subs.get(DEPRECATED_HEADING)
-    if deprecated_body is None:
-        missing.append("`%s` subsection is absent from `## [%s]` -- the four "
-                       "deprecations have nowhere to be named" % (DEPRECATED_HEADING, version))
-    else:
-        for name, token in DEPRECATIONS:
-            # `present`, like the rows above. This site kept `in` when they were
-            # converted -- the dimension was named and its sibling was not, which
-            # is the second time in this round the same fix landed on one of two
-            # places. A deprecation token is an identifier, so the same larger-
-            # token false negative applies here.
-            if not present(token, deprecated_body):
-                missing.append("deprecation `%s` -- missing `%s` from `%s`"
-                               % (name, token, DEPRECATED_HEADING))
+    # The heading is required only when there is something to put under it. A
+    # release that deprecates nothing is not asked to write a hollow section.
+    if deprecations:
+        deprecated_body = subs.get(DEPRECATED_HEADING)
+        if deprecated_body is None:
+            missing.append("`%s` subsection is absent from `## [%s]` -- the %d "
+                           "deprecation(s) have nowhere to be named"
+                           % (DEPRECATED_HEADING, version, len(deprecations)))
+        else:
+            for name, token in deprecations:
+                # `present`, like the rows above: a deprecation token is an
+                # identifier, so the same larger-token false negative applies here.
+                if not present(token, deprecated_body):
+                    missing.append("deprecation `%s` -- missing `%s` from `%s`"
+                                   % (name, token, DEPRECATED_HEADING))
 
     if missing:
         lines = ["FAIL: %d finding(s) in `## [%s]` -- disclosure rows and deprecations "
                  "are counted together here; each is named below"
                  % (len(missing), version)]
         lines.extend("  " + item for item in missing)
-        lines.append("NOTE: R-1's derivation caveat (`register_transport_failure`) is NOT "
-                     "checked here -- it is verified by reading, not by grep.")
         return 1, lines
     return 0, ["OK: %d disclosure row(s) and %d deprecation(s) named in `## [%s]`"
-               % (len(DISCLOSURES), len(DEPRECATIONS), version),
+               % (len(disclosures), len(deprecations), version),
                "NOTE: a grep catches the total omission, not a mention that fails to "
-               "explain; and R-1's derivation caveat is verified by reading."]
+               "explain."]
 
 
 # ---------------------------------------------------------------------------
 # Self-test.
 # ---------------------------------------------------------------------------
 
-def _full_section(version="4.1.0"):
-    body = ["## [%s] - 2026-09-05" % version, "", "### Changed", ""]
-    for row, kind, tokens in DISCLOSURES:
+def _full_section(version=APPLIES_TO, disclosures=None, deprecations=None):
+    """A CHANGELOG whose `## [version]` section names every row and deprecation."""
+    disclosures = DISCLOSURES if disclosures is None else disclosures
+    deprecations = DEPRECATIONS if deprecations is None else deprecations
+    body = ["## [%s] - 2026-09-23" % version, "", "### Changed", ""]
+    for row, kind, tokens in disclosures:
         if kind == "cooccur":
             continue
         body.append("- %s: %s." % (row, " and ".join("`%s`" % t for t in tokens)))
-    body += ["", "### Changed content", "",
-             "- The `Process.stderr` field now travels labelled, and that label is a",
-             "  diagnosis rather than the process's own stderr.", "",
-             DEPRECATED_HEADING, ""]
-    for name, token in DEPRECATIONS:
-        body.append("- `%s` is deprecated and goes away in the next major." % token)
-    body += ["", "## [4.0.0] - 2026-08-24", "", "- older entry"]
+    compound = [r for r in disclosures if r[1] == "cooccur"]
+    if compound:
+        body += ["", "### Changed content", ""]
+        for row, _kind, tokens in compound:
+            body.append("- %s: %s." % (row, " together with ".join("`%s`" % t
+                                                                   for t in tokens)))
+    if deprecations:
+        body += ["", DEPRECATED_HEADING, ""]
+        for _name, token in deprecations:
+            body.append("- `%s` is deprecated and goes away in the next major." % token)
+    body += ["", "## [4.1.0] - 2026-09-14", "", "- older entry"]
     return "\n".join(body) + "\n"
+
+
+def _row_line(row, tokens):
+    """The exact line `_full_section` writes for an "all" row."""
+    return "- %s: %s.\n" % (row, " and ".join("`%s`" % t for t in tokens))
 
 
 def self_test():
     failures = []
+    count = [0]
 
-    def case(name, want_code, changelog, want_text=None, manifest='version = "4.1.0"\n'):
+    def report(name, ok, detail):
+        count[0] += 1
+        print("  [%s] %-58s" % ("ok" if ok else "FAIL", name))
+        if not ok:
+            failures.append("%s: %s" % (name, detail))
+
+    def case(name, want_code, changelog, want_text=None,
+             manifest='version = "%s"\n' % APPLIES_TO, **lists):
         with tempfile.TemporaryDirectory() as tmp:
             cl = Path(tmp) / "CHANGELOG.md"
             mf = Path(tmp) / "Cargo.toml"
             cl.write_text(changelog, encoding="utf-8")
             mf.write_text(manifest, encoding="utf-8")
-            code, lines = check(cl, mf)
+            code, lines = check(cl, mf, **lists)
             blob = "\n".join(lines)
             ok = code == want_code and (want_text is None or want_text in blob)
-            print("  [%s] %-52s" % ("ok" if ok else "FAIL", name))
-            if not ok:
-                failures.append("%s: code=%s out=%r" % (name, code, blob))
+            report(name, ok, "code=%s out=%r" % (code, blob))
 
     full = _full_section()
-    case("1  complete section", 0, full, "OK")
+    row_spelling = next(r for r in DISCLOSURES if r[2] == ["ReasoningSpelling"])
+    row_defaults = next(r for r in DISCLOSURES if "MagiConfig::timeout" in r[2])
+    row_rotation = next(r for r in DISCLOSURES if r[2] == ["MAX_ROTATION_DETAIL_CHARS"])
 
-    # 2. One row removed -> FAIL naming it.
+    # 0. No label carries its own token. A label that did would keep the fixture
+    #    green after the token was removed from it -- a case that cannot go red.
+    leaks = ["%s (%s)" % (row, t) for row, _k, tokens in DISCLOSURES
+             for t in tokens if present(t, row)]
+    report("0  no row label carries its own token", not leaks, "leaks=%r" % leaks)
+
+    # 1. The complete section passes -- with an EMPTY deprecation list and no
+    #    `### Deprecated` heading, which is decision (a) on the real lists.
+    case("1  complete section, no deprecations, no heading", 0, full, "OK")
+
+    # 2. One single-token row removed -> FAIL naming it.
     case("2  one row missing is named", 1,
-         full.replace("`EndpointDown`", "`SomethingElse`"), "R-5")
+         full.replace(_row_line(row_spelling[0], row_spelling[2]), ""),
+         row_spelling[0])
 
-    # 3. Tokens only in an OLD section -> FAIL. Without scoping, the floor
+    # 3. A multi-token row needs EVERY token: dropping one of the four defaults is
+    #    red even though the other three and every other row are present.
+    case("3  a multi-token row needs every token", 1,
+         full.replace("`MagiConfig::timeout`", "the agent timeout"),
+         "%s -- missing: MagiConfig::timeout" % row_defaults[0])
+
+    # 4. Tokens only in an OLD section -> FAIL. Without scoping, the floor
     #    approves by looking at the past.
-    old_only = full.replace("## [4.1.0] - 2026-09-05", "## [3.9.0] - 2026-01-01")
-    case("3  tokens only in an older section", 1, old_only, "has no `## [4.1.0]`")
+    old_only = full.replace("## [%s] - 2026-09-23" % APPLIES_TO, "## [3.9.0] - 2026-01-01")
+    case("4  tokens only in an older section", 1, old_only,
+         "has no `## [%s]`" % APPLIES_TO)
 
-    # 4. No section for the current version -> FAIL, not PASS by emptiness.
-    case("4  absent version section is a FAILURE", 1,
-         "## [4.0.0] - 2026-08-24\n\n- older entry\n", "nothing to check")
+    # 5. No section for the current version -> FAIL, not PASS by emptiness.
+    case("5  absent version section is a FAILURE", 1,
+         "## [4.1.0] - 2026-09-14\n\n- older entry\n", "nothing to check")
 
-    # 5. A row satisfied through ANOTHER row's token: R-3 supplies
-    #    `ProviderError::Http`; R-2's `529` is still missing and must fail.
-    case("5  a row cannot hide behind another's token", 1,
-         full.replace("`529`", "five hundred and twenty nine"), "R-2")
+    # 6. WHOLE-TOKEN matching at fixture level: the identifier present only inside a
+    #    LONGER identifier does not satisfy its row.
+    case("6  a token cannot hide inside a larger one", 1,
+         full.replace("`MAX_ROTATION_DETAIL_CHARS`", "`MAX_ROTATION_DETAIL_CHARS_V2`"),
+         "%s -- missing: MAX_ROTATION_DETAIL_CHARS" % row_rotation[0])
 
-    # 6. TABLE-DRIVEN over all FOUR deprecations, not a sample: the row nobody
-    #    picked is the one that breaks.
-    for name, token in DEPRECATIONS:
-        broken = full.replace(
-            "- `%s` is deprecated and goes away in the next major.\n" % token, "")
-        case("6  deprecation `%s` removed is named" % name, 1, broken, name)
+    # 7. The boundary logic per END, directly. A number inside a larger number does
+    #    not count; a token that starts on `#` has no start boundary and still counts
+    #    after a backtick, but not when a word character follows it; a token with an
+    #    inner dash still matches whole.
+    ok = (not present("32768", "the suite grew to 327680 tests")
+          and present("32768", "the cap moves to 32768 tokens")
+          and present("## Completions", "a `## Completions` section")
+          and not present("## Completions", "## CompletionsLog")
+          and present("Retry-After", "two honoured `Retry-After` waits")
+          and not present("Retry-After", "Retry-AfterCap"))
+    report("7  per-end boundaries, incl. a token starting with #", ok,
+           "boundary matching wrong")
 
-    # 7. `### Deprecated` absent entirely -> FAIL naming the subsection.
-    case("7  absent Deprecated subsection is named", 1,
-         full.replace(DEPRECATED_HEADING, "### Notes"), "subsection is absent")
+    # 8. The `### Deprecated` body is EXCLUDED from row search: a row whose only
+    #    mention sits under that heading is red, even with no deprecations declared.
+    moved = full.replace(_row_line(row_spelling[0], row_spelling[2]), "") \
+        .replace("## [4.1.0]", "%s\n\n- `ReasoningSpelling` noted here only.\n\n## [4.1.0]"
+                 % DEPRECATED_HEADING)
+    case("8  the Deprecated body does not satisfy a row", 1, moved, row_spelling[0])
 
-    # 8. COLLISION: `majority_summary` in the body (R-8's row) but NOT inside
-    #    `### Deprecated`. The row PASSES and the deprecation FAILS, separately.
-    collided = full.replace(
-        "- `majority_summary` is deprecated and goes away in the next major.\n", "")
-    case("8  body mention does not satisfy the deprecation", 1, collided,
-         "deprecation `majority_summary`")
+    # 9. Another version -> FAIL, never SKIP. A skip would disarm the floor on the
+    #    next bump: it would pass having checked nothing, on the release path.
+    other = "## [9.9.9] - 2027-01-01\n\n### Added\n\n- An ordinary feature.\n"
+    case("9  another version FAILS, not skips", 1, other,
+         "A release needs its own list", manifest='version = "9.9.9"\n')
 
-    # 9. REFLOW: the compound row split across lines still passes. `humanize`
-    #    runs before this floor, and a legitimate reflow must not redden it.
-    reflowed = full.replace(
-        "- The `Process.stderr` field now travels labelled, and that label is a\n"
-        "  diagnosis rather than the process's own stderr.",
-        "- The `Process.stderr` field now travels\n  labelled, and that label is a\n"
-        "  diagnosis rather than the\n  process's own stderr.")
-    case("9  a reflowed compound row still passes", 0, reflowed, "OK")
-
-    # 8b. THE MIRROR of case 8, and the one that was missing: the deprecation line
-    #     present but the CONTENT-change row absent. Before the subtraction above,
-    #     `majority_summary` in `### Deprecated` satisfied the row too, so the single
-    #     silent content break of this round could go unmentioned with the floor green.
-    no_row = full.replace(
-        "- R-8  the summary carries the emitted side: `majority_summary`." + "\n", "")
-    case("8b deprecation alone does not satisfy the row", 1, no_row,
-         "R-8  the summary carries the emitted side")
-
-    # 10. ANOTHER VERSION -> FAIL, and this case was inverted once the consequence
-    #     was measured. It used to assert SKIP with exit 0, on the reasoning that the
-    #     4.2.0 engineer should not meet a red naming defects that are not theirs.
-    #     True about the defects, and it made the floor DISARM ITSELF on the bump:
-    #     4.2.0 ran this, was told the list describes 4.1.0, and passed having checked
-    #     nothing -- on the release path, at the one moment the silence could not be
-    #     recovered from. Two mages found it independently.
-    #
-    #     The red names no defect. It asks for a decision, and offers both answers.
-    other = "## [4.2.0] - 2026-12-01" + "\n\n" + "### Added" + "\n\n" + "- An ordinary feature." + "\n"
-    case("10 another version FAILS, not skips", 1, other, "A release needs its own list",
-         manifest='version = "4.2.0"\n')
-
-    # 11. The searched body is BUILT, not subtracted, and this asserts the property
-    #     rather than a scenario -- because no scenario discriminates today. The old
-    #     form was `section.replace(subs[DEPRECATED_HEADING], "")`, and an EMPTY
-    #     `### Deprecated` has a body of one newline, so that removed every newline in
-    #     the section. Every current token is a contiguous identifier and survived the
-    #     collapse, which is exactly why the damage was invisible: the floor answered
-    #     correctly for the wrong reason, and the first token to span a line break
-    #     would have gone missing with the guard reporting OK.
-    #
-    #     So what is pinned is what the collapse destroyed: the LINE STRUCTURE of
-    #     everything outside the excluded subsection. Concatenation preserves it by
-    #     construction; subtraction did not.
-    dep = "\n".join(["## [4.1.0] - 2026-09-05", "", "### Changed", "",
-                     "- first line", "- second line", "",
-                     DEPRECATED_HEADING, ""])
-    parts = subsections(dep)
-    rebuilt = "\n".join(b for h, b in parts.items() if h != DEPRECATED_HEADING)
-    ok = "- first line\n- second line" in rebuilt
-    print("  [%s] %-52s" % ("ok" if ok else "FAIL",
-                            "11 an empty Deprecated does not collapse lines"))
-    if not ok:
-        failures.append("11: line structure lost, rebuilt=%r" % rebuilt)
-
-    # 12. A token must not be satisfied by a LARGER one containing it. `in` was the
-    #     first form, and the row whose token is `529` was then satisfied by any
-    #     `5291` anywhere in the section -- a release could disclose nothing about
-    #     that change and the floor would still report OK. The tokens are identifiers
-    #     and numbers, which is the shape substring matching gets wrong.
-    #
-    #     Both directions, because a boundary applied blanket would break the tokens
-    #     that end on punctuation: `529` inside `5291` must NOT count, and
-    #     `exclude = [`, which finishes on a bracket, must still count.
-    ok = (not present("529", "the suite grew to 5291 tests")
-          and present("529", "HTTP 529 is now transient")
-          and present("exclude = [", "the `exclude = [` list gained three entries"))
-    print("  [%s] %-52s" % ("ok" if ok else "FAIL",
-                            "12 a token cannot hide inside a larger one"))
-    if not ok:
-        failures.append("12: boundary matching wrong")
-
-    # 13. ...and the deliberate escape works. A release with no silent change says so
-    #     by name, which is a decision someone makes and a reviewer can see -- unlike
-    #     the default skip it replaced, which nobody had to make and nobody could see.
+    # 10. The deliberate escape works, and an entry with NO REASON is refused.
     saved = dict(NO_DISCLOSURES)
-    NO_DISCLOSURES["4.2.0"] = "docs only"
+    NO_DISCLOSURES["9.9.9"] = "docs only"
     try:
-        case("13 a declared no-disclosure release passes", 0, other,
-             "no silent change", manifest='version = "4.2.0"\n')
-        # ...and an entry with NO REASON is refused. An escape that costs one word
-        # is the cheapest way to make a red go away, and the cheapest escape is the
-        # one a hurried person takes at release time.
-        NO_DISCLOSURES["4.2.0"] = "   "
-        case("13b a no-disclosure entry needs a reason", 1, other,
-             "with no reason", manifest='version = "4.2.0"\n')
+        case("10 a declared no-disclosure release passes", 0, other,
+             "no silent change", manifest='version = "9.9.9"\n')
+        NO_DISCLOSURES["9.9.9"] = "   "
+        case("10b a no-disclosure entry needs a reason", 1, other,
+             "with no reason", manifest='version = "9.9.9"\n')
     finally:
         NO_DISCLOSURES.clear()
         NO_DISCLOSURES.update(saved)
 
-    # 14. A DEPRECATION token cannot hide inside a larger one either. The rows above
-    #     were converted to `present` and this site kept `in`, and reverting it left
-    #     the whole self-test green -- the fix was unpinned, which is the shape this
-    #     round keeps producing: the dimension is named and its sibling is not.
-    #
-    #     `majority_summary` mentioned only as `majority_summary_v2` is the case: a
-    #     release could deprecate something else with a similar name and satisfy the
-    #     row that exists to announce THIS one.
-    hidden = _full_section().replace(
-        "- `majority_summary` is deprecated and goes away in the next major.",
-        "- `majority_summary_v2` is deprecated and goes away in the next major.")
-    case("14 a deprecation cannot hide inside a larger token", 1, hidden,
-         "missing `majority_summary`")
-
-    # 15. The escape cannot be pointed at the version it is escaping FROM. With the
-    #     release's own version in NO_DISCLOSURES the escape fired first and returned
-    #     0 while every row and deprecation went unchecked -- the WHOLE list, not
-    #     just the contradiction. The escape was hardened once to cost a reason and
-    #     stayed open on the flank nobody looked at.
+    # 11. The escape cannot be pointed at the version it is escaping FROM.
     saved = dict(NO_DISCLOSURES)
     NO_DISCLOSURES[APPLIES_TO] = "nothing to see here"
     try:
-        case("15 APPLIES_TO cannot also claim no disclosures", 1, _full_section(),
+        case("11 APPLIES_TO cannot also claim no disclosures", 1, full,
              "cannot also declare")
     finally:
         NO_DISCLOSURES.clear()
         NO_DISCLOSURES.update(saved)
+
+    # 12. The searched body is BUILT, not subtracted: an empty `### Deprecated`
+    #     must not collapse the line structure of everything else.
+    dep = "\n".join(["## [%s] - 2026-09-23" % APPLIES_TO, "", "### Changed", "",
+                     "- first line", "- second line", "", DEPRECATED_HEADING, ""])
+    parts = subsections(dep)
+    rebuilt = "\n".join(b for h, b in parts.items() if h != DEPRECATED_HEADING)
+    report("12 an empty Deprecated does not collapse lines",
+           "- first line\n- second line" in rebuilt, "rebuilt=%r" % rebuilt)
+
+    # --- Mechanics the 4.2.0 list does not use, exercised on SYNTHETIC lists. ---
+
+    # 13. Decision (a), the other half: a NON-EMPTY deprecation list with no heading
+    #     is red. Case 1 is its mirror (empty list, no heading, OK).
+    synth_dep = [("old_entry_point", "old_entry_point")]
+    case("13 deprecations declared, heading absent -> red", 1, full,
+         "subsection is absent", deprecations=synth_dep)
+
+    # 14. ...and with the heading and the line present it passes.
+    with_dep = _full_section(deprecations=synth_dep)
+    case("14 deprecations declared and named -> OK", 0, with_dep, "OK",
+         deprecations=synth_dep)
+
+    # 15. A deprecation named only in the body, not under the heading, is red.
+    body_only_dep = with_dep.replace(
+        "- `old_entry_point` is deprecated and goes away in the next major.\n", "") \
+        .replace("### Changed\n\n", "### Changed\n\n- `old_entry_point` is mentioned.\n")
+    case("15 a body mention does not satisfy a deprecation", 1, body_only_dep,
+         "deprecation `old_entry_point`", deprecations=synth_dep)
+
+    # 16. A deprecation token cannot hide inside a larger one either.
+    case("16 a deprecation cannot hide in a larger token", 1,
+         with_dep.replace("`old_entry_point`", "`old_entry_point_v2`"),
+         "missing `old_entry_point`", deprecations=synth_dep)
+
+    # 17. COOCCUR mode. A compound row needs every token inside ONE subsection --
+    #     same subsection, not same line, so a reflowed paragraph still passes.
+    synth_rows = [("X-1  a compound change", "cooccur", ["alpha_field", "beta_marker"])]
+    compound = _full_section(disclosures=synth_rows)
+    case("17 cooccur row in one subsection -> OK", 0, compound, "OK",
+         disclosures=synth_rows)
+    reflowed = compound.replace("`alpha_field` together with `beta_marker`",
+                                "`alpha_field`\n  together with\n  `beta_marker`")
+    case("17b cooccur row reflowed across lines -> OK", 0, reflowed, "OK",
+         disclosures=synth_rows)
+    split = compound.replace(" together with `beta_marker`", "") \
+        .replace("### Changed\n\n", "### Changed\n\n- `beta_marker` elsewhere.\n")
+    case("17c cooccur tokens split across subsections -> red", 1, split,
+         "no single subsection carries both", disclosures=synth_rows)
+    in_dep = compound.replace("### Changed content", DEPRECATED_HEADING)
+    case("17d cooccur satisfied only under Deprecated -> red", 1, in_dep,
+         "no single subsection carries both", disclosures=synth_rows)
 
     if failures:
         print("\nSELF-TEST FAILED:")
         for line in failures:
             print("  " + line)
         return 1
-    print("\nSELF-TEST OK -- 20 cases")
+    print("\nSELF-TEST OK -- %d cases" % count[0])
     return 0
 
 
