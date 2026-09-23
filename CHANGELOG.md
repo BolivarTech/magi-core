@@ -4,6 +4,96 @@ All notable changes to `magi-core` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-09-23
+
+### Added
+
+- **`ReasoningControl::Enabled`**, the missing half of the reasoning switch. It forces the
+  reasoning channel on where the model has one and the backend honours the control. On a model
+  with no channel it does nothing, and the telemetry says so with `ReasoningState::Unsupported`.
+  Until now the enum had only `Default` and `Disabled`, which made `Default` easy to read as
+  "on". It is not: `Default` is the provider's own position, and a provider can change it
+  without notice. To pin the channel on, ask for `Enabled`. `CompletionConfig::default()` stays
+  `Default`, so nobody who never mentioned reasoning sees a different request. `ReasoningControl`
+  now serializes as the kebab-case tags `default`, `disabled` and `enabled`; an unknown tag is a
+  deserialization error.
+- **`ReasoningSpelling` and `OpenAiCompatibleProvider::with_reasoning_spelling`** (variants
+  `EffortNone`, `EffortMinimal`, `ReasoningEnabledObject`). OpenAI-compatible backends do not
+  agree on how to switch reasoning, and the right spelling changes from one model generation to
+  the next, so the consumer declares the one its backend was measured to honour. This crate
+  never guesses it. With no declaration nothing is sent and the telemetry is
+  `ReasoningState::Unsupported`, byte-identical to `4.1.0`.
+  - **Read this before declaring one.** A spelling the model rejects comes back as an HTTP 400,
+    and a 400 is a transport failure: it condemns the lineage for all three seats of the run,
+    not for one. Two cases measured on 2026-09-20: `EffortNone` against `gpt-5-nano` returns
+    `400 unsupported_value` ("does not support 'none' with this model"), and `gpt-oss` rejects
+    `reasoning_effort: "none"` on OpenRouter with a 400 while ignoring the same field on Ollama
+    `/v1`. Check the spelling against the model you pinned first. The table of which spelling
+    each measured backend accepts is in the `ReasoningSpelling` rustdoc and in the README
+    section on declaring a reasoning spelling.
+- **`CompletionRecord::control`**: every completion record now carries the reasoning control its
+  attempt was sent with.
+- **A `## Completions` section in the human report.** It lists every attempt per seat, in order:
+  model, finish, completion tokens against the cap, prompt tokens, the reasoning measurement and
+  the control. Until now that data lived only in the JSON report, so a seat that died without
+  rotating left nothing readable behind. The section appears only when there is something to
+  say: a length cut, a reasoning channel that measured more than zero, an `Unsupported`
+  channel, or an attempt sent with a control other than `Default`. In every other run the
+  report is byte-identical to `4.1.0`.
+
+### Changed
+
+- **The `ProviderError::EmptyCompletion` message now says what the reasoning channel measured.**
+  The error already carried that measurement, and its rustdoc claimed the number reached the
+  operator; the message just never printed it. So an empty reply cut at the cap read the same
+  whether the model had burned the whole budget reasoning, the backend had spent tokens it did
+  not return, or the channel was never measured, and those three call for different fixes. The
+  message now ends with one of: `The reasoning channel measured N characters.` (a measured zero
+  is printed, not omitted), `The backend ... did not honour the reasoning control; ...`, or
+  `The reasoning channel was not measured.` It carries a number and a state only, never the
+  model's text. This compiles the same and reads differently: anything matching on the message,
+  including `failed_agents` and rotation details, sees the extra clause.
+- **`MAX_ROTATION_DETAIL_CHARS` goes from 256 to 600**, so that clause survives in rotation
+  details. At 256 the `EmptyCompletion` message, the most common reason a seat rotates, was
+  already cut off before its own remedy sentence ended, and the new clause would never have
+  fit. 600 clears every combination measured for that message and still bounds what an
+  untrusted error body can put into a telemetry record.
+- **New defaults.** `CompletionConfig::max_tokens` goes from 16384 to 32768;
+  `DEFAULT_CLIENT_TIMEOUT` from 300 s to 600 s; `RetryConfig::operation_budget` from 450 s to
+  900 s; `MagiConfig::timeout` from 660 s to 1320 s. `retry_after_cap` stays at 300 s. The cap
+  and the timeouts had to move together. A cap the client timeout cannot reach turns every
+  length cut into a timeout, and a timeout carries no reasoning measurement, which is exactly
+  the evidence the message change above exists to surface. 600 s covers 32768 tokens at 55
+  tokens per second or more. `kimi-k2.6`, measured at 36-51 tokens per second on a real prompt,
+  falls below that; its two remedies are a longer `with_timeout` for that seat or
+  `ReasoningControl::Disabled`, which closed the same seat in about 12 000 tokens. With a
+  fallback pool or a probe declared, the worst case per seat roughly doubles, from 66 to 132
+  minutes (`Magi::worst_case_per_seat` computes it from the effective configuration). If you
+  rely on the defaults, expect longer abandonment times.
+- **The operation budget now admits two honoured `Retry-After` waits before it gives up** (before
+  this release it admitted one). This follows from the new defaults: the budget doubled to 900 s
+  while `retry_after_cap` stayed at 300 s, so a chain of honoured waits is now cut at its third
+  check (about 903 s) instead of its second.
+- **The native Ollama wire now reports a reasoning switch the model ignored.** When
+  `ReasoningControl::Disabled` was requested and a reasoning trace came back anyway (measured:
+  `gpt-oss:120b` ignores `think: false`), the telemetry is now `ReasoningState::Unsupported`.
+  Before, it was a `Measured` count, which read as though the switch had worked and the model
+  reasoned regardless. Likewise, `Enabled` with no channel in the reply is `Unsupported` with a
+  count of zero. The OpenAI-compatible wire already worked this way.
+- **Two `tracing` events on the failure path carry more fields.** The lineage-rotation event
+  now names the outgoing model and, when the attempt has them, its cap, completion tokens and
+  reasoning measurement. The rejected-verdict event now names the agent and the model instead of
+  saying "this model". Log output is not a stability contract; this is noted for anyone who
+  parses it.
+
+### Documentation
+
+- `ClaudeProvider`'s rustdoc no longer claims the Messages API has no reasoning switch. It has
+  one, and it varies by model. This provider does not implement it, and it declares
+  `Unsupported` for both `Enabled` and `Disabled`.
+- The `CompletionConfig::max_tokens` rustdoc now cites the measured output ceilings of the
+  Claude aliases instead of saying they sit "far above" the default.
+
 ## [4.1.0] - 2026-09-14
 
 ### Added
