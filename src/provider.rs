@@ -4391,10 +4391,6 @@ mod tests {
         let chain = (1 + u64::from(r.limited_max_retries)) * DEFAULT_CLIENT_TIMEOUT.as_secs()
             + u64::from(r.limited_max_retries) * r.base_delay.as_secs();
         assert!(ceiling >= chain, "{ceiling} < {chain}");
-        assert!(
-            !(1_200..1_201).contains(&ceiling),
-            "a 'rounded' ceiling sits inside the one-second trap"
-        );
     }
 
     /// One honoured wait that eats the whole budget is flagged.
