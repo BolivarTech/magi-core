@@ -78,8 +78,8 @@
     "semantic_hash": ""
   },
   "src/providers/openai_compat.rs": {
-    "mtime": 1790132000.5565193,
-    "seen": 1790132649.4817085,
+    "mtime": 1790137105.850646,
+    "seen": 1790137309.2795734,
     "ast_hash": "c277ace959f5b606d3dec14e2d36f418",
     "semantic_hash": ""
   },
@@ -1050,9 +1050,9 @@
     "semantic_hash": ""
   },
   "tests/openai_compat_reasoning.rs": {
-    "mtime": 1790048194.5209138,
-    "seen": 1790048251.4879131,
-    "ast_hash": "eb1c194c233278c53e90aeba61ab2dc3",
+    "mtime": 1790137254.4172812,
+    "seen": 1790137309.279697,
+    "ast_hash": "9497cd2caad9e929c86099c35fcb8236",
     "semantic_hash": ""
   },
   "docs/migration-v4.0.md": {
