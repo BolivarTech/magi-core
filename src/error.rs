@@ -1247,6 +1247,63 @@ mod tests {
         );
     }
 
+    /// The format string joins the remedy and the clause with a single literal space
+    /// (`{} {}`), and each half supplies its own punctuation -- the remedy ends in ".",
+    /// the clause starts with "The ". Every `BudgetBearing` branch is exercised because
+    /// each one renders a different remedy tail, and the join point is the same literal
+    /// in all four: a change to that one space would move together.
+    #[test]
+    fn the_remedy_and_the_reasoning_clause_are_separated_by_exactly_one_space() {
+        let reasoning = ReasoningState::Measured {
+            chars: 42,
+            text: None,
+        };
+
+        let render = |t: crate::provider::CompletionTelemetry| {
+            ProviderError::EmptyCompletion {
+                telemetry: t.with_reasoning(reasoning.clone()),
+                cap: 16_384,
+            }
+            .to_string()
+        };
+
+        let cases = [
+            // MayExplain, prompt_tokens measured.
+            crate::provider::CompletionTelemetry::unmeasured()
+                .with_finish(FinishReason::Length)
+                .with_prompt_tokens(63_924),
+            // MayExplain, prompt_tokens absent.
+            crate::provider::CompletionTelemetry::unmeasured().with_finish(FinishReason::Length),
+            // RuledOut.
+            crate::provider::CompletionTelemetry::unmeasured().with_finish(FinishReason::Stop),
+            // Unknown.
+            crate::provider::CompletionTelemetry::unmeasured().with_finish(FinishReason::Other(
+                "a_reason_invented_after_this_was_written".to_string(),
+            )),
+        ];
+
+        for t in cases {
+            let s = render(t);
+            assert!(
+                !s.contains("  "),
+                "no two consecutive spaces anywhere in the message: {s}"
+            );
+            let clause_start = s
+                .find("The reasoning channel")
+                .expect("the clause is present");
+            assert_eq!(
+                &s[clause_start - 2..clause_start],
+                ". ",
+                "the remedy's final period and exactly one space precede the clause: {s}"
+            );
+            assert_ne!(
+                s.as_bytes()[clause_start - 3],
+                b' ',
+                "a third preceding space would mean the join grew an extra byte: {s}"
+            );
+        }
+    }
+
     #[test]
     fn a_crate_defect_keeps_the_observation_apart_from_the_hypothesis() {
         // Separate FIELDS, not two halves of one sentence, so the distinction survives however
