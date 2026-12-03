@@ -1514,14 +1514,14 @@ impl SpyProxy {
 /// concurrently, so two connections can arrive together; reading and then writing would
 /// let both see the same count and both be cut. That over-injects by one, takes out a
 /// seat the scenario meant to leave alone, and reads as the crate degrading rather than
-/// as the harness cutting too much. `fetch_update` answering `Err` is the closure
+/// as the harness cutting too much. `try_update` answering `Err` is the closure
 /// refusing — the budget spent, and an honest "forward from here on".
 fn claims_drop(drop_first_n: u32, dropped: &AtomicU32) -> bool {
     if drop_first_n == u32::MAX {
         return true;
     }
     dropped
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::SeqCst,
             std::sync::atomic::Ordering::SeqCst,
             |n| (n < drop_first_n).then_some(n + 1),

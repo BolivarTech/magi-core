@@ -761,6 +761,16 @@ fn elided(text: &Option<String>) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChannelAbsence {
     /// Absent means "the model did not reason": `Measured { chars: 0 }`.
+    ///
+    /// Only the native wire passes it, and that wire is behind `ollama`. With `openai-compat`
+    /// alone the variant exists for the shared match and its tests, but nothing constructs it.
+    #[cfg_attr(
+        not(feature = "ollama"),
+        allow(
+            dead_code,
+            reason = "constructed only by the native wire, behind `ollama`"
+        )
+    )]
     MeansNoReasoning,
     /// Absent means "nobody could tell": `NotMeasured`.
     ///
