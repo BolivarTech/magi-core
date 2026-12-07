@@ -1514,19 +1514,29 @@ impl SpyProxy {
 /// concurrently, so two connections can arrive together; reading and then writing would
 /// let both see the same count and both be cut. That over-injects by one, takes out a
 /// seat the scenario meant to leave alone, and reads as the crate degrading rather than
-/// as the harness cutting too much. `try_update` answering `Err` is the closure
-/// refusing — the budget spent, and an honest "forward from here on".
+/// as the harness cutting too much. The claim is a compare-and-swap loop: it only
+/// increments the count it just read, and retries when another connection moved it
+/// first. Reading a count at or past the budget is the refusal — the budget spent, and
+/// an honest "forward from here on".
+///
+/// Written as an explicit loop rather than `fetch_update` (deprecated in newer
+/// toolchains) or `try_update` (not stable on the 1.91 MSRV the harness is checked
+/// with), so it compiles warning-free on both.
 fn claims_drop(drop_first_n: u32, dropped: &AtomicU32) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
     if drop_first_n == u32::MAX {
         return true;
     }
-    dropped
-        .try_update(
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-            |n| (n < drop_first_n).then_some(n + 1),
-        )
-        .is_ok()
+    let mut seen = dropped.load(SeqCst);
+    loop {
+        if seen >= drop_first_n {
+            return false;
+        }
+        match dropped.compare_exchange_weak(seen, seen + 1, SeqCst, SeqCst) {
+            Ok(_) => return true,
+            Err(actual) => seen = actual,
+        }
+    }
 }
 
 /// Whether a raw request body names `model` in its top-level `"model"` field.
