@@ -46,6 +46,13 @@ dev-docs/
 # curated-graph backups the rebuild hook writes).
 graphify-out/cost.json
 graphify-out/.graphify_python
+# Pending community labels written by graphify >= 0.9.92 between an update and a
+# `graphify label` run: local scratch, not part of the tracked graph.
+graphify-out/.graphify_labels.pending.json
+# Per-machine build state (absolute scan root, mtimes) and the community partition
+# cache keyed by topology hash: both rebuilt by `graphify update`.
+graphify-out/.graphify_build_state.json
+graphify-out/.graphify_partition_cache.json
 # Tool-versioned AST cache: derived data, rebuilt offline by `graphify update`,
 # and keyed by the graphify version. Tracking it made every upgrade a commit that
 # deletes one version tree and adds another (0.9.9 -> 0.9.41 was 529 files, 40 MB)
