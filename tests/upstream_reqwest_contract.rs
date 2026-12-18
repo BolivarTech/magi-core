@@ -194,3 +194,33 @@ async fn a_client_configured_the_way_this_crate_does_it_leaks_nothing() {
         "the query secret reached a different origin:\n{seen}"
     );
 }
+
+#[tokio::test]
+async fn a_custom_policy_error_surfaces_as_is_redirect() {
+    #[derive(Debug)]
+    struct Refuse;
+    impl std::fmt::Display for Refuse {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("refused")
+        }
+    }
+    impl std::error::Error for Refuse {}
+    let first = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let src = format!("http://{}/start", first.local_addr().expect("addr"));
+    let handle =
+        std::thread::spawn(move || serve_once(&first, &redirect_to("http://127.0.0.1:1/next")));
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|a| a.error(Refuse)))
+        .build()
+        .expect("client");
+    let err = client
+        .get(&src)
+        .send()
+        .await
+        .expect_err("the policy refuses");
+    handle.join().expect("server");
+    assert!(
+        err.is_redirect(),
+        "the classifier in provider_url depends on this: {err:?}"
+    );
+}

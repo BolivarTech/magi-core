@@ -36,9 +36,44 @@
 //!   the same statement.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::error::MAX_ERROR_BODY_PREFIX_BYTES;
 use crate::error::ProviderError;
+
+/// The HTTP client every provider sends through.
+pub(crate) struct HttpClient {
+    inner: reqwest::Client,
+}
+
+/// Builds the one HTTP client a provider holds.
+///
+/// # Errors
+/// [`ProviderError::Network`] if the client cannot be constructed.
+pub(crate) fn build_client(timeout: Duration) -> Result<HttpClient, ProviderError> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .referer(false)
+        .build()
+        .map(|inner| HttpClient { inner })
+        .map_err(|e| crate::provider::client_build_error(&e))
+}
+
+/// Test-only views of an [`HttpClient`], which deliberately has no `Debug`.
+#[cfg(all(test, feature = "ollama"))]
+pub(crate) mod test_access {
+    use super::HttpClient;
+
+    /// True when two clients were built with the same configuration.
+    ///
+    /// Compares the `Debug` rendering of the wrapped client, which includes its total timeout.
+    /// That is a dependency on the HTTP client's `Debug` output: if a future version stopped
+    /// showing the timeout there, a caller asserting two DIFFERENT timeouts differ goes red
+    /// instead of passing vacuously, and that red points here.
+    pub(crate) fn same_configuration(a: &HttpClient, b: &HttpClient) -> bool {
+        format!("{:?}", a.inner) == format!("{:?}", b.inner)
+    }
+}
 
 /// Replacement for redacted values.
 ///
@@ -182,12 +217,12 @@ impl ProviderUrl {
     /// Builds a request against this URL. The raw URL never leaves this module.
     pub(crate) fn request(
         &self,
-        client: &reqwest::Client,
+        client: &HttpClient,
         method: reqwest::Method,
         segs: &[&'static str],
     ) -> ProviderRequest {
         ProviderRequest {
-            inner: client.request(method, self.join_path(segs)),
+            inner: client.inner.request(method, self.join_path(segs)),
             redacted_url: self.redacted(),
         }
     }
@@ -511,6 +546,120 @@ impl fmt::Display for ProviderUrl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use crate::error::ResponseContractCause;
+
+    /// A credential placed in the URL's userinfo and query: no error message may carry it.
+    const SECRET: &str = "s3cr3t-NEVER-SHOWN";
+
+    /// Serves `responses.len()` connections in order, replying to each with the given head.
+    fn serve(
+        listener: TcpListener,
+        responses: Vec<String>,
+    ) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for response in responses {
+                let Ok((mut s, _)) = listener.accept() else {
+                    break;
+                };
+                s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                heads.push(String::from_utf8_lossy(&head).into_owned());
+                let _ = s.write_all(response.as_bytes());
+                let _ = s.shutdown(std::net::Shutdown::Write);
+            }
+            heads
+        })
+    }
+
+    fn head(status_line: &str, location: Option<&str>) -> String {
+        let loc = location
+            .map(|l| format!("Location: {l}\r\n"))
+            .unwrap_or_default();
+        format!("HTTP/1.1 {status_line}\r\n{loc}Content-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    fn never_contacted(listener: &TcpListener) -> bool {
+        listener.set_nonblocking(true).expect("nonblocking");
+        matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    }
+
+    #[tokio::test]
+    async fn every_3xx_shape_is_a_refused_redirect() {
+        let target = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let elsewhere = format!("http://{}/next", target.local_addr().expect("addr"));
+        let origin = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let origin_addr = origin.local_addr().expect("addr");
+        let same = format!("http://{origin_addr}/other");
+        let shapes = vec![
+            head("302 Found", Some(&elsewhere)),
+            head("301 Moved Permanently", Some(&elsewhere)),
+            head("307 Temporary Redirect", Some(&same)),
+            head("308 Permanent Redirect", Some(&same)),
+            head("303 See Other", Some("https://example.invalid/x")),
+            head("302 Found", None),
+            head("300 Multiple Choices", Some(&elsewhere)),
+            head("304 Not Modified", None),
+            head("305 Use Proxy", Some(&elsewhere)),
+            head("306 Switch Proxy", None),
+        ];
+        let n = shapes.len();
+        let server = serve(origin, shapes);
+        let client = build_client(Duration::from_secs(5)).expect("client");
+        // Userinfo AND a query value carry the marker: the refused-redirect message must name the
+        // endpoint (its host) and must not carry either secret, on BOTH paths (policy and guard).
+        let url = ProviderUrl::parse(&format!("http://u:{SECRET}@{origin_addr}/v1?key={SECRET}"))
+            .expect("parses");
+        // Every shape is tried before asserting, so a mutation names ALL the shapes it breaks.
+        let mut wrong = Vec::new();
+        for i in 0..n {
+            match url
+                .request(&client, reqwest::Method::POST, &[])
+                .send()
+                .await
+            {
+                Ok(r) => wrong.push(format!(
+                    "shape {i} reached the caller as status {}",
+                    r.status()
+                )),
+                Err(
+                    e @ ProviderError::ResponseContract {
+                        reason: ResponseContractCause::RedirectRefused,
+                        ..
+                    },
+                ) if e.to_string().contains("127.0.0.1") && !e.to_string().contains(SECRET) => {}
+                Err(e) => wrong.push(format!("shape {i}: {e:?}")),
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "every 3xx must be a refused redirect naming its endpoint and no secret: {wrong:#?}"
+        );
+        let heads = server.join().expect("server");
+        assert_eq!(
+            heads.len(),
+            n,
+            "the origin must see exactly one request per call, none re-sent"
+        );
+        assert!(never_contacted(&target), "a redirect target was contacted");
+    }
+
+    #[test]
+    fn build_client_succeeds_with_the_default_timeout() {
+        assert!(build_client(crate::provider::DEFAULT_CLIENT_TIMEOUT).is_ok());
+    }
 
     #[test]
     fn redacted_hides_userinfo_and_keeps_host() {
@@ -897,7 +1046,7 @@ mod tests {
     async fn send_composes_a_redacted_error_on_connection_failure() {
         let url =
             ProviderUrl::parse("http://alice:s3cret@127.0.0.1:1/v1?key=q3ry").expect("parses");
-        let client = reqwest::Client::builder().build().expect("client");
+        let client = build_client(Duration::from_secs(5)).expect("client");
         // `expect_err` would require the Ok type to be `Debug` — and `ProviderResponse`
         // deliberately is not. The invariant has teeth: the test bends, not the type.
         let err = match url

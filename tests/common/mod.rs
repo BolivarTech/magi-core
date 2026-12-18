@@ -643,3 +643,94 @@ mod cli_stub {
 
 #[cfg(all(feature = "claude-cli", feature = "test-utils"))]
 pub use cli_stub::*;
+
+/// A loopback server that answers EVERY connection with the same canned `reply`, until `served` is
+/// called or it is dropped (M-6: dropping it stops and joins the thread, so a failing test leaves no
+/// thread behind). It serves as many connections as the client makes, so a test never has to guess
+/// how many requests retries or rotation will send.
+pub struct CannedServer {
+    pub addr: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<usize>>,
+}
+
+/// How long the accept loop sleeps between polls while no client is connecting.
+const CANNED_SERVER_POLL: Duration = Duration::from_millis(10);
+
+impl CannedServer {
+    /// Answers every connection with a `302` to `location`, which may point anywhere, including back
+    /// at itself.
+    pub fn redirect(location: String) -> Self {
+        Self::start(format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ))
+    }
+
+    /// Answers every connection with `reply`, a complete HTTP/1.1 response.
+    pub fn start(reply: String) -> Self {
+        let (listener, addr) = bind_loopback();
+        listener.set_nonblocking(true).expect("nonblocking");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut served = 0usize;
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).expect("blocking stream");
+                        stream
+                            .set_read_timeout(Some(DEADLINE))
+                            .expect("read timeout");
+                        let mut head = Vec::new();
+                        let mut buf = [0u8; 4096];
+                        while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < MAX_HEAD {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => break,
+                                Ok(n) => head.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        let _ = stream.write_all(reply.as_bytes());
+                        served += 1;
+                        hang_up(stream);
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(CANNED_SERVER_POLL)
+                    }
+                    Err(e) => panic!("canned server accept failed: {e}"),
+                }
+            }
+            served
+        });
+        CannedServer {
+            addr,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    /// Stops the server and returns how many connections it served.
+    ///
+    /// The loop checks `stop` only between connections, so a connection already accepted is counted
+    /// before the thread exits: calling this right after the client got its `302` never under-counts.
+    pub fn served(mut self) -> usize {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.handle
+            .take()
+            .map_or(0, |h| h.join().expect("canned server thread"))
+    }
+}
+
+impl Drop for CannedServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// True when nothing ever connected to `listener`.
+pub fn never_contacted(listener: &TcpListener) -> bool {
+    listener.set_nonblocking(true).expect("nonblocking");
+    matches!(listener.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock)
+}

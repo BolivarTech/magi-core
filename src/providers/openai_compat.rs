@@ -20,7 +20,7 @@ use crate::provider::{
     Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, FinishReason,
     ReasoningControl, ReasoningState,
 };
-use crate::providers::provider_url::ProviderUrl;
+use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -448,7 +448,7 @@ pub(crate) fn reasoning_field(
 /// .expect("valid url");
 /// ```
 pub struct OpenAiCompatibleProvider {
-    client: reqwest::Client,
+    client: HttpClient,
     /// The URL authority. **Never a `String`**: a secret must not be storable as plain text, so
     /// that no future `derive(Debug)`, `format!` or log statement can print it.
     base_url: ProviderUrl,
@@ -621,16 +621,7 @@ impl OpenAiCompatibleProvider {
         dialect: Dialect,
         timeout: Duration,
     ) -> Result<Self, ProviderError> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            // Referer OFF. The default puts the ORIGINAL url — query string included — in the
-            // `Referer` header of a redirect, handing a query-authenticated credential to the
-            // target origin, which is exactly the leak this module exists to prevent, and it
-            // survives every other defense because it never touches our own rendering.
-            // An LLM API client has no use for Referer.
-            .referer(false)
-            .build()
-            .map_err(|e| crate::provider::client_build_error(&e))?;
+        let client = build_client(timeout)?;
         Ok(Self {
             client,
             base_url,

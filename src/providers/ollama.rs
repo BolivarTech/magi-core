@@ -47,7 +47,7 @@ use async_trait::async_trait;
 use crate::error::{ProviderError, ResponseContractCause};
 use crate::provider::{Completion, CompletionConfig, DEFAULT_CLIENT_TIMEOUT, LlmProvider};
 use crate::providers::ollama_wire::{NativeMessage, NativeRequest, NativeResponse, native_error};
-use crate::providers::provider_url::ProviderUrl;
+use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use crate::rotation::ProviderProbe;
 
 /// Native Ollama provider: `/api/chat` completions + `/api/show` + `/api/tags`
@@ -56,7 +56,7 @@ pub struct OllamaProvider {
     /// The URL authority — never a `String`, so a reverse proxy's credentials in front of Ollama
     /// cannot leak through `Debug` or an error message.
     base_url: ProviderUrl,
-    client: reqwest::Client,
+    client: HttpClient,
     /// The model tag, passed through unchanged. Held here since `4.0.0`; before that it lived
     /// inside the wrapped OpenAI-compatible provider, which no longer exists.
     model: String,
@@ -173,13 +173,7 @@ impl OllamaProvider {
         } else {
             given
         };
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            // Referer OFF — see the note in the OpenAI-compatible provider: on a redirect the
-            // client would send the ORIGINAL url, query string included, to the target origin.
-            .referer(false)
-            .build()
-            .map_err(|e| crate::provider::client_build_error(&e))?;
+        let client = build_client(timeout)?;
         Ok(Self {
             base_url: base,
             client,
@@ -603,6 +597,7 @@ mod tests {
         // distinguishable from a different timeout. If a future reqwest stopped surfacing
         // the timeout at all, the second assertion fails rather than passing vacuously,
         // which is the property that makes this cheap test honest instead of decorative.
+        use crate::providers::provider_url::test_access::same_configuration;
         let base = "http://127.0.0.1:1";
         let by_new = OllamaProvider::new(base, "m").expect("constructs");
         let by_default =
@@ -610,14 +605,12 @@ mod tests {
         let by_short = OllamaProvider::with_timeout(base, "m", Duration::from_millis(200))
             .expect("constructs");
 
-        assert_eq!(
-            format!("{:?}", by_new.client),
-            format!("{:?}", by_default.client),
+        assert!(
+            same_configuration(&by_new.client, &by_default.client),
             "new must still build the client with DEFAULT_CLIENT_TIMEOUT"
         );
-        assert_ne!(
-            format!("{:?}", by_new.client),
-            format!("{:?}", by_short.client),
+        assert!(
+            !same_configuration(&by_new.client, &by_short.client),
             "a different timeout must be observable, or the assertion above proves nothing"
         );
     }

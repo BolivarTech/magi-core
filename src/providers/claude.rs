@@ -7,8 +7,7 @@ use crate::provider::{
     Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, FinishReason,
     LlmProvider, ReasoningControl, ReasoningState, resolve_claude_alias,
 };
-use crate::providers::provider_url::ProviderUrl;
-use reqwest::Client;
+use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -39,7 +38,7 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// # }
 /// ```
 pub struct ClaudeProvider {
-    client: Client,
+    client: HttpClient,
     /// The endpoint authority. A constant with no secret in it, yet still held as the authority
     /// type rather than a `&str`: it is what gives this provider the bounded body readers, and a
     /// rule that holds "except here" is a rule someone eventually applies wrong.
@@ -193,13 +192,7 @@ impl ClaudeProvider {
         timeout: Duration,
     ) -> Result<Self, ProviderError> {
         let model_id = resolve_claude_alias(&model.into())?;
-        let client = Client::builder()
-            .timeout(timeout)
-            // Referer OFF — see the note in the OpenAI-compatible provider: on a redirect the
-            // client would send the ORIGINAL url, query string included, to the target origin.
-            .referer(false)
-            .build()
-            .map_err(|e| crate::provider::client_build_error(&e))?;
+        let client = build_client(timeout)?;
         Ok(Self {
             client,
             endpoint: ProviderUrl::parse(API_BASE_URL)?,
@@ -1610,6 +1603,77 @@ mod tests {
             }
             other => panic!("expected Http with header, got: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_cross_origin_redirect_never_receives_the_api_key() {
+        use crate::error::{ProviderError, ResponseContractCause};
+        use crate::provider::{CompletionConfig, LlmProvider};
+        use crate::providers::provider_url::{ProviderUrl, build_client};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let target = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let elsewhere = format!("http://{}/steal", target.local_addr().expect("addr"));
+        let origin = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let origin_addr = origin.local_addr().expect("addr");
+        // Half-close and DRAIN before dropping: the request carries a JSON
+        // body, and dropping a socket with unread bytes sends RST, which the client reports as a
+        // connection error instead of the 302 (fix 2 of `tests/common/mod.rs`, which src tests cannot use).
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = origin.accept().expect("accept");
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .ok();
+            // Read up to the end of the head, never a single read(): a head split across two
+            // segments would hide `x-api-key` from the assertion below.
+            let mut head = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => head.extend_from_slice(&buf[..k]),
+                }
+            }
+            let reply = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {elsewhere}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(reply.as_bytes());
+            let _ = s.shutdown(std::net::Shutdown::Write);
+            let mut sink = [0u8; 4096];
+            while matches!(s.read(&mut sink), Ok(k) if k > 0) {}
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        let provider = super::ClaudeProvider {
+            client: build_client(std::time::Duration::from_secs(5)).expect("client"),
+            endpoint: ProviderUrl::parse(&format!("http://{origin_addr}/v1/messages"))
+                .expect("url"),
+            api_key: "sk-ant-NEVER-FORWARDED".to_string(),
+            model: "claude-sonnet-4-6".to_string(),
+        };
+        let err = provider
+            .complete("sys", "usr", &CompletionConfig::default())
+            .await
+            .expect_err("a redirect is refused");
+        let first = server.join().expect("server");
+        assert!(
+            first.to_ascii_lowercase().contains("x-api-key"),
+            "the configured origin is the one that gets it"
+        );
+        assert!(
+            matches!(
+                err,
+                ProviderError::ResponseContract {
+                    reason: ResponseContractCause::RedirectRefused,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        target.set_nonblocking(true).expect("nonblocking");
+        assert!(
+            matches!(target.accept(), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "the second origin was contacted, and with it the key"
+        );
     }
 
     // -- Client reuse --
