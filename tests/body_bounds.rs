@@ -79,6 +79,11 @@ fn serve_one_body(status: &str, body_len: usize) -> (String, std::thread::JoinHa
     serve_framed(status, vec![b'x'; body_len], Framing::Length)
 }
 
+/// Serves ONE request with `status` and exactly `body`, then hangs up cleanly.
+fn serve_body(status: &str, body: String) -> (String, std::thread::JoinHandle<()>) {
+    serve_framed(status, body.into_bytes(), Framing::Length)
+}
+
 fn serve_framed(
     status: &str,
     body: Vec<u8>,
@@ -216,20 +221,56 @@ async fn an_error_body_over_the_cap_keeps_its_prefix_and_announces_the_cut() {
         .expect_err("a 500 is an error");
     server.join().expect("server thread");
 
-    let rendered = err.to_string();
+    assert_eq!(
+        err.to_string(),
+        "http error 500",
+        "the server's text never rides the Display"
+    );
+    let ProviderError::Http { body, .. } = &err else {
+        panic!("a 500 is an Http error: {err:?}");
+    };
     assert!(
-        rendered.contains("truncated"),
-        "a body cut short must say so, or its last byte reads as the server's last word: {rendered}"
+        body.contains("truncated"),
+        "a body cut short must say so, or its last byte reads as the server's last word: {body}"
     );
     assert!(
-        rendered.contains("xxxx"),
-        "and the prefix is kept — that is the point of not failing here: {rendered}"
+        body.contains("xxxx"),
+        "and the prefix is kept in the field: {body}"
     );
     assert!(
-        rendered.len() < DIAGNOSTIC_CAP * 2,
-        "the retained prefix is bounded, not the whole body: {} bytes",
-        rendered.len()
+        body.len() < DIAGNOSTIC_CAP * 2,
+        "the retained prefix is bounded: {} bytes",
+        body.len()
     );
+}
+
+#[tokio::test]
+async fn an_oversized_error_body_never_reaches_the_display_and_stays_capped_in_its_field() {
+    const EARLY: &str = "sk-EARLY-MARKER";
+    const LATE: &str = "sk-LATE-MARKER";
+    let body = format!("{EARLY}{}{LATE}", "y".repeat(DIAGNOSTIC_CAP * 2));
+    let (addr, server) = serve_body("500 Internal Server Error", body);
+    let provider = OpenAiCompatibleProvider::with_dialect(
+        format!("http://{addr}/v1"),
+        "m",
+        None,
+        magi_core::providers::openai_compat::Dialect::MaxTokens,
+        magi_core::provider::DEFAULT_CLIENT_TIMEOUT,
+    )
+    .expect("constructs");
+    let err = provider
+        .complete("sys", "usr", &CompletionConfig::default())
+        .await
+        .expect_err("500");
+    server.join().expect("server thread");
+    let shown = err.to_string();
+    assert!(!shown.contains(EARLY) && !shown.contains(LATE), "{shown}");
+    let ProviderError::Http { body, .. } = &err else {
+        panic!("{err:?}")
+    };
+    assert!(body.contains(EARLY), "the prefix keeps what came first");
+    assert!(!body.contains(LATE), "and the cap drops what came after it");
+    assert!(body.contains("truncated"));
 }
 
 #[cfg(feature = "ollama")]

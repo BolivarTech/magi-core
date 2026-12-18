@@ -1458,23 +1458,277 @@ mod tests {
 
     // -- ProviderError Display tests --
 
-    /// ProviderError::Http contains status code and body in Display output.
+    /// The status is shown; the body a server chose is not, and stays in its field.
     #[test]
-    fn test_provider_error_http_display_contains_status_and_body() {
+    fn test_provider_error_http_display_is_the_status_alone_and_the_body_stays_in_its_field() {
         let err = ProviderError::Http {
             status: 500,
             body: "Internal Server Error".to_string(),
             retry_after_raw: vec![],
             received_at: None,
         };
-        let display = format!("{err}");
+        assert_eq!(err.to_string(), "http error 500");
         assert!(
-            display.contains("500"),
-            "Display should contain status code"
+            matches!(&err, ProviderError::Http { body, .. } if body == "Internal Server Error")
+        );
+    }
+
+    /// The README's two lists say which variants carry a server's text in their Display. Each claim
+    /// is checked against the Display itself, so the day a Display changes (say, `Auth` stops showing its body), the
+    /// README has to move with it or this test goes red.
+    #[test]
+    fn the_readme_lists_each_variant_on_the_side_its_display_is_on() {
+        const README: &str = include_str!("../README.md");
+        const NO_LONGER: &str = "These no longer travel in the error text:";
+        const STILL: &str = "These still travel in the error text:";
+        const MARKER: &str = "SERVER-TEXT-MARKER";
+
+        fn list_after<'a>(readme: &'a str, intro: &str) -> Vec<&'a str> {
+            let mut lines = readme.lines().skip_while(|l| l.trim() != intro);
+            assert!(lines.next().is_some(), "the README lost the line {intro:?}");
+            lines
+                .skip_while(|l| l.trim().is_empty())
+                .take_while(|l| l.trim_start().starts_with("- "))
+                .collect()
+        }
+        fn listed(list: &[&str], variant: &str) -> bool {
+            let name = format!("`{variant}`");
+            list.iter().any(|l| l.contains(&name))
+        }
+
+        let no_longer = list_after(README, NO_LONGER);
+        let still = list_after(README, STILL);
+        let shown = [
+            (
+                "Http",
+                ProviderError::Http {
+                    status: 500,
+                    body: MARKER.to_string(),
+                    retry_after_raw: vec![],
+                    received_at: None,
+                }
+                .to_string(),
+            ),
+            (
+                "RetryAbandoned",
+                ProviderError::RetryAbandoned {
+                    reason: AbandonReason::RetryAfterUnintelligible {
+                        raw: MARKER.to_string(),
+                    },
+                    attempts: 2,
+                }
+                .to_string(),
+            ),
+            (
+                "Auth",
+                ProviderError::Auth {
+                    message: MARKER.to_string(),
+                }
+                .to_string(),
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (variant, text) in shown {
+            let travels = text.contains(MARKER);
+            let (right, other) = if travels {
+                (&still, &no_longer)
+            } else {
+                (&no_longer, &still)
+            };
+            if !listed(right, variant) || listed(other, variant) {
+                let side = if travels { STILL } else { NO_LONGER };
+                wrong.push(format!(
+                    "`{variant}` belongs only under {side:?}; its Display is {text:?}"
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "README and Display disagree: {wrong:#?}");
+    }
+
+    /// A server-chosen Retry-After value reaches the typed field, never the text.
+    #[test]
+    fn an_unintelligible_retry_after_keeps_its_text_out_of_the_display_and_in_its_field() {
+        const MARKER: &str = "SECRET-RETRY-AFTER-MARKER";
+        let err = ProviderError::RetryAbandoned {
+            reason: AbandonReason::RetryAfterUnintelligible {
+                raw: MARKER.to_string(),
+            },
+            attempts: 2,
+        };
+        let text = err.to_string();
+        assert!(
+            !text.contains(MARKER),
+            "the Display carries the server's header text: {text}"
         );
         assert!(
-            display.contains("Internal Server Error"),
-            "Display should contain body"
+            text.contains(&format!(
+                "unintelligible Retry-After ({} bytes)",
+                MARKER.len()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains("2 attempt(s)"),
+            "the attempt count stays: {text}"
+        );
+        assert!(
+            matches!(&err, ProviderError::RetryAbandoned { reason: AbandonReason::RetryAfterUnintelligible { raw }, .. } if raw == MARKER)
+        );
+    }
+
+    /// The body a server chose is not printed by Debug either: only its length is.
+    #[test]
+    fn the_debug_of_an_http_error_shows_the_body_length_not_its_text() {
+        const MARKER: &str = "SECRET-BODY-MARKER-sk-0123456789";
+        const RA_ONE: &str = "SECRET-RETRY-AFTER-ONE";
+        const RA_TWO: &str = "later-SECRET-RETRY-AFTER-TWO";
+        let err = ProviderError::Http {
+            status: 500,
+            body: MARKER.to_string(),
+            retry_after_raw: vec![RA_ONE.to_string(), RA_TWO.to_string()],
+            received_at: None,
+        };
+        let length = format!("body_len: {}", MARKER.len());
+        let header_length = format!("retry_after_raw_len: {}", RA_ONE.len() + RA_TWO.len());
+        for (form, text) in [
+            ("{:?}", format!("{err:?}")),
+            ("{:#?}", format!("{err:#?}")),
+            (
+                "MagiError {:?}",
+                format!("{:?}", MagiError::Provider(err.clone())),
+            ),
+        ] {
+            assert!(
+                !text.contains(MARKER),
+                "{form} prints the server's body: {text}"
+            );
+            assert!(
+                text.contains(&length),
+                "{form} must show the body's length: {text}"
+            );
+            assert!(
+                !text.contains(RA_ONE) && !text.contains(RA_TWO),
+                "{form} prints the server's Retry-After values: {text}"
+            );
+            assert!(
+                text.contains(&header_length),
+                "{form} must show the Retry-After total length: {text}"
+            );
+            assert!(
+                text.contains("Http"),
+                "{form} must still name the variant: {text}"
+            );
+            assert!(
+                text.contains("500"),
+                "{form} must still show the status: {text}"
+            );
+        }
+        assert!(
+            matches!(&err, ProviderError::Http { body, retry_after_raw, .. }
+                if body == MARKER && retry_after_raw.len() == 2),
+            "the text stays in the typed fields"
+        );
+    }
+
+    /// A server-chosen Retry-After value is not printed by Debug, through the error or on its own.
+    #[test]
+    fn the_debug_of_an_unintelligible_retry_after_shows_its_length_not_its_text() {
+        const MARKER: &str = "SECRET-RETRY-AFTER-MARKER";
+        let reason = AbandonReason::RetryAfterUnintelligible {
+            raw: MARKER.to_string(),
+        };
+        let err = ProviderError::RetryAbandoned {
+            reason: reason.clone(),
+            attempts: 2,
+        };
+        let length = format!("raw_len: {}", MARKER.len());
+        for (form, text) in [
+            ("reason {:?}", format!("{reason:?}")),
+            ("error {:?}", format!("{err:?}")),
+            ("error {:#?}", format!("{err:#?}")),
+        ] {
+            assert!(
+                !text.contains(MARKER),
+                "{form} prints the server's header text: {text}"
+            );
+            assert!(
+                text.contains(&length),
+                "{form} must show the header's length: {text}"
+            );
+            assert!(
+                text.contains("RetryAfterUnintelligible"),
+                "{form} must still name the reason: {text}"
+            );
+        }
+        assert!(
+            format!("{err:?}").contains("attempts: 2"),
+            "the attempt count stays in the Debug"
+        );
+    }
+
+    /// Every arm the hand-written Debug and Display do not shorten prints exactly what the derive printed
+    /// (and, for the two numeric abandon reasons, what `{reason:?}` put in the Display).
+    #[test]
+    fn the_hand_written_debug_and_display_keep_the_derived_text_for_every_untouched_arm() {
+        use std::time::Duration;
+        let too_long = AbandonReason::RetryAfterTooLong {
+            requested: Duration::from_secs(600),
+            cap: Duration::from_secs(300),
+        };
+        let budget = AbandonReason::OperationBudgetExhausted {
+            elapsed: Duration::from_secs(601),
+            budget: Duration::from_secs(450),
+        };
+        let telemetry = crate::provider::CompletionTelemetry::unmeasured();
+        let cases: Vec<(String, String)> = vec![
+            (format!("{:?}", ProviderError::Network { message: "m".into() }), r#"Network { message: "m" }"#.into()),
+            (format!("{:?}", ProviderError::Timeout { message: "t".into() }), r#"Timeout { message: "t" }"#.into()),
+            (format!("{:?}", ProviderError::Auth { message: "a".into() }), r#"Auth { message: "a" }"#.into()),
+            (
+                format!("{:?}", ProviderError::Process { exit_code: Some(2), stderr: "e".into() }),
+                r#"Process { exit_code: Some(2), stderr: "e" }"#.into(),
+            ),
+            (format!("{:?}", ProviderError::NestedSession), "NestedSession".into()),
+            (
+                format!("{:?}", ProviderError::external("x", ExternalErrorKind::Other)),
+                r#"External { message: "x", kind: Other }"#.into(),
+            ),
+            (
+                format!(
+                    "{:?}",
+                    ProviderError::ResponseContract { reason: ResponseContractCause::Unreadable, detail: "d".into() }
+                ),
+                r#"ResponseContract { reason: Unreadable, detail: "d" }"#.into(),
+            ),
+            (format!("{:?}", ProviderError::ResponseTooLarge { limit: 7 }), "ResponseTooLarge { limit: 7 }".into()),
+            (
+                format!("{:?}", ProviderError::EmptyCompletion { telemetry: telemetry.clone(), cap: 7 }),
+                format!("EmptyCompletion {{ telemetry: {telemetry:?}, cap: 7 }}"),
+            ),
+            (format!("{:?}", ProviderError::NoGeneration { done_reason: None }), "NoGeneration { done_reason: None }".into()),
+            (format!("{too_long:?}"), "RetryAfterTooLong { requested: 600s, cap: 300s }".into()),
+            (format!("{budget:?}"), "OperationBudgetExhausted { elapsed: 601s, budget: 450s }".into()),
+            (
+                format!("{:?}", ProviderError::RetryAbandoned { reason: budget.clone(), attempts: 2 }),
+                "RetryAbandoned { reason: OperationBudgetExhausted { elapsed: 601s, budget: 450s }, attempts: 2 }".into(),
+            ),
+            (
+                ProviderError::RetryAbandoned { reason: too_long, attempts: 1 }.to_string(),
+                "retry abandoned after 1 attempt(s): RetryAfterTooLong { requested: 600s, cap: 300s }".into(),
+            ),
+            (
+                ProviderError::RetryAbandoned { reason: budget, attempts: 2 }.to_string(),
+                "retry abandoned after 2 attempt(s): OperationBudgetExhausted { elapsed: 601s, budget: 450s }".into(),
+            ),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(got, want)| got != want)
+            .map(|(got, want)| format!("want {want:?}, got {got:?}"))
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "a hand-written arm no longer prints what the derive printed: {wrong:#?}"
         );
     }
 

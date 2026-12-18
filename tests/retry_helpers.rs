@@ -43,6 +43,18 @@ fn captured_warnings_stays_empty_when_nothing_warns() {
 }
 
 #[test]
+fn captured_warnings_with_fields_keeps_the_fields_next_to_the_message() {
+    // The sibling helper drops fields when a message exists; this one must not, or a test
+    // asserting that a field is ABSENT would pass while it captured nothing.
+    let w = common::captured_warnings_with_fields(|| tracing::warn!(probe = 7_u64, "canary"));
+    assert!(
+        w.iter()
+            .any(|s| s.contains("canary") && s.contains("probe=7")),
+        "captured_warnings_with_fields returned {w:?}"
+    );
+}
+
+#[test]
 fn with_config_actually_emits_the_dangerous_settings_warnings() {
     // `dangerous_settings()` can be flawless and called by nobody. This test is the one that
     // joins the two halves.

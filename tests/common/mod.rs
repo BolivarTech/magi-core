@@ -160,6 +160,20 @@ pub fn hang_up(mut stream: std::net::TcpStream) {
 /// and adding one for a test helper would break the milestone's zero-new-dependencies rule.
 #[cfg(feature = "test-utils")]
 pub fn captured_warnings<F: FnOnce()>(f: F) -> Vec<String> {
+    capture(f, false)
+}
+
+/// Like [`captured_warnings`], but each line is the message FOLLOWED by every structured field
+/// (`message name=value ...`), so a test can assert on a field a `warn!` carries next to its text.
+#[cfg(feature = "test-utils")]
+pub fn captured_warnings_with_fields<F: FnOnce()>(f: F) -> Vec<String> {
+    capture(f, true)
+}
+
+/// The capture both public helpers share. With `with_fields` false a line is the message when the
+/// event has one (the fields otherwise); with it true, the message is followed by every field.
+#[cfg(feature = "test-utils")]
+fn capture<F: FnOnce()>(f: F, with_fields: bool) -> Vec<String> {
     use std::sync::{Arc, Mutex};
     use tracing::field::{Field, Visit};
     use tracing::span::{Attributes, Id, Record};
@@ -168,6 +182,7 @@ pub fn captured_warnings<F: FnOnce()>(f: F) -> Vec<String> {
     #[derive(Default)]
     struct Collector {
         lines: Arc<Mutex<Vec<String>>>,
+        with_fields: bool,
     }
 
     /// Pulls the formatted body out of an event's fields.
@@ -206,7 +221,15 @@ pub fn captured_warnings<F: FnOnce()>(f: F) -> Vec<String> {
             }
             let mut grab = Grab::default();
             event.record(&mut grab);
-            let line = grab.message.unwrap_or_else(|| grab.others.join(" "));
+            let line = if self.with_fields {
+                format!(
+                    "{} {}",
+                    grab.message.unwrap_or_default(),
+                    grab.others.join(" ")
+                )
+            } else {
+                grab.message.unwrap_or_else(|| grab.others.join(" "))
+            };
             if let Ok(mut guard) = self.lines.lock() {
                 guard.push(line);
             }
@@ -218,6 +241,7 @@ pub fn captured_warnings<F: FnOnce()>(f: F) -> Vec<String> {
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let collector = Collector {
         lines: Arc::clone(&lines),
+        with_fields,
     };
     tracing::subscriber::with_default(collector, f);
     lines.lock().map(|g| g.clone()).unwrap_or_default()
