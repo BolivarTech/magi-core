@@ -18,11 +18,19 @@
 //! The old names clippy still honours through `renamed_and_removed_lints`
 //! (`clippy::disallowed_method`, `clippy::disallowed_type`) count as the lints they were renamed to.
 //!
-//! A `cfg_attr` whose predicate mentions `dylint_lib` under a `not` is reported wherever it is, and
-//! whatever it carries: it applies in the stable clippy run and vanishes from the Dylint run, so an
-//! `allow` inside it would switch the net off where this lint cannot see it. After expansion the
+//! A `cfg_attr` is reported wherever it is, whatever its predicate and whether or not it applies in
+//! the compilation being linted, when what it carries allows or expects one of the net lints or a
+//! group that covers them, directly or inside a nested `cfg_attr`. The one legitimate site is
+//! unconditional, so a conditional one is never needed; and a predicate that is false in the Dylint
+//! run (`clippy`, which only clippy-driver sets; `not(feature = ..)`, since the run enables every
+//! feature) would otherwise switch the net off where this lint cannot see it. After expansion the
 //! compiler keeps only the predicate of a `cfg_attr`, not the attributes it carried, so the rule
-//! reads the predicate. No attribute of the crate has a reason to hide from its own lints.
+//! re-parses the attribute's source text with the compiler's own parser. When that text cannot be
+//! read as an attribute whose arguments are all meta items, the rule falls back to looking for the
+//! names in the raw text, and reports on a match.
+//!
+//! A `cfg_attr` whose predicate mentions `dylint_lib` under a `not` is also reported wherever it is,
+//! and whatever it carries: no attribute of the crate has a reason to hide from its own lints.
 //!
 //! Zero attributes is not reported: without its `allow`, `build_client` fails the clippy gate.
 //!
@@ -31,8 +39,9 @@
 //! module it opens; an outer attribute on a `mod` item belongs to the module that declares it. A
 //! `cfg_attr` counts when it applies in the compilation being linted, because the attributes are
 //! read after expansion; one that does not apply there (`cfg_attr(test, ..)`, say) switches
-//! nothing off in that compilation. An attribute that names both lints counts once for each and
-//! gives one diagnostic.
+//! nothing off in that compilation (it is still reported, by the `cfg_attr` rule below the counting
+//! ones). An attribute that names both lints counts once for each and gives one diagnostic, and so
+//! does an applied `cfg_attr`: its diagnostic covers the whole attribute.
 //!
 //! The diagnostics are emitted once the whole crate has been read, at the level of the crate
 //! root, so a local `allow` of this lint cannot silence one.
@@ -44,10 +53,14 @@
 
 use clippy_utils::diagnostics::span_lint;
 use rustc_ast::attr::data_structures::CfgEntry;
-use rustc_ast::{AttrId, AttrKind, AttrStyle, Attribute, Crate, Item, ItemKind, SyntheticAttr};
+use rustc_ast::{
+    AttrId, AttrKind, AttrStyle, Attribute, Crate, Item, ItemKind, MetaItemInner, SyntheticAttr,
+};
 use rustc_data_structures::fx::FxHashMap;
-use rustc_lint::{EarlyContext, EarlyLintPass};
-use rustc_span::{Span, sym};
+use rustc_lint::{EarlyContext, EarlyLintPass, LintContext};
+use rustc_parse::lexer::StripTokens;
+use rustc_parse::parser::attr::InnerAttrPolicy;
+use rustc_span::{FileName, Span, sym};
 
 use crate::{PROVIDER_URL_MODULE, report_span, segments, starts_with};
 
@@ -95,7 +108,7 @@ struct Site {
     types: bool,
     /// True when it names one of `NET_COVERING_GROUPS`.
     group: bool,
-    /// True when it is a `cfg_attr` that applies only outside the Dylint run.
+    /// True when it is a `cfg_attr` that carries an allow of the net or hides from the Dylint run.
     hidden: bool,
 }
 
@@ -143,10 +156,10 @@ impl EarlyLintPass for SingleAllowSite {
         }
     }
 
-    fn check_attribute(&mut self, _: &EarlyContext<'_>, attr: &Attribute) {
+    fn check_attribute(&mut self, cx: &EarlyContext<'_>, attr: &Attribute) {
         if let AttrKind::Synthetic(synthetic) = &attr.kind
             && let SyntheticAttr::CfgAttrTrace(predicate) = &**synthetic
-            && negates_dylint(predicate, false)
+            && (negates_dylint(predicate, false) || cfg_attr_carries_net(cx, attr.span))
         {
             self.sites.push(Site {
                 span: report_span(attr.span),
@@ -161,20 +174,7 @@ impl EarlyLintPass for SingleAllowSite {
         if !(attr.has_name(sym::allow) || attr.has_name(sym::expect)) {
             return;
         }
-        let names: Vec<String> = attr
-            .meta_item_list()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|inner| inner.meta_item())
-            .map(|meta| {
-                meta.path
-                    .segments
-                    .iter()
-                    .map(|segment| segment.ident.name.to_string())
-                    .collect::<Vec<_>>()
-                    .join("::")
-            })
-            .collect();
+        let names = meta_names(&attr.meta_item_list().unwrap_or_default());
         let names_any = |wanted: &[&str]| names.iter().any(|n| wanted.contains(&n.as_str()));
         let site_methods = names_any(NET_METHODS);
         let site_types = names_any(NET_TYPES);
@@ -203,6 +203,9 @@ impl EarlyLintPass for SingleAllowSite {
             .map(|site| site.span)
             .collect();
         reported.sort_by_key(|span| span.lo());
+        // An applied `cfg_attr` is seen twice: as its trace and as the `allow` it expanded into,
+        // whose span lies inside the trace's. One diagnostic per written attribute.
+        reported.dedup_by(|later, kept| kept.contains(*later));
         for span in reported {
             span_lint(cx, MAGI_SINGLE_ALLOW_SITE, span, MESSAGE);
         }
@@ -225,4 +228,94 @@ fn negates_dylint(entry: &CfgEntry, negated: bool) -> bool {
         CfgEntry::NameValue { name, .. } => negated && name.as_str() == DYLINT_CFG,
         CfgEntry::Bool(..) | CfgEntry::Version(..) => false,
     }
+}
+
+/// The paths of the meta items of `list`, each joined with `::`; items that are not meta items
+/// (literals) are skipped.
+fn meta_names(list: &[MetaItemInner]) -> Vec<String> {
+    list.iter()
+        .filter_map(MetaItemInner::meta_item)
+        .map(|meta| {
+            meta.path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.name.to_string())
+                .collect::<Vec<_>>()
+                .join("::")
+        })
+        .collect()
+}
+
+/// True when `name` is a net lint, by its current or old name, or a group that covers the net.
+fn names_net(name: &str) -> bool {
+    NET_METHODS.contains(&name) || NET_TYPES.contains(&name) || NET_COVERING_GROUPS.contains(&name)
+}
+
+/// True when the `cfg_attr` written at `span` carries, whatever its predicate, an `allow` or
+/// `expect` that names the net or a group covering it, also inside a nested `cfg_attr`.
+///
+/// The attribute is re-parsed from its source text, because after expansion only its predicate is
+/// left. When the text cannot be read as an attribute whose arguments are all meta items, the
+/// answer is whether the raw text contains one of the names: the rule fails closed.
+///
+/// Complexity: linear in the length of the attribute's text.
+fn cfg_attr_carries_net(cx: &EarlyContext<'_>, span: Span) -> bool {
+    let Ok(text) = cx.sess().source_map().span_to_snippet(span) else {
+        return false;
+    };
+    let raw_match = || {
+        NET_METHODS
+            .iter()
+            .chain(NET_TYPES)
+            .chain(NET_COVERING_GROUPS)
+            .any(|name| text.contains(name))
+    };
+    if !text.starts_with('#') {
+        return raw_match();
+    }
+    let psess = &cx.sess().psess;
+    let name = FileName::anon_source_code(&text);
+    let mut parser = match rustc_parse::new_parser_from_source_str(
+        psess,
+        name,
+        text.clone(),
+        StripTokens::Nothing,
+    ) {
+        Ok(parser) => parser,
+        Err(diags) => {
+            diags.into_iter().for_each(|diag| diag.cancel());
+            return raw_match();
+        }
+    };
+    let parsed = match parser.parse_attribute(InnerAttrPolicy::Permitted) {
+        Ok(parsed) => parsed,
+        Err(diag) => {
+            diag.cancel();
+            return raw_match();
+        }
+    };
+    match parsed.meta_item_list() {
+        Some(list) => payload_carries_net(&list),
+        None => raw_match(),
+    }
+}
+
+/// True when the arguments of a `cfg_attr` (predicate first, then the attributes it carries)
+/// carry an `allow`/`expect` naming the net or a covering group, at any depth of nested `cfg_attr`.
+///
+/// Complexity: linear in the number of meta items.
+fn payload_carries_net(list: &[MetaItemInner]) -> bool {
+    list.iter()
+        .skip(1)
+        .filter_map(MetaItemInner::meta_item)
+        .any(|meta| {
+            let inner = meta.meta_item_list().unwrap_or_default();
+            if meta.has_name(sym::allow) || meta.has_name(sym::expect) {
+                meta_names(inner).iter().any(|name| names_net(name))
+            } else if meta.has_name(sym::cfg_attr) {
+                payload_carries_net(inner)
+            } else {
+                false
+            }
+        })
 }
