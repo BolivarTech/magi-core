@@ -42,5 +42,11 @@ error: the safety-net allow must appear once, in `providers::provider_url`
 LL | #[cfg_attr(clippy, allow(clippy::all))] fn h() {} // BAD: a group that covers the net
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 7 previous errors
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:25:1
+   |
+LL | hide!(allow(clippy::disallowed_methods)); // BAD: unreadable, so reported
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 8 previous errors
 

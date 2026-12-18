@@ -16,6 +16,14 @@
 #[cfg_attr(clippy, allow(clippy::all))] fn h() {} // BAD: a group that covers the net
 #[cfg_attr(clippy, allow(clippy::needless_return))] fn i() {} // OK: not a net lint
 
+// A `cfg_attr` whose arguments arrive as a macro fragment cannot be read back from its source text.
+macro_rules! hide {
+    ($a:meta) => {
+        #[cfg_attr(clippy, $a)] fn j() {}
+    };
+}
+hide!(allow(clippy::disallowed_methods)); // BAD: unreadable, so reported
+
 mod error {
     pub enum ProviderError {
         A,
