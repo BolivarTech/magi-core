@@ -71,6 +71,40 @@ pub const DEFAULT_INPUT_WARN_TOKENS: usize = 150_000;
 /// The worst case per SEAT multiplies it further by `1 + max_rotations`.
 const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(1_320);
 
+/// How [`Magi::analyze`] dispatches the three seats.
+///
+/// The default is [`DispatchMode::Parallel`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum DispatchMode {
+    /// All seats are launched together.
+    #[default]
+    Parallel,
+    /// Seats run one after another, in the given order.
+    Serial(SerialOrder),
+}
+
+/// The order seats are dispatched in under [`DispatchMode::Serial`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SerialOrder {
+    seats: [AgentName; 3],
+}
+
+impl SerialOrder {
+    /// Builds an order from the three seats.
+    pub fn new(_order: [AgentName; 3]) -> Result<SerialOrder, MagiError> {
+        Ok(SerialOrder::default())
+    }
+}
+
+impl Default for SerialOrder {
+    fn default() -> Self {
+        Self {
+            seats: [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar],
+        }
+    }
+}
+
 /// Configuration for the MAGI orchestrator.
 ///
 /// Controls timeout per agent, maximum input size, and LLM completion parameters.
@@ -248,6 +282,9 @@ pub struct MagiConfig {
     /// [`MagiReport::input_size`]: crate::reporting::MagiReport::input_size
     /// [`TOKENS_PER_BYTE_DIVISOR`]: crate::reporting::TOKENS_PER_BYTE_DIVISOR
     pub input_warn_tokens: usize,
+
+    /// How the three seats are dispatched.
+    pub dispatch: DispatchMode,
 }
 
 /// The comparison, over a count already taken.
@@ -321,6 +358,7 @@ impl Default for MagiConfig {
             completion: CompletionConfig::default(),
             retry_on_schema_error: true,
             input_warn_tokens: DEFAULT_INPUT_WARN_TOKENS,
+            dispatch: DispatchMode::Parallel,
         }
     }
 }
@@ -722,6 +760,11 @@ impl MagiBuilder {
     /// This never causes an input to be rejected — see [`MagiConfig::input_warn_tokens`].
     pub fn with_input_warn_tokens(mut self, tokens: usize) -> Self {
         self.config.input_warn_tokens = tokens;
+        self
+    }
+
+    /// Sets how the seats are dispatched.
+    pub fn with_dispatch_mode(self, _mode: DispatchMode) -> Self {
         self
     }
 
@@ -9371,6 +9414,83 @@ mod tests {",
                 "one join -> released"
             );
         }
+    }
+
+    // ---- dispatch mode API ----
+
+    #[test]
+    fn the_default_dispatch_mode_is_parallel() {
+        assert_eq!(DispatchMode::default(), DispatchMode::Parallel);
+        assert_eq!(MagiConfig::default().dispatch, DispatchMode::Parallel);
+    }
+
+    #[test]
+    fn the_default_serial_order_is_caspar_melchior_balthasar() {
+        let expected =
+            SerialOrder::new([AgentName::Caspar, AgentName::Melchior, AgentName::Balthasar])
+                .expect("a permutation is valid");
+        assert_eq!(SerialOrder::default(), expected);
+        let other =
+            SerialOrder::new([AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar])
+                .expect("a permutation is valid");
+        assert_ne!(
+            SerialOrder::default(),
+            other,
+            "the default must not be the creation order"
+        );
+    }
+
+    #[test]
+    fn a_permutation_is_a_valid_serial_order() {
+        let a = SerialOrder::new([AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior])
+            .expect("a permutation is valid");
+        let b = SerialOrder::new([AgentName::Caspar, AgentName::Balthasar, AgentName::Melchior])
+            .expect("a permutation is valid");
+        assert_ne!(
+            a, b,
+            "two permutations are two orders: the order must be kept, not normalized"
+        );
+    }
+
+    #[test]
+    fn a_repeated_seat_is_rejected_naming_the_first_repeat() {
+        for (order, named) in [
+            (
+                [AgentName::Caspar, AgentName::Melchior, AgentName::Caspar],
+                "Caspar",
+            ),
+            (
+                [
+                    AgentName::Melchior,
+                    AgentName::Melchior,
+                    AgentName::Melchior,
+                ],
+                "Melchior",
+            ),
+            (
+                [AgentName::Balthasar, AgentName::Caspar, AgentName::Caspar],
+                "Caspar",
+            ),
+        ] {
+            match SerialOrder::new(order) {
+                Err(MagiError::InvalidInput { reason }) => {
+                    assert_eq!(reason, format!("serial order names {named} more than once"));
+                }
+                other => panic!("expected InvalidInput for {order:?}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn the_builder_carries_the_dispatch_mode_into_the_config() {
+        let mode = DispatchMode::Serial(SerialOrder::default());
+        let magi = MagiBuilder::new(
+            Arc::new(MockProvider::success("m", "m", vec![])) as Arc<dyn LlmProvider>
+        )
+        .with_dispatch_mode(mode.clone())
+        .build()
+        .unwrap();
+        assert_eq!(magi.config.dispatch, mode);
     }
 }
 

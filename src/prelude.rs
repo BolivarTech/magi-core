@@ -46,7 +46,8 @@ pub use crate::agent::{Agent, AgentFactory};
 
 // Orchestrator
 pub use crate::orchestrator::{
-    DEFAULT_INPUT_WARN_TOKENS, DEFAULT_MAX_INPUT_LEN, Magi, MagiBuilder, MagiConfig,
+    DEFAULT_INPUT_WARN_TOKENS, DEFAULT_MAX_INPUT_LEN, DispatchMode, Magi, MagiBuilder, MagiConfig,
+    SerialOrder,
 };
 
 // Rotation (MS2): declare fallbacks/lineages and read rotation telemetry.
