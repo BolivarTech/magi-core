@@ -2,6 +2,37 @@
 
 This guide lists every change in 5.0.0 that a consumer can observe, with what to do about it.
 
+## New: serial dispatch
+
+The three seats can now run one after another instead of all at once. Nothing changes unless you
+ask for it: the default is still parallel. The additions are:
+
+- `DispatchMode`, with `Parallel` (the default) and `Serial(SerialOrder)`. It is
+  `#[non_exhaustive]`, so a `match` on it needs a `_` arm.
+- `SerialOrder`, the order the seats run in. `SerialOrder::new` takes the three seats first to
+  last and returns `MagiError::InvalidInput` when one is repeated; `SerialOrder::default()` is
+  Caspar, Melchior, Balthasar.
+- `MagiBuilder::with_dispatch_mode`, and the public field `MagiConfig::dispatch` that it sets.
+
+All three types are in the prelude.
+
+```rust
+use magi_core::prelude::*;
+# fn provider() -> std::sync::Arc<dyn LlmProvider> { unimplemented!() }
+let order = SerialOrder::new([AgentName::Caspar, AgentName::Melchior, AgentName::Balthasar])?;
+let magi = MagiBuilder::new(provider())
+    .with_dispatch_mode(DispatchMode::Serial(order))
+    .build()?;
+# let _ = magi;
+# Ok::<(), MagiError>(())
+```
+
+In serial mode at most one completion request is in flight at a time, and the preflight probes
+of a fallback pool run one call at a time as well. Validation, retries, rotation, consensus and
+the report are the same as in parallel mode. What changes is the wall clock, which becomes the
+sum of the seats, and a run that can no longer reach its quorum stops dispatching early. The
+rustdoc of `DispatchMode::Serial` gives the worst-case formula.
+
 ## Errors that cut a run short now say which seats never ran
 
 With `DispatchMode::Serial` a run dispatches its three seats one after another, and it stops as
