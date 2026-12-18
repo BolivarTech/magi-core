@@ -1788,10 +1788,9 @@ pub(crate) fn compose_transport_message(op: &str, redacted_url: &str, cause_chai
 /// The top-level error is skipped on purpose: an HTTP client's `Display` interpolates the URL. Its
 /// causes (transport, I/O) describe the failure without it.
 ///
-/// Lives here rather than in the provider-URL module because it takes `&dyn Error` — it touches no
-/// HTTP type — and it must be reachable when only the Claude feature is enabled, which does not
-/// compile that module. Duplicating it would put two definitions on the one path that produces
-/// error text.
+/// Lives here rather than in the provider-URL module because it takes `&dyn Error` and touches no
+/// HTTP type; that module's transport mappers call it. Duplicating it would put two definitions on
+/// the one path that produces error text.
 #[cfg(any(feature = "claude-api", feature = "openai-compat"))]
 pub(crate) fn cause_chain(e: &dyn std::error::Error) -> String {
     let mut parts = Vec::new();

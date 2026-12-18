@@ -42,7 +42,12 @@ use crate::error::MAX_ERROR_BODY_PREFIX_BYTES;
 use crate::error::ProviderError;
 use crate::error::ResponseContractCause;
 
-/// The HTTP client every provider sends through.
+/// The HTTP client every provider sends through, built only by [`build_client`].
+///
+/// Opaque on purpose: the wrapped client is private, so no provider can reach a client error or
+/// configure a second client beside this one. It has no `Debug` and no `Serialize`: nothing about
+/// a client is worth printing or persisting, and a type that cannot be printed cannot leak through
+/// a `{:?}`. Requests go out through [`ProviderUrl::request`].
 pub(crate) struct HttpClient {
     inner: reqwest::Client,
 }
@@ -68,10 +73,32 @@ impl fmt::Display for RedirectsNotFollowed {
 
 impl std::error::Error for RedirectsNotFollowed {}
 
-/// Builds the one HTTP client a provider holds.
+/// Builds the one HTTP client a provider holds. The only place in the crate a client is built.
+///
+/// Every client gets the same three settings, so no provider can forget one:
+///
+/// * a **total** timeout of `timeout`, covering the request from send to the last body byte;
+/// * **no `Referer` header**, which by default would carry the original URL, query included, to
+///   a redirect target;
+/// * **no redirect followed**, to any destination, same origin included. A refused redirect
+///   reaches the caller as [`ProviderError::ResponseContract`] with
+///   [`ResponseContractCause::RedirectRefused`], never as `Http`, so it never condemns a lineage.
+///
+/// Call it once per provider, at construction: the client pools its connections internally and is
+/// meant to be reused across requests. O(1).
+///
+/// # Parameters
+/// - `timeout`: the total per-request timeout. `Duration::MAX` means none, which is dangerous: a
+///   backend that hangs while generating then hangs forever.
 ///
 /// # Errors
 /// [`ProviderError::Network`] if the client cannot be constructed.
+///
+/// # Example
+/// ```ignore
+/// let client = build_client(DEFAULT_CLIENT_TIMEOUT)?;
+/// let response = url.request(&client, reqwest::Method::POST, &["chat"]).send().await?;
+/// ```
 pub(crate) fn build_client(timeout: Duration) -> Result<HttpClient, ProviderError> {
     reqwest::Client::builder()
         .timeout(timeout)
@@ -446,6 +473,9 @@ impl ProviderRequest {
     /// Sends the request, converting any client failure into a composed, redacted error.
     ///
     /// # Errors
+    /// [`ProviderError::ResponseContract`] with [`ResponseContractCause::RedirectRefused`] for any
+    /// `3xx`, whether the redirect policy refused it or the response arrived as a status the policy
+    /// never sees (no `Location`, `300`, `304`, …); its body is not read.
     /// [`ProviderError::Timeout`] when the client timeout fired, [`ProviderError::Network`]
     /// otherwise. The message never contains the URL's secrets.
     pub(crate) async fn send(self) -> Result<ProviderResponse, ProviderError> {
