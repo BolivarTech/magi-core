@@ -577,6 +577,76 @@ On every run, successful or failed, `MagiReport.rotations` contains a `BTreeMap<
 
 With no rotations the text output is unchanged from the pre-rotation format.
 
+### When an account is refused, or a request is too large
+
+`MagiError::AccountRefused` means an endpoint answered `401` or `402`: the key is wrong, expired
+or out of credit. The error names each refusing endpoint once, redacted to `scheme://host:port`,
+and never shows the key. The fix is on the operator's side: top up the account or replace the
+key. A few things are worth knowing before you act on it:
+
+- **(a) An endpoint is an origin plus a credential, not a path.** Two keys against one host are
+  two accounts, and a `402` from one leaves the other alone. Behind a gateway that routes by path,
+  though, two backends with the same scheme, host, port and key are one endpoint, and a `402` from
+  one takes the other out of the run; give each backend its own host, port or key if that does
+  not suit you. In the other direction, the error prints each origin once and never the key or its
+  fingerprint, so two refused keys on one host print the same and the error cannot tell you which
+  account to top up. If you run several accounts against one host, test them one at a time or give
+  each its own host or port.
+- **(b) The server's text for a `401` does not reach the report.** The cause reads
+  `auth error 401`. To tell an invalid key from an expired one, check the backend's logs, or call
+  the provider outside a run and read `ProviderError::Auth.message` (its `Debug` shows only the
+  length; read the field). You can also wrap your provider in an `LlmProvider` of your own that
+  reads `Auth.message` with `..` before passing the error on. That text comes from a third party
+  and may repeat the credential, which is why the crate stopped carrying it, so what to do with
+  it is your call.
+- **(c) A credit refusal sent as `429` or `400` is not `AccountRefused`.** Only `401` and `402`
+  count; anything else keeps the route it had in 4.2.0.
+- **(d) In parallel mode the savings are best effort, and the endpoint-down cut can wait.** Each
+  seat may still send at most one request to each endpoint that another seat has just seen refuse
+  the account (none in serial mode). If an account refusal and an endpoint-down condition arrive
+  in the same run, the error is `AccountRefused`, and the run ends once the seats in flight finish
+  rather than at the first endpoint-down signal. Its message names only the account, so read its
+  `lineages` field before you top up: if it is not empty, those lineages also lost their
+  connection, and both causes need fixing. A refusal counts from the moment it happens, so if the
+  endpoint-down cut is decided while a seat whose `402` has not arrived yet is still in flight,
+  the error is `EndpointDown` even when that seat gets the `402` afterwards. This is declared
+  behaviour, and it does not happen in serial mode. If you need zero extra requests or an
+  immediate cut, use `DispatchMode::Serial`.
+- **(e) A refusal the seat recovered from does not decide the error.** If a seat got a `402`,
+  rotated to another endpoint and gave a verdict, and the quorum was lost for other reasons, the
+  error is `InsufficientAgents` or `EndpointDown`, not `AccountRefused`. The endpoint still left
+  the run, and the seat's chain in `MagiReport.rotations` (or `partial.rotations`) shows the
+  refusal. Check the causes before the credits.
+- **(f) Only providers that declare an endpoint take part.** `ClaudeProvider`,
+  `OpenAiCompatibleProvider` and `OllamaProvider` turn a `401` or `402` into `AccountRefused`.
+  `ClaudeCliProvider` has no URL (its `endpoint()` is `None`), and a provider of your own cannot
+  declare one, so with either a refused account keeps the 4.2.0 route: `transport` in the
+  telemetry and normal rotation. With the CLI, a repeated `transport` on the same seat may be the
+  account; check it in the CLI itself.
+- **(g) The same key on another origin of the same vendor is tried again.** If a vendor serves one
+  account through two base URLs (two regions, or the API and a proxy of your own), a `402` from
+  the first does not rule out the second, and the run spends one more request per origin before
+  dropping it. If that matters, configure one origin per account.
+- **(h) One secret sent two ways is two endpoints.** The fingerprint records where the credential
+  travels (a header, or the userinfo of the URL), so the same key given once as a bearer token and
+  once inside the URL makes two `EndpointId`s, and a `402` from one does not condemn the other.
+  Configure each account the same way everywhere.
+- **(i) Declare the output ceiling of every model whose ceiling is below `max_tokens`** (for
+  example the ones OpenRouter lists under `/models`), with `with_output_ceiling`. Without it, the
+  `400` that a too-large cap draws still condemns the lineage, as in 4.2.0. Any wrapper of your
+  own has to forward `output_ceiling()`.
+- **(j) A context-length rejection is only recognised from the OpenAI API.** On other backends a
+  prompt that is too long is still `transport`, and a local Ollama server does not even reject it:
+  it truncates the input without an error. With Ollama, set `num_ctx` on the server to the window
+  you expect. In parallel mode, until the exclusion is recorded, each of the other two seats may
+  send at most one request to that model on that endpoint (none in serial mode); if you need zero,
+  use `DispatchMode::Serial`.
+- **(k) The strict context guard counts the output.** If it turns down candidates that used to get
+  in, look for `WindowBelowInputPlusCap` in `pool_eligibility`, then lower `max_tokens` or declare
+  the model's output ceiling.
+
+`docs/migration-v5.0.md` has the full rules for each of these.
+
 ### Ollama probe (feature `ollama`)
 
 Enable the `ollama` feature to use `OllamaProvider`, which completes over Ollama's **native**

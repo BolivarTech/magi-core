@@ -113,8 +113,8 @@ matching fields of `MagiReport`:
 - `completions`: the completion records `completions` would have held.
 - `extraction_failures`: the extraction failures `extraction_failures` would have held.
 
-The change is additive. Read the fields by name, with `..` in patterns, and a failed run can be
-rendered with the code that already renders a report:
+The change is additive. Read the fields by name, with `..` in patterns; the code that already
+renders a report can then render a failed run:
 
 ```rust
 use magi_core::prelude::*;
@@ -137,8 +137,8 @@ because the engine never sees the dispatch; empty there means unknown, not clean
 
 ### `AgentRotation` and `RotationEvent` derive `PartialEq` and `Eq`
 
-Both types gain `PartialEq` and `Eq`, so two rotation maps can be compared directly. The change is
-additive.
+Both types gain `PartialEq` and `Eq`, an additive change: two rotation maps can now be compared
+directly.
 
 ## Changed: the default request dialect of `OpenAiCompatibleProvider`
 
@@ -317,8 +317,8 @@ against that provider asks for `min(max_tokens, ceiling)`, the corrective retry 
 `CompletionRecord::cap` and `ProviderError::EmptyCompletion` show the value that was asked for.
 Without one, nothing changes: requests and reports are the ones 4.2.0 produced.
 
-Before this, one `max_tokens` went to every model. A model whose own ceiling was lower answered
-with a `400`, and the `400` condemned its lineage for all three seats.
+Until now one `max_tokens` went to every model. A model with a lower ceiling of its own answered
+with a `400`, which condemned its lineage for all three seats.
 
 ```rust
 use std::num::NonZeroU32;
@@ -361,8 +361,8 @@ new cause `IneligibilityCause::WindowBelowInputPlusCap`, serialized as
 the candidate's provider declares a smaller output ceiling. A window too small for the input
 alone keeps its old cause, `window_below_coarse_estimate`, and never carries both.
 
-With the guard off, which is the default, nothing changes. There is no switch to ask for the old
-guard: counting the output is what the strict guard means now.
+With the guard off (the default), nothing changes. No switch brings back the old guard: counting
+the output is what the strict guard means now.
 
 **What you do.** If you run with the strict guard, expect candidates that 4.2.0 admitted to be
 turned down, and read `pool_eligibility` to see which. If you deserialize `IneligibilityCause`
@@ -505,7 +505,7 @@ model does not send the request; the attempt is recorded with a detail that star
 refusal skip, it happens even with `max_rotations(0)`, and when both apply the account refusal
 wins.
 
-Only that one field is read. These backends keep the 4.2.0 route (`Http`, `transport`, the
+That one field is all the provider reads. These backends keep the 4.2.0 route (`Http`, `transport`, the
 lineage condemned): OpenRouter (numeric `code`, cause in prose), Anthropic (cause in prose),
 Ollama's native API and cloud models (cause in prose), Ollama's `/v1` endpoint (`code: null`),
 a local Ollama server (it truncates the input without an error, so there is nothing to see),

@@ -41,7 +41,8 @@ There is a fifth row state, `OBSERVED`, and like `OUT_OF_SCOPE` it contributes t
 code — for the opposite reason. The question was asked and answered; what was answered is a
 fact about the **backend**, not about the crate, so it is recorded with its numbers and is not
 a verdict. It exists for the two request-dialect runs (§6), for `S-EE8`, and for `S-AR1`, where
-a vendor answers an invalid key with something other than 401 or 402. The same sixteen-token cap sent to
+a vendor answers an invalid key with something other than 401 or 402. The same sixteen-token
+cap sent to
 Ollama under the default `max_completion_tokens` comes back cut, which is a pass about the
 crate. Sent under the classic `max_tokens`, what comes back is a fact about the backend: Ollama
 honours it, and a server that ignored it would let the model run past the cap. Reporting that
@@ -51,7 +52,7 @@ The certificate counts observations on their own line item, apart from the passe
 
 `S-AR1` can also end `OUT_OF_SCOPE`, which exits `0`. Before it sends the invalid key it sends
 the vendor a bare `GET` with no credential; if that probe gets no answer, or a server error, the
-question was never asked. Both rows are then out of scope, the class of the cause is in the
+question was never asked, and both rows are out of scope: the class of the cause is in the
 name of the verdict row, and the detail is in the run's error. The probe shows that the **host**
 answers. It does not show that the completions route works: a vendor that answers the probe and
 then fails the real request lands in the `SKIP` and `OBSERVED` cases instead, which exit `2`
@@ -296,7 +297,7 @@ quorum is unreachable and the other two are never asked.
 
 **It costs one rejected request and nothing else.** The vendor refuses the key before it
 generates anything, so the run spends no credit and takes about a second. It does not read the
-model configuration, so the cheap profile and the certifying run run the same thing. The
+model configuration, so the cheap profile and the certifying run execute the same thing. The
 request count has a condition: it is one **while the vendor refuses the key**. If the vendor
 accepted it and answered (the `OBSERVED` case), the quorum would stay reachable and the run
 would send three requests, or up to six when a successful answer comes back malformed and
@@ -494,6 +495,13 @@ Anyone reading a certificate needs to know what was **not** verified.
   429 or 403 right after `S-AR1`, in a run where it passed before, should not be blamed on the
   crate or the model. Report both rows and the time, and repeat from another network or later.
   (The count in (d) is one while the vendor refuses the key; see the invalid-key section in §6.)
+- **The output ceiling, the output-aware window guard and the context-length rejection have no
+  backend scenario.** The context-length rejection is recognised only from the OpenAI API, and this
+  harness runs against Ollama cloud, which gives the cause in prose, so there is nothing for a row
+  to observe. The output ceiling and the window guard are properties of the crate, not of the
+  backend: what the provider is sent and which candidates the filter admits are fully observed by
+  the crate's own stubbed tests, and no backend property is left to measure. A scenario for the
+  ceiling against cloud would be new harness work, not part of these rows.
 - **The classic request dialect is recorded against Ollama, never verified.** `S-R7b` sends
   `max_tokens`, so the row can only say what the backend did with the field. The property the
   classic dialect exists for, a way back for a server that *ignores* `max_completion_tokens`,
