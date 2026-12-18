@@ -2229,6 +2229,23 @@ pub(crate) async fn dispatch_one_agent(
 
 /// The endpoint `err` refused the account on, when it is an account refusal from a provider
 /// that names its endpoint.
+///
+/// `err` is what the seat received, with or without a
+/// [`RetryProvider`](crate::provider::RetryProvider) in front: the wrapper
+/// hands a non-retryable error back unchanged, so a `401` or `402` is never seen here as a
+/// `RetryAbandoned`. A provider that names no endpoint (`endpoint() == None`) leaves no mark,
+/// and its refusal ends the run the way it did before account refusals were told apart.
+///
+/// # Parameters
+/// - `agent`: the seat whose primary provider produced `err`.
+/// - `err`: the provider error the seat failed on.
+///
+/// # Returns
+/// `Some(endpoint)` for a `401`/`402` from a provider that reports its endpoint, `None`
+/// otherwise.
+///
+/// # Complexity
+/// O(1), plus one clone of the provider's [`EndpointId`] when the mark is set.
 fn account_refusal_mark(agent: &Agent, err: &ProviderError) -> Option<EndpointId> {
     if is_account_refusal(err) {
         agent.provider().endpoint()
@@ -2238,6 +2255,9 @@ fn account_refusal_mark(agent: &Agent, err: &ProviderError) -> Option<EndpointId
 }
 
 /// What one seat of the non-rotating path returns, folded by [`PlainCollector`].
+///
+/// [`dispatch_one_agent`] builds it; the collector moves every field into the run's tally,
+/// and the refusal mark into the set that decides which quorum error ends the run.
 pub(crate) struct PlainDispatch {
     /// The seat's output, or the reason string reported for it.
     pub(crate) result: Result<AgentOutput, String>,
@@ -2249,7 +2269,10 @@ pub(crate) struct PlainDispatch {
     pub(crate) records: Vec<CompletionRecord>,
     /// `Some` when the failure was a defect of this crate.
     pub(crate) defect: Option<CrateDefectRecord>,
-    /// The endpoint that refused the account, when the seat failed on one.
+    /// The endpoint that refused the account (HTTP `401`/`402`), when the seat failed on one
+    /// and its provider names its endpoint. Set only on a failed seat, so every mark the
+    /// collector gathers belongs to a seat without a verdict. The seat's cause string does
+    /// not change; the mark is the typed copy the closing error reads.
     pub(crate) account_refused: Option<EndpointId>,
 }
 
@@ -2355,7 +2378,10 @@ impl SeatTally {
 /// is no rotation to coordinate, and the seat that latched it is the one being absorbed.
 struct PlainCollector {
     tally: SeatTally,
-    /// The endpoints that refused the account on a seat of this run.
+    /// The endpoints that refused the account on a seat of this run, from each seat's
+    /// [`PlainDispatch::account_refused`]. Lives and dies with the run, only grows, and is
+    /// handed to [`classify_quorum_failure`] when the quorum fails; this path has no
+    /// endpoint-down latch, so a non-empty set always yields `AccountRefused`.
     refused: BTreeSet<EndpointId>,
 }
 
@@ -2400,6 +2426,7 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
     }
 
     async fn quorum_failure(&mut self) -> QuorumFailure {
+        // Moved, not cloned: the dispatcher calls this once, when the run has already ended.
         classify_quorum_failure(std::mem::take(&mut self.refused), None)
     }
 }
