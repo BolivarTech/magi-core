@@ -211,7 +211,19 @@ impl ClaudeProvider {
         })
     }
 
-    /// Declares the output ceiling of the model this provider serves.
+    /// Declares the output ceiling of the model this provider serves, in tokens.
+    ///
+    /// Inside a run, every attempt against this provider asks for `min(max_tokens, ceiling)`,
+    /// and the report records that value; see [`LlmProvider::output_ceiling`] for the contract.
+    /// The ceiling only lowers the cap. The provider itself does not trim: a direct call to
+    /// `complete` sends the `max_tokens` it is given.
+    ///
+    /// # Parameters
+    /// - `ceiling`: the model's output ceiling. A `NonZeroU32`, so a zero ceiling cannot be
+    ///   declared.
+    ///
+    /// # Returns
+    /// `self`, so calls chain.
     pub fn with_output_ceiling(mut self, ceiling: NonZeroU32) -> Self {
         self.output_ceiling = Some(ceiling);
         self

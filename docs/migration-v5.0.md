@@ -308,6 +308,47 @@ forward the call to the provider it wraps, as `RetryProvider` does; one that doe
 endpoint, and a `401` or `402` behind it keeps the 4.2.0 route. The value is fixed for the life
 of a provider: to rotate a credential, build a new provider.
 
+## New: a provider can declare its model's output ceiling
+
+**Is.** `LlmProvider` gains `fn output_ceiling(&self) -> Option<u32>`, with a default body that
+returns `None`, and `ClaudeProvider`, `OpenAiCompatibleProvider` and `OllamaProvider` gain
+`with_output_ceiling(NonZeroU32)`. Both are additive. Once a ceiling is declared, every attempt
+against that provider asks for `min(max_tokens, ceiling)`, the corrective retry included, and
+`CompletionRecord::cap` and `ProviderError::EmptyCompletion` show the value that was asked for.
+Without one, nothing changes: requests and reports are the ones 4.2.0 produced.
+
+Before this, one `max_tokens` went to every model. A model whose own ceiling was lower answered
+with a `400`, and the `400` condemned its lineage for all three seats.
+
+```rust
+use std::num::NonZeroU32;
+
+use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
+use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
+
+let provider = OpenAiCompatibleProvider::with_dialect(
+    "https://openrouter.ai/api/v1",
+    "vendor/model",
+    Some("sk-...".into()),
+    Dialect::MaxCompletionTokens,
+    DEFAULT_CLIENT_TIMEOUT,
+)?
+.with_output_ceiling(NonZeroU32::new(16_384).expect("non-zero"));
+# let _ = provider;
+# Ok::<(), magi_core::error::ProviderError>(())
+```
+
+**What you do.** Nothing, unless you want a ceiling or you implement or wrap `LlmProvider`. A
+wrapper has to forward `output_ceiling()` to the provider it wraps, as `RetryProvider` does: one
+that keeps the default hides the ceiling, and the `400` comes back. `ClaudeCliProvider` declares
+no ceiling, because the CLI does not expose the output cap. The ceiling only lowers the cap, and
+the provider does not trim on its own: calling `complete` directly sends the `max_tokens` you
+pass.
+
+A backend can still cut the answer shorter than the cap the crate asked for, or apply a lower
+cap of its own without saying so. If a verdict comes back truncated with `cap` equal to the
+declared ceiling and `completion_tokens` well below it, the limit is on the backend's side.
+
 ## Changed: a `401` or `402` from a known endpoint is reported as `account_refused`
 
 **Was.** A `401` or a `402` was a transport failure: the rotation telemetry showed `"transport"`,

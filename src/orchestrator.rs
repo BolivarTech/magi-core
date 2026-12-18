@@ -2923,7 +2923,25 @@ enum ModelOutcome {
 const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
     "not attempted: the endpoint already refused this account";
 
-/// The completion parameters to send to `provider`.
+/// The completion parameters to send to `provider`: `config` with `max_tokens` lowered to the
+/// provider's declared output ceiling, if it has one and it is smaller.
+///
+/// This is the one place the ceiling is applied. Both dispatch paths call it once per model,
+/// before the first attempt, and use the result for both attempts, for the attempt records and,
+/// through the provider, for the response-body bound. Nothing else changes: a ceiling above
+/// `max_tokens` leaves the value as it is, and with no ceiling the result equals `config`.
+///
+/// # Parameters
+/// - `provider`: the provider about to run; its [`LlmProvider::output_ceiling`] is read once.
+/// - `config`: the run's completion parameters.
+///
+/// # Returns
+/// A copy of `config`, with `max_tokens = min(config.max_tokens, ceiling)` when a ceiling is
+/// declared.
+///
+/// # Complexity
+///
+/// O(1): one copy of a `CompletionConfig`, whose fields are all `Copy`.
 fn effective_config(provider: &dyn LlmProvider, config: &CompletionConfig) -> CompletionConfig {
     let mut effective = config.clone();
     if let Some(ceiling) = provider.output_ceiling() {

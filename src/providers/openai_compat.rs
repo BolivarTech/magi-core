@@ -698,7 +698,40 @@ impl OpenAiCompatibleProvider {
         self
     }
 
-    /// Declares the output ceiling of the model this provider serves.
+    /// Declares the output ceiling of the model this provider serves, in tokens.
+    ///
+    /// Inside a run, every attempt against this provider asks for `min(max_tokens, ceiling)`,
+    /// and the report records that value; see [`LlmProvider::output_ceiling`] for the contract.
+    /// The ceiling only lowers the cap. The provider itself does not trim: a direct call to
+    /// `complete` sends the `max_tokens` it is given.
+    ///
+    /// # Parameters
+    /// - `ceiling`: the model's output ceiling. A `NonZeroU32`, so a zero ceiling cannot be
+    ///   declared.
+    ///
+    /// # Returns
+    /// `self`, so calls chain.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroU32;
+    ///
+    /// use magi_core::provider::{DEFAULT_CLIENT_TIMEOUT, LlmProvider};
+    /// use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
+    ///
+    /// let ceiling = NonZeroU32::new(16_384).expect("non-zero");
+    /// let provider = OpenAiCompatibleProvider::with_dialect(
+    ///     "https://openrouter.ai/api/v1",
+    ///     "vendor/model",
+    ///     Some("sk-...".into()),
+    ///     Dialect::MaxCompletionTokens,
+    ///     DEFAULT_CLIENT_TIMEOUT,
+    /// )
+    /// .expect("valid url")
+    /// .with_output_ceiling(ceiling);
+    /// assert_eq!(provider.output_ceiling(), Some(16_384));
+    /// ```
     pub fn with_output_ceiling(mut self, ceiling: NonZeroU32) -> Self {
         self.output_ceiling = Some(ceiling);
         self

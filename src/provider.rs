@@ -106,7 +106,10 @@ pub struct CompletionConfig {
     /// `ClaudeProvider` passes `max_tokens` straight
     /// through without comparing it against the model's own output ceiling, and asking for more
     /// than that ceiling is a **400 from Anthropic**, not a degraded answer. It is deliberately
-    /// not clamped: a silent clamp would be exactly the quiet no-op this crate refuses elsewhere.
+    /// not clamped silently: a silent clamp would be exactly the quiet no-op this crate refuses
+    /// elsewhere. The way to lower the cap for one model is to declare its ceiling, which is
+    /// visible: see [`LlmProvider::output_ceiling`]. Inside a run, each attempt then asks for
+    /// `min(max_tokens, ceiling)` and the report records that value.
     ///
     /// The three aliases this crate resolves — `sonnet`, `opus`, `haiku` — were measured live
     /// against the Anthropic Models API on 2026-09-20: `claude-sonnet-4-6` and `claude-opus-4-7`
@@ -1265,7 +1268,37 @@ pub trait LlmProvider: Send + Sync {
         None
     }
 
-    /// The output ceiling of the model this provider serves, in tokens, if declared.
+    /// The output ceiling of the model this provider serves, in tokens, if one was declared.
+    ///
+    /// When this returns `Some(ceiling)`, the orchestrator asks this provider for
+    /// `min(max_tokens, ceiling)` on every attempt, the corrective retry included, and the
+    /// report's [`CompletionRecord::cap`](crate::reporting::CompletionRecord::cap) and
+    /// [`ProviderError::EmptyCompletion`] carry that value. With `None`, the default, every
+    /// attempt asks for [`CompletionConfig::max_tokens`] unchanged, exactly as in 4.2.0.
+    ///
+    /// A model whose own output ceiling is below `max_tokens` answers a request above it with an
+    /// HTTP 400, and a 400 is a transport failure that condemns the model's lineage for all three
+    /// seats. Declaring the ceiling avoids sending that request at all.
+    ///
+    /// The HTTP providers of this crate declare one with `with_output_ceiling`
+    /// (`ClaudeProvider`, `OpenAiCompatibleProvider`, `OllamaProvider`). `ClaudeCliProvider`
+    /// declares none: the CLI does not expose the output cap, so it keeps the default.
+    ///
+    /// # Contract for implementations
+    ///
+    /// - **The ceiling of the model this provider serves**, in tokens.
+    /// - **Constant for the life of the provider.** The orchestrator reads it on every attempt;
+    ///   a value that changed after construction would cap one attempt and not the next.
+    /// - **It only lowers the cap.** A ceiling above `max_tokens` never raises the request.
+    /// - **`Some(0)` is not a valid ceiling.** The providers of this crate cannot return it
+    ///   (`with_output_ceiling` takes a `NonZeroU32`); an implementation that does breaks this
+    ///   contract and makes every attempt ask for `max_tokens = 0`.
+    /// - **Every wrapper forwards it** to the provider it wraps, as [`RetryProvider`] does. A
+    ///   wrapper that keeps this default hides the ceiling, and the 400 it exists to avoid comes
+    ///   back.
+    /// - **The provider does not trim on its own.** The orchestrator is the one place that
+    ///   applies the ceiling; a caller that invokes [`complete`](Self::complete) directly gets
+    ///   the `max_tokens` it passed.
     fn output_ceiling(&self) -> Option<u32> {
         None
     }
