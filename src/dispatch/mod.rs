@@ -112,6 +112,16 @@ pub(crate) trait SeatCollector<T> {
     /// account refusal. Here it is uniformity only: a default `false` would be conservative,
     /// since it skips nothing.
     fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>) -> bool;
+
+    /// Hands over what the collector knows about the seats, by value.
+    ///
+    /// `run` calls it exactly once on every error exit (a collector `Abort`, the serial quorum
+    /// cut, the end-of-run quorum check) and never on a run that reached its quorum. The check
+    /// before the first dispatch belongs to `SeatDispatcher::refuse_unreachable_quorum`, which
+    /// runs before any collector exists. An implementation may drain its state, so a second
+    /// call would hand over an empty value: that is why `run` has a single call site.
+    /// No default: a collector that tracked nothing returns `PartialRun::default()` explicitly.
+    fn take_partial(&mut self) -> PartialRun;
 }
 
 /// Why a run stopped with an error instead of returning its verdicts.
@@ -242,13 +252,13 @@ impl<'a> SeatDispatcher<'a> {
             },
             None => return Ok(()),
         };
-        let failure = match cut.stop {
-            Stop::Abort(err) => Err(err),
-            Stop::QuorumUnreachable => Ok(collector.quorum_failure().await),
+        let (failure, mut partial) = match cut.stop {
+            Stop::Abort(err) => (Err(err), collector.take_partial()),
+            Stop::QuorumUnreachable => {
+                (Ok(collector.quorum_failure().await), PartialRun::default())
+            }
         };
-        let partial = PartialRun {
-            not_dispatched: cut.not_dispatched,
-        };
+        partial.not_dispatched = cut.not_dispatched;
         Err(match failure {
             Err(err) => err.with_partial(partial),
             Ok(failure) => failure.into_error(collector.succeeded(), self.min_agents, partial),
@@ -285,6 +295,7 @@ impl<'a> SeatDispatcher<'a> {
             required: self.min_agents,
             partial: Box::new(PartialRun {
                 not_dispatched: seats.into_iter().collect(),
+                ..PartialRun::default()
             }),
         })
     }

@@ -2,13 +2,15 @@
 // Version: 4.2.0
 // Date: 2026-09-20
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::reporting::{CompletionRecord, ExtractionFailure};
+use crate::rotation::AgentRotation;
 use crate::schema::AgentName;
 
 /// The reason `RetryProvider` deliberately stopped retrying.
@@ -1396,6 +1398,14 @@ pub enum MagiError {
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PartialRun {
+    /// Per failed seat, the cause `MagiReport::failed_agents` would have carried.
+    pub causes: BTreeMap<AgentName, String>,
+    /// Per seat, the rotation record `MagiReport::rotations` would have carried.
+    pub rotations: BTreeMap<AgentName, AgentRotation>,
+    /// Per seat, the completion records `MagiReport::completions` would have carried.
+    pub completions: BTreeMap<AgentName, Vec<CompletionRecord>>,
+    /// Per seat, the extraction failures `MagiReport::extraction_failures` would have carried.
+    pub extraction_failures: BTreeMap<AgentName, Vec<ExtractionFailure>>,
     /// Seats a serial run never dispatched: the quorum was already unreachable, or the run
     /// was aborted before their turn. Always empty in parallel dispatch, where every seat is
     /// launched up front.

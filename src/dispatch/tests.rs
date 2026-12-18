@@ -4,6 +4,7 @@
 
 //! Behaviour of `Magi::analyze` across dispatch modes and both dispatch paths.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1503,6 +1504,9 @@ impl SeatCollector<bool> for AbortFirst {
     fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
         false
     }
+    fn take_partial(&mut self) -> PartialRun {
+        PartialRun::default()
+    }
 }
 
 fn creation_order_jobs() -> Vec<SeatJob<bool>> {
@@ -1544,6 +1548,9 @@ impl SeatCollector<bool> for SkipProbe {
     fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
         self.queries += 1;
         false
+    }
+    fn take_partial(&mut self) -> PartialRun {
+        PartialRun::default()
     }
 }
 
@@ -1587,6 +1594,145 @@ async fn run_attaches_not_dispatched_to_a_collector_abort() {
             }
             other => panic!("expected EndpointDown, got {other:?}"),
         }
+    }
+}
+
+// A counting collector. `abort_first` reproduces AbortFirst's
+// exit (the same EndpointDown it builds); otherwise it continues and counts `Ok(true)` as a verdict.
+struct Counted {
+    abort_first: bool,
+    ok: usize,
+    took: usize,
+}
+
+impl Counted {
+    fn new(abort_first: bool) -> Self {
+        Self {
+            abort_first,
+            ok: 0,
+            took: 0,
+        }
+    }
+}
+
+impl SeatCollector<bool> for Counted {
+    async fn absorb(
+        &mut self,
+        _name: AgentName,
+        joined: Result<bool, tokio::task::JoinError>,
+        _pending: usize,
+    ) -> AfterSeat {
+        if self.abort_first {
+            return AfterSeat::Abort(MagiError::EndpointDown {
+                lineages: Vec::new(),
+                succeeded: 0,
+                required: 2,
+                partial: Box::default(),
+            });
+        }
+        if matches!(joined, Ok(true)) {
+            self.ok += 1;
+        }
+        AfterSeat::Continue
+    }
+    fn succeeded(&self) -> usize {
+        self.ok
+    }
+    async fn quorum_failure(&mut self) -> QuorumFailure {
+        QuorumFailure::Insufficient
+    }
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+        false
+    }
+    fn take_partial(&mut self) -> PartialRun {
+        self.took += 1;
+        PartialRun::default()
+    }
+}
+
+fn jobs_returning(verdict: bool) -> Vec<SeatJob<bool>> {
+    [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar]
+        .into_iter()
+        .map(|name| SeatJob {
+            name,
+            endpoint: None,
+            run: Box::pin(async move { verdict }),
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn take_partial_is_called_once_on_every_error_exit_and_never_on_success() {
+    for mode in [serial(), DispatchMode::Parallel] {
+        // Exit 1: a collector Abort.
+        let mut aborting = Counted::new(true);
+        let err = SeatDispatcher::new(&mode, 2)
+            .run(jobs_returning(true), &mut aborting)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, MagiError::EndpointDown { .. }),
+            "{mode:?}: {err:?}"
+        );
+        assert_eq!(aborting.took, 1, "one call on the Abort exit ({mode:?})");
+
+        // Exit 2 (serial: the early quorum cut after the second seat) and exit 3 (parallel: the end-of-run check).
+        let mut failing = Counted::new(false);
+        let err = SeatDispatcher::new(&mode, 2)
+            .run(jobs_returning(false), &mut failing)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, MagiError::InsufficientAgents { .. }),
+            "{mode:?}: {err:?}"
+        );
+        assert_eq!(failing.took, 1, "one call on the quorum exit ({mode:?})");
+
+        // Exit 4: `min_agents` above the seat count. In serial the dispatcher refuses it before the first dispatch, in
+        // `refuse_unreachable_quorum`, before any collector exists; in parallel that check passes and `run`'s
+        // end-of-run check fires.
+        let mut unreachable = Counted::new(false);
+        let dispatcher = SeatDispatcher::new(&mode, 4);
+        let err = match dispatcher.refuse_unreachable_quorum() {
+            Err(err) => err,
+            Ok(()) => dispatcher
+                .run(jobs_returning(true), &mut unreachable)
+                .await
+                .unwrap_err(),
+        };
+        let expected_took = usize::from(!matches!(mode, DispatchMode::Serial(_)));
+        assert_eq!(
+            unreachable.took, expected_took,
+            "serial refuses before any collector exists ({mode:?})"
+        );
+        match err {
+            MagiError::InsufficientAgents { partial, .. } => {
+                let expected: BTreeSet<AgentName> = match mode {
+                    DispatchMode::Serial(_) => {
+                        [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar].into()
+                    }
+                    _ => BTreeSet::new(),
+                };
+                assert_eq!(partial.not_dispatched, expected, "{mode:?}");
+                assert_eq!(
+                    unreachable.ok,
+                    if expected.is_empty() { 3 } else { 0 },
+                    "{mode:?}"
+                );
+            }
+            other => panic!("{mode:?}: expected InsufficientAgents, got {other:?}"),
+        }
+
+        // Success: no error, nothing taken.
+        let mut passing = Counted::new(false);
+        SeatDispatcher::new(&mode, 2)
+            .run(jobs_returning(true), &mut passing)
+            .await
+            .unwrap();
+        assert_eq!(
+            passing.took, 0,
+            "a run that reached its quorum builds no error and takes nothing ({mode:?})"
+        );
     }
 }
 

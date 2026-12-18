@@ -2457,6 +2457,10 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
         // No insert into `refused`: the endpoint is already there, which is why the seat is skipped.
         true
     }
+
+    fn take_partial(&mut self) -> PartialRun {
+        PartialRun::default()
+    }
 }
 
 impl PlainCollector {
@@ -2612,6 +2616,10 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
     /// take that away.
     fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
         false
+    }
+
+    fn take_partial(&mut self) -> PartialRun {
+        PartialRun::default()
     }
 }
 

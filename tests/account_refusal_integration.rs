@@ -992,12 +992,13 @@ async fn account_refused_is_reported_without_a_fallback_pool() {
             lineages,
             succeeded,
             required,
+            partial,
             ..
         } => {
             assert_eq!(endpoints, vec!["https://a.example:443".to_string()]);
             assert!(lineages.is_empty(), "{lineages:?}");
             assert_eq!((succeeded, required), (1, 2));
-            // T6 assert!(partial.rotations.is_empty());
+            assert!(partial.rotations.is_empty());
         }
         other => panic!("expected AccountRefused, got {other:?}"),
     }
@@ -1081,7 +1082,7 @@ async fn serial_later_seat_on_a_refused_endpoint_sends_no_request() {
                 partial.not_dispatched,
                 BTreeSet::from([AgentName::Balthasar])
             );
-            // T6 assert!(partial.causes[&AgentName::Melchior].contains("already refused this account"));
+            assert!(partial.causes[&AgentName::Melchior].contains("already refused this account"));
         }
         other => panic!("expected AccountRefused, got {other:?}"),
     }

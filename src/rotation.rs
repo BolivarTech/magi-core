@@ -1000,7 +1000,7 @@ impl fmt::Display for RotationKind {
 /// Fields are `pub(crate)`: the ONLY construction path is `RotationEvent::new`,
 /// which sanitizes and length-caps `detail`, so no unsanitized or oversized string
 /// can enter. Read via the accessors; serde serializes the fields directly for JSON.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct RotationEvent {
     pub(crate) from: Lineage,
@@ -1057,7 +1057,7 @@ impl RotationEvent {
 /// Per-agent rotation telemetry — populated for EVERY mage (successful OR failed).
 /// `model_used` is the last model attempted; `chain` is the ordered list of hops
 /// (empty when the mage never rotated).
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub struct AgentRotation {
     pub model_configured: String,
