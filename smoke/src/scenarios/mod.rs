@@ -22,9 +22,9 @@
 //!   milestone declares non-waivable: the abort criterion lives in the join loop's interaction
 //!   with the abort guard, which a unit test approximates and only a run exercises.
 //! - `r7` — the two request-dialect scenarios (`S-R7a`, `S-R7b`): the same low output cap sent
-//!   under each spelling to a backend that honours one and discards the other. One verifies,
-//!   one records — a mock respects the field by construction, so only a run can show that a
-//!   backend does not.
+//!   under each spelling. One verifies that the default spelling cuts at the cap, one records
+//!   what the backend does with the classic spelling. A mock respects the field by construction,
+//!   so only a run can show whether a backend does.
 //! - `ee` — the reasoning-budget scenarios (`S-EE8`, `S-EE10`, `S-EE6`): whether the native
 //!   Ollama wire actually honours `think:false`/`think:true` on two models measured to differ,
 //!   and whether a length cut on the large payload arrives with its reasoning characters

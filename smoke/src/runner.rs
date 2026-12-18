@@ -1261,9 +1261,10 @@ pub(crate) const BLIP_SEATS: usize = 2;
 /// The output cap the two dialect runs carry.
 ///
 /// Low enough that any verdict-shaped answer exceeds it — the JSON envelope alone is longer —
-/// so the dialect the backend honours MUST come back cut, and a completion that is not cut can
-/// only mean the cap never reached the backend or the backend discarded it. It is the value the
-/// evidence campaign measured with: 16 requested, 692 generated when the field was ignored.
+/// so the default dialect, which `S-R7a` verifies, MUST come back cut, and a completion that is
+/// not cut can only mean the cap never reached the backend or the backend discarded it. It is
+/// the value the evidence campaign measured with: 16 requested, 692 generated when the field
+/// was ignored.
 /// Not lower, because a cap of one token leaves nothing for the backend to count as
 /// generation; not higher, because every token above it is paid for and buys nothing.
 ///

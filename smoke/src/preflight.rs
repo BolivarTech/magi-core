@@ -1235,8 +1235,9 @@ pub fn announce_cost(cfg: &Config, no_backend: bool) -> String {
          tokens in total (bytes/4 per completion, {seats} completions per trio run and one \
          per dialect run, a coarse bound, not a measurement) and up to ~{output_tokens} \
          output tokens (each completion's cap: {default_cap} by default, {DIALECT_PROBE_CAP} \
-         for the dialect run whose cap the backend honours, and the default again for the one \
-         whose cap the measured backend discards), ~{} tokens in all; expected time budget \
+         for the default-dialect run that is verified to cut there, and the default again for \
+         the classic-dialect run, whose cap a backend may ignore), ~{} tokens in all; expected \
+         time budget \
          ~{expected_secs}s in total",
         backend_runs.len(),
         names.join(", "),
@@ -1296,12 +1297,11 @@ fn completions_for(cfg: &Config, run: RunId) -> usize {
 
 /// The output cap each of a run's completions carries, in tokens.
 ///
-/// The run sending the cap under the spelling the backend honours is priced at that cap. The
-/// run sending it under the spelling the measured backend DISCARDS is priced at the crate's
-/// default, same as every trio run: its own cap bounds nothing there, and the default is the
-/// same coarse upper bound the rest of the announcement already uses. Pricing it at the
-/// sixteen it sends would understate the one run whose whole point is that the number it
-/// sends is not what it gets.
+/// The run sending the cap under the default spelling, which `S-R7a` verifies is cut there, is
+/// priced at that cap. The run sending it under the classic spelling is only recorded, never
+/// verified, so it is priced at the crate's default, same as every trio run: a backend that
+/// ignores the field is not bounded by the sixteen it sends, and the default is the same
+/// coarse upper bound the rest of the announcement already uses.
 ///
 /// An exhaustive `match`, no `_`, mirroring [`is_single_completion`] and
 /// [`RunId::uses_backend`]: a run added later stops the compilation here and its price gets
@@ -1945,14 +1945,14 @@ mod tests {
     }
 
     /// The two dialect runs are priced as what they are: ONE completion each, and the one
-    /// sending the honoured spelling at ITS cap, not the trio's default.
+    /// sending the verified default spelling at ITS cap, not the trio's default.
     ///
     /// Pricing them as trios would overstate two runs by a factor of three on the input side
-    /// and by a thousand on the output side of the honoured one — the harmless direction,
-    /// and still a number that looks measured and is not. The run sending the spelling the
-    /// measured backend discards is priced at the crate's default cap: the request's own cap
-    /// is not what bounds that generation, and the default is the coarse bound the rest of
-    /// the announcement already uses.
+    /// and by a thousand on the output side of the verified one — the harmless direction,
+    /// and still a number that looks measured and is not. The run sending the classic
+    /// spelling, recorded rather than verified, is priced at the crate's default cap: a
+    /// backend that ignores the field is not bounded by the request's own cap, and the
+    /// default is the coarse bound the rest of the announcement already uses.
     #[test]
     fn the_dialect_runs_are_priced_as_one_completion_each() {
         let cfg = Config::default();

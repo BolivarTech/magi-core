@@ -6,21 +6,20 @@
 //!
 //! # The property, and why the obvious assertion cannot fail
 //!
-//! `OpenAiCompatibleProvider` sends its output cap under one of two spellings: `max_tokens`,
-//! the default, or `max_completion_tokens`, the one OpenAI documents for its current models.
-//! Against Ollama's `/v1` the first has always been honoured; the second used to be
-//! **discarded in silence** — measured against `qwen2.5vl:7b` during the crate's evidence
-//! campaign: 692 tokens generated against 16 requested, `finish_reason: stop`, no error.
-//! Measured on 2026-12-17, Ollama honours `max_completion_tokens` as well. The default stays
-//! `max_tokens`, which is still honoured and also works on servers that ignore the modern
-//! spelling; reconsidering it is a product decision this harness only informs. `S-R7b` below
-//! measures the modern spelling live on this harness's own seat, and records whichever way it
-//! comes out.
+//! `OpenAiCompatibleProvider` sends its output cap under one of two spellings:
+//! `max_completion_tokens`, the default since `5.0.0` and the one OpenAI documents for its
+//! current models, or `max_tokens`, the classic one and the default up to `4.2.0`. Against
+//! Ollama's `/v1` the classic spelling has always been honoured; the modern one used to be
+//! **discarded in silence** (measured against `qwen2.5vl:7b` in 2026-09: 692 tokens generated
+//! against 16 requested, `finish_reason: stop`, no error). Measured on 2026-12-17, Ollama
+//! honours `max_completion_tokens` as well, and OpenRouter honours both; that measurement is
+//! what moved the default. `S-R7a` verifies that the default still cuts at the cap on this
+//! harness's own seat, and `S-R7b` records what the backend does with the classic spelling.
 //!
-//! So a scenario that sent the modern spelling and asserted *"the cap was respected"* could
-//! not fail: it would pass when the crate is right AND when the backend ignores the request.
-//! An assertion that depends on the model rather than on the product is not an assertion.
-//! What IS observable is the **contrast** between the two spellings under the same cap.
+//! A backend that ignores the field it receives answers without an error, so the cut is the
+//! only evidence that the cap arrived. That is why `S-R7a` asserts the cut rather than the
+//! request: what the crate put on the wire is pinned by the crate's own suite, and whether the
+//! backend obeyed it can only be read from what came back.
 //!
 //! # Two runs, one direct completion each
 //!
@@ -34,19 +33,19 @@
 //!
 //! # What each row is
 //!
-//! **`S-R7a` verifies.** Under the default dialect the completion must come back **cut at the
-//! cap** — `finish: Length`, and no more completion tokens than the cap. That is the product's
-//! property: the crate sent the spelling this backend honours. A completion that is not cut
-//! is red.
+//! **`S-R7a` verifies.** Under the default dialect (`max_completion_tokens`) the completion
+//! must come back **cut at the cap**: `finish: Length`, and no more completion tokens than the
+//! cap. That is the product's property, the default spelling reaching a backend that honours
+//! it. A completion that is not cut is red.
 //!
-//! **`S-R7b` records.** Under the modern dialect the request comes back either **not cut** (the
-//! backend discards the field, or the model had nothing to cut) or **cut at the cap** (the
-//! backend honours it, the case measured on 2026-12-17). Both are facts about the backend, not
-//! about the crate, and a gate cannot go red for something the product does not control. The
-//! row is an observation with the numbers in it, and it counts apart from the passes — the
-//! certificate declares ONE verified property and ONE recorded observation, never two passes.
-//! A cut is worded as the backend honouring the field, so the day the measurement behind the
-//! default dialect changes is visible in the reading without blocking any gate.
+//! **`S-R7b` records.** Under the classic dialect (`max_tokens`) the request comes back either
+//! **cut at the cap** (the backend honours it, as Ollama always has) or **not cut** (the backend
+//! discards the field, or the model had nothing to cut). Both are facts about the backend, not
+//! about the crate: the classic dialect is the consumer's way back for a server that ignores
+//! the default, and a gate cannot go red for something the product does not control. The row
+//! is an observation with the numbers in it, and it counts apart from the passes. The
+//! certificate declares ONE verified property and ONE recorded observation, never two
+//! passes.
 //!
 //! # An honest red that is not a regression, and how to tell it apart
 //!
@@ -77,9 +76,8 @@ const NAME_DEFAULT_DIALECT_CUTS: &str =
     "the default dialect's cap reaches the backend: the completion comes back cut at the cap";
 const NAME_DEFAULT_DIALECT_READING: &str =
     "what the backend reported for the capped completion, beside the verdict";
-const NAME_MODERN_DIALECT_RECORDED: &str = "the modern dialect's cap against this backend is \
-     recorded, not verified: a cut here means the backend now honours the field and the \
-     default's justification has changed";
+const NAME_CLASSIC_DIALECT_RECORDED: &str = "the classic dialect's cap against this backend \
+     is recorded, not verified: it is the way back for a server that ignores the default";
 
 /// The skip reason for a run that produced neither a completion nor an error.
 const NEVER_HAPPENED: &str = "the run never happened";
@@ -121,14 +119,14 @@ fn s_r7a_default_dialect_is_cut_at_the_cap(ctx: &RunContext<'_>) -> Vec<Assertio
     vec![verdict, reading]
 }
 
-/// `S-R7b` — the modern dialect against this backend: recorded, never verified.
+/// `S-R7b` — the classic dialect against this backend: recorded, never verified.
 ///
 /// One row, always `Observed` with the reading when a finish reason is present: the backend
 /// discarded the cap, the model merely had nothing to cut, or the backend honoured the field
 /// and cut at the cap. A skip when the completion could not be measured, or when the finish
 /// reason went unreported and so cannot say which of the three this is.
-fn s_r7b_modern_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
-    let evidence = match measured(ctx, NAME_MODERN_DIALECT_RECORDED) {
+fn s_r7b_classic_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
+    let evidence = match measured(ctx, NAME_CLASSIC_DIALECT_RECORDED) {
         Ok(e) => e,
         Err(skip) => return vec![skip],
     };
@@ -137,16 +135,16 @@ fn s_r7b_modern_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
         // or simply never exercised cannot be read — guessing would say more than the
         // evidence supports.
         return vec![Assertion::skip(
-            NAME_MODERN_DIALECT_RECORDED,
+            NAME_CLASSIC_DIALECT_RECORDED,
             "the backend reported no finish reason, so whether it discarded the cap cannot \
              be read",
         )];
     }
     if is_cut_at_the_cap(evidence) {
-        // The backend honoured the field it used to discard. News about the backend, not a
-        // defect of the crate: recorded, so it never blocks a gate.
+        // The backend honoured the classic field. A fact about the backend, not a property
+        // of the crate: recorded, so it never blocks a gate.
         return vec![Assertion {
-            name: NAME_MODERN_DIALECT_RECORDED,
+            name: NAME_CLASSIC_DIALECT_RECORDED,
             state: ScenarioState::Observed(format!(
                 "the backend honours the field — {}",
                 render_reading(evidence)
@@ -166,7 +164,7 @@ fn s_r7b_modern_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
         "not cut at the cap — the model may have had nothing to cut"
     };
     vec![Assertion {
-        name: NAME_MODERN_DIALECT_RECORDED,
+        name: NAME_CLASSIC_DIALECT_RECORDED,
         state: ScenarioState::Observed(format!("{prefix} — {}", render_reading(evidence))),
     }]
 }
@@ -268,7 +266,7 @@ pub fn r7_scenarios() -> Vec<Scenario> {
             id: "S-R7b",
             source: Source::Run(RunId::DialectMaxTokens),
             backend_tag: BackendNeed::Required,
-            assert_fn: s_r7b_modern_dialect_is_recorded,
+            assert_fn: s_r7b_classic_dialect_is_recorded,
         },
     ]
 }
@@ -339,15 +337,15 @@ mod tests {
     /// counts are exact, so a scenario returning nothing cannot satisfy this vacuously.
     #[test]
     fn no_completion_skips_instead_of_passing() {
-        let a =
-            s_r7a_default_dialect_is_cut_at_the_cap(&RunContext::blank(RunId::DialectMaxTokens));
+        let a = s_r7a_default_dialect_is_cut_at_the_cap(&RunContext::blank(
+            RunId::DialectMaxCompletionTokens,
+        ));
         assert_eq!(
             a.len(),
             2,
             "S-R7a has two rows: the verdict and its reading"
         );
-        let b =
-            s_r7b_modern_dialect_is_recorded(&RunContext::blank(RunId::DialectMaxCompletionTokens));
+        let b = s_r7b_classic_dialect_is_recorded(&RunContext::blank(RunId::DialectMaxTokens));
         assert_eq!(b.len(), 1, "S-R7b has one row");
         for row in a.into_iter().chain(b) {
             match &row.state {
@@ -362,16 +360,16 @@ mod tests {
     #[test]
     fn a_failed_completion_skips_naming_the_error() {
         let err = "network error: connection refused".to_string();
-        for run in [RunId::DialectMaxTokens, RunId::DialectMaxCompletionTokens] {
+        for run in [RunId::DialectMaxCompletionTokens, RunId::DialectMaxTokens] {
             let ctx = RunContext {
                 error: Some(&err),
                 error_class: Some(ErrorClass::Environment),
                 ..RunContext::blank(run)
             };
-            let (rows, expected) = if run == RunId::DialectMaxTokens {
+            let (rows, expected) = if run == RunId::DialectMaxCompletionTokens {
                 (s_r7a_default_dialect_is_cut_at_the_cap(&ctx), 2)
             } else {
-                (s_r7b_modern_dialect_is_recorded(&ctx), 1)
+                (s_r7b_classic_dialect_is_recorded(&ctx), 1)
             };
             assert_eq!(rows.len(), expected, "{}", run.as_str());
             for row in rows {
@@ -394,7 +392,7 @@ mod tests {
         let ev = cut_at_the_cap();
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxTokens)
+            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
         };
         let rows = s_r7a_default_dialect_is_cut_at_the_cap(&ctx);
         assert_eq!(rows.len(), 2, "the verdict and its reading: {rows:?}");
@@ -418,7 +416,7 @@ mod tests {
         let ev = evidence(Some(FinishReason::Length), None);
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxTokens)
+            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
         };
         let rows = s_r7a_default_dialect_is_cut_at_the_cap(&ctx);
         assert_eq!(rows.len(), 2);
@@ -441,7 +439,7 @@ mod tests {
         let ev = ran_to_the_end();
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxTokens)
+            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
         };
         let rows = s_r7a_default_dialect_is_cut_at_the_cap(&ctx);
         assert_eq!(rows.len(), 2, "a red carries its reading: {rows:?}");
@@ -468,7 +466,7 @@ mod tests {
         let ev = evidence(Some(FinishReason::Stop), Some(9));
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxTokens)
+            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
         };
         let rows = s_r7a_default_dialect_is_cut_at_the_cap(&ctx);
         assert_eq!(rows.len(), 2);
@@ -489,7 +487,7 @@ mod tests {
         let ev = evidence(Some(FinishReason::Length), Some(4_096));
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxTokens)
+            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
         };
         let rows = s_r7a_default_dialect_is_cut_at_the_cap(&ctx);
         assert_eq!(rows.len(), 2);
@@ -505,7 +503,7 @@ mod tests {
         let ev = evidence(None, Some(DIALECT_PROBE_CAP));
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxTokens)
+            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
         };
         let rows = s_r7a_default_dialect_is_cut_at_the_cap(&ctx);
         assert_eq!(rows.len(), 2);
@@ -530,11 +528,11 @@ mod tests {
         let ev = ran_to_the_end();
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
+            ..RunContext::blank(RunId::DialectMaxTokens)
         };
-        let rows = s_r7b_modern_dialect_is_recorded(&ctx);
+        let rows = s_r7b_classic_dialect_is_recorded(&ctx);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].name, NAME_MODERN_DIALECT_RECORDED);
+        assert_eq!(rows[0].name, NAME_CLASSIC_DIALECT_RECORDED);
         match &rows[0].state {
             ScenarioState::Observed(reading) => {
                 assert!(reading.contains("discarded"), "{reading}");
@@ -553,9 +551,9 @@ mod tests {
         let ev = evidence(None, Some(692));
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
+            ..RunContext::blank(RunId::DialectMaxTokens)
         };
-        let rows = s_r7b_modern_dialect_is_recorded(&ctx);
+        let rows = s_r7b_classic_dialect_is_recorded(&ctx);
         assert_eq!(rows.len(), 1);
         match &rows[0].state {
             ScenarioState::Skip(reason) => assert!(
@@ -576,9 +574,9 @@ mod tests {
         let ev = evidence(Some(FinishReason::Stop), Some(9));
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
+            ..RunContext::blank(RunId::DialectMaxTokens)
         };
-        let rows = s_r7b_modern_dialect_is_recorded(&ctx);
+        let rows = s_r7b_classic_dialect_is_recorded(&ctx);
         assert_eq!(rows.len(), 1);
         match &rows[0].state {
             ScenarioState::Observed(reading) => {
@@ -595,16 +593,16 @@ mod tests {
         }
     }
 
-    /// `S-R7b` RECORDS the day the backend honours the field: a cut under the modern dialect
-    /// is an observation stating so, with the numbers, and never a red.
+    /// `S-R7b` RECORDS a backend that honours the classic field: a cut is an observation
+    /// stating so, with the numbers, and never a pass.
     #[test]
     fn s_r7b_records_that_the_backend_honours_the_field_when_it_cuts_at_the_cap() {
         let ev = cut_at_the_cap();
         let ctx = RunContext {
             completion: Some(&ev),
-            ..RunContext::blank(RunId::DialectMaxCompletionTokens)
+            ..RunContext::blank(RunId::DialectMaxTokens)
         };
-        let rows = s_r7b_modern_dialect_is_recorded(&ctx);
+        let rows = s_r7b_classic_dialect_is_recorded(&ctx);
         assert_eq!(rows.len(), 1);
         match &rows[0].state {
             ScenarioState::Observed(reading) => {

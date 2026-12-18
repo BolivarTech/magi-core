@@ -60,11 +60,11 @@ pub enum ScenarioState {
     ///
     /// The line between this and [`Pass`](Self::Pass): a pass says *the crate
     /// did what it promised*; an observation says *this is what the backend
-    /// did with what the crate sent*. The scenario that compares two request
-    /// dialects against Ollama needs both — one for the dialect the backend
-    /// honours, one for the dialect it silently discards — and reporting the
-    /// second as a pass would have certified a backend limitation as a
-    /// property of the product.
+    /// did with what the crate sent*. The two request-dialect scenarios need
+    /// both: a pass for the default dialect cutting at the cap, and an
+    /// observation for what the backend does with the classic one. Reporting
+    /// the second as a pass would certify a backend property as a property of
+    /// the product.
     Observed(String),
 }
 

@@ -40,12 +40,12 @@ are both still `SKIP`.
 There is a fifth row state, `OBSERVED`, and like `OUT_OF_SCOPE` it contributes to no exit
 code — for the opposite reason. The question was asked and answered; what was answered is a
 fact about the **backend**, not about the crate, so it is recorded with its numbers and is not
-a verdict. It exists for the two request-dialect runs (§6): the same sixteen-token cap sent to
-Ollama under `max_tokens` comes back cut, which is a pass about the crate, and sent under
-`max_completion_tokens` used to come back **not** cut, because Ollama's `/v1` discarded that
-field in silence; measured on 2026-12-17, it now honours it and the row records a cut. Reporting the second as `PASS` would certify a backend limitation as a property of the
-product; reporting it as `SKIP` would make every healthy run exit `2` over a reading that was
-made. The certificate counts observations on their own line item, apart from the passes.
+a verdict. It exists for the two request-dialect runs (§6). The same sixteen-token cap sent to
+Ollama under the default `max_completion_tokens` comes back cut, which is a pass about the
+crate. Sent under the classic `max_tokens`, what comes back is a fact about the backend: Ollama
+honours it, and a server that ignored it would let the model run past the cap. Reporting that
+second reading as `PASS` would certify a backend property as a property of the product;
+reporting it as `SKIP` would make every healthy run exit `2` over a reading that was made. The certificate counts observations on their own line item, apart from the passes.
 
 ## 2. Two dependency modes
 
@@ -204,18 +204,20 @@ which are trios, and one run with no backend.
 dead endpoint.** Both send the small payload through one `OpenAiCompatibleProvider` on the last
 configured seat — the seat the mixed trio already hands to that provider — with the seat's own
 system prompt and an output cap of **sixteen tokens**, and differ in nothing but the spelling of
-that cap. Under `max_tokens` the completion comes back cut at sixteen, and `S-R7a` asserts that
-it did: the crate sent the spelling this backend honours. Its verdict carries the reading it was
+that cap. Under `max_completion_tokens`, the crate's default dialect since 5.0.0, the
+completion comes back cut at sixteen, and `S-R7a` asserts that it did: the default spelling
+reached a backend that honours it. Its verdict carries the reading it was
 made from beside it — the cap, the finish reason and both token counts, an `OBSERVED` row of its
 own — so a pass is auditable and a red says which red it is: finish `stop` under the cap is a
 model that had nothing to cut, and the cap should be lowered before that is treated as a
 finding; finish `stop` over the cap is a cap that never reached the backend, which is the
-regression. Under `max_completion_tokens` Ollama's `/v1` used to discard the field and let the model run
-to its own end (3 504 completion tokens against the 16 requested on this harness's own seat,
-a different figure from the 692 the crate's rustdoc cites, which came from a different model).
-Measured on 2026-12-17, Ollama honours the field and cuts at the cap. The crate's default
-dialect stays `max_tokens`, which is still honoured; reconsidering it is a product decision.
-`S-R7b` **records** either outcome as an `OBSERVED` row rather than judging it (§1). Neither run goes through
+regression. That default is recent: in 2026-09 Ollama's `/v1` discarded `max_completion_tokens`
+and let the model run to its own end (3 504 completion tokens against the 16 requested on this
+harness's own seat, a different figure from the 692 the crate's rustdoc cites, which came from
+a different model). Measured on 2026-12-17, Ollama honours the field and cuts at the cap, and
+that measurement is what moved the default. Under the classic `max_tokens`, the consumer's way
+back for a server that ignores the default, `S-R7b` **records** what came back as an `OBSERVED`
+row rather than judging it (§1). Neither run goes through
 `analyze()`: the builder always dispatches three mages, a cap
 that cuts every answer leaves no verdict for any of them, and the run would end in
 `InsufficientAgents` with the completion telemetry gone. One direct `complete()` keeps the
@@ -432,14 +434,15 @@ Anyone reading a certificate needs to know what was **not** verified.
 - **Serial dispatch is verified for overlap, not for its purpose.** `S-D1` shows that no two
   completions were in flight at once against the configured endpoint; the benefit against a
   single local GPU is out of scope and not measured (§6).
-- **The modern request dialect is recorded against Ollama, never verified.** `S-R7b` sends
-  `max_completion_tokens`, which Ollama discarded until it was measured honouring it on
-  2026-12-17, so the row can only say what the backend did with the field; the property the dialect exists for — a backend that *requires*
-  that spelling completes at all — is not exercised, because no such backend is reachable from
-  here. A cut is recorded as an observation (the backend honours the field) and never turns the
-  gate red; the default dialect stays `max_tokens` and revisiting it is a product decision. The pair contributes **one verified
-  property** to the certificate — `S-R7a`'s pass — and observations for the rest: `S-R7b`'s
-  reading of the backend, and the reading `S-R7a`'s own verdict was made from. Never two passes.
+- **The classic request dialect is recorded against Ollama, never verified.** `S-R7b` sends
+  `max_tokens`, so the row can only say what the backend did with the field. The property the
+  classic dialect exists for, a way back for a server that *ignores* `max_completion_tokens`,
+  is not exercised: Ollama honours both spellings, and no such server is reachable from here.
+  Neither are vLLM, llama.cpp-server, LM Studio or LocalAI, none of which has been measured. A
+  cut is recorded as an observation and never turns the gate red. The pair contributes **one
+  verified property** to the certificate (`S-R7a`'s pass) and observations for the rest:
+  `S-R7b`'s reading of the backend, and the reading `S-R7a`'s own verdict was made from. Never
+  two passes.
 - **A panic in a dependency the crate ALSO uses** — `reqwest`, `tokio`, `sha2` — is ambiguous by
   nature and is attributed to the crate (`FAIL`). Attributing it to the harness would bury a
   real defect; the reverse costs one investigation that finds nothing, which is the cheaper

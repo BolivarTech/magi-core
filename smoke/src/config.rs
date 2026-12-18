@@ -286,14 +286,15 @@ pub enum RunId {
     /// for seats that cannot succeed.
     EndpointDown,
     /// ONE completion through an `OpenAiCompatibleProvider` that sends its
-    /// output cap as `max_tokens` — the default dialect — with a cap low
-    /// enough that any answer exceeds it. The backend honours this spelling,
-    /// so the completion must come back cut at the cap.
+    /// output cap as `max_tokens`, the classic dialect, with a cap low enough
+    /// that any answer exceeds it. What comes back is recorded rather than
+    /// judged (`S-R7b`): whether a backend honours the classic field is a fact
+    /// about the backend, and the field is the consumer's way back for a
+    /// server that ignores the default.
     DialectMaxTokens,
-    /// The same single completion, same cap, sent as `max_completion_tokens`.
-    /// The measured backend discards that field in silence, so what comes
-    /// back is recorded rather than judged: a cut here would mean the backend
-    /// started honouring the field, which is news about the backend.
+    /// The same single completion, same cap, sent as `max_completion_tokens`,
+    /// the default dialect. The backend honours this spelling (measured on
+    /// 2026-12-17), so the completion must come back cut at the cap (`S-R7a`).
     DialectMaxCompletionTokens,
     /// ONE completion through the native Ollama wire, on `gpt-oss:120b-cloud` — a model
     /// measured to IGNORE `think:false` — asking `ReasoningControl::Disabled`. `S-EE8` reads
