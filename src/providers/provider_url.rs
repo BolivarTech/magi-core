@@ -1196,4 +1196,61 @@ mod tests {
         assert_eq!(body_cap(65_536), 1_048_576);
         assert_eq!(body_cap(65_537), 65_537 * 16);
     }
+
+    /// Answers "does `T` implement the trait?" for a CONCRETE type without requiring it: the
+    /// inherent const exists only when the bound holds, and the trait const is the fallback.
+    struct Probe<T: ?Sized>(std::marker::PhantomData<T>);
+    trait NotDebug {
+        const IS_DEBUG: bool = false;
+    }
+    impl<T: ?Sized> NotDebug for Probe<T> {}
+    impl<T: ?Sized + std::fmt::Debug> Probe<T> {
+        const IS_DEBUG: bool = true;
+    }
+    struct SerProbe<T: ?Sized>(std::marker::PhantomData<T>);
+    trait NotSerialize {
+        const IS_SERIALIZE: bool = false;
+    }
+    impl<T: ?Sized> NotSerialize for SerProbe<T> {}
+    impl<T: ?Sized + serde::Serialize> SerProbe<T> {
+        const IS_SERIALIZE: bool = true;
+    }
+
+    // `black_box`: the probes are constants, and `assert!` over a constant is
+    // `clippy::assertions_on_constants`; a `const { assert!(..) }` would turn the red of
+    // the mutations below into a compile error instead of a failing test.
+    use std::hint::black_box;
+
+    #[test]
+    fn the_wrappers_that_carry_the_url_cannot_be_printed() {
+        assert!(
+            !black_box(Probe::<ProviderRequest>::IS_DEBUG),
+            "ProviderRequest would print its URL"
+        );
+        assert!(
+            !black_box(Probe::<ProviderResponse>::IS_DEBUG),
+            "ProviderResponse would print its URL"
+        );
+        assert!(
+            !black_box(Probe::<HttpClient>::IS_DEBUG),
+            "HttpClient has nothing worth printing"
+        );
+        assert!(
+            black_box(Probe::<ProviderUrl>::IS_DEBUG),
+            "the authority's Debug is the hand-written, redacted one"
+        );
+    }
+
+    #[test]
+    fn nothing_that_carries_the_url_can_be_persisted() {
+        // Positive control: proves the probe can see `Serialize` at all, and is the only use
+        // of the inherent `IS_SERIALIZE` (without it, `dead_code`).
+        assert!(
+            black_box(SerProbe::<String>::IS_SERIALIZE),
+            "the probe sees Serialize"
+        );
+        assert!(!black_box(SerProbe::<ProviderUrl>::IS_SERIALIZE));
+        assert!(!black_box(SerProbe::<ProviderRequest>::IS_SERIALIZE));
+        assert!(!black_box(SerProbe::<ProviderResponse>::IS_SERIALIZE));
+    }
 }

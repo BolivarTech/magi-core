@@ -256,6 +256,58 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 /// is written by hand for the same reason: it prints `body_len`, `retry_after_raw_len` and
 /// `raw_len` in place of the texts, which stay in their typed fields. Every other field prints as
 /// a derived `Debug` would.
+///
+/// # Construction from another crate
+///
+/// Every struct-like variant is `#[non_exhaustive]`, so another crate cannot write its literal;
+/// [`ProviderError::external`] is the only constructor it can reach. Each block below pins that
+/// for one variant: it must fail with `E0639`, and it compiles the day the attribute is lost.
+/// A field whose own type is `#[non_exhaustive]` comes in as a parameter, so that the literal
+/// fails only because of the variant it names.
+///
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::Http {
+///     status: 500, body: String::new(), retry_after_raw: Vec::new(), received_at: None,
+/// };
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::Network { message: String::new() };
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::Timeout { message: String::new() };
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::Auth { message: String::new() };
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::Process { exit_code: None, stderr: String::new() };
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::ResponseTooLarge { limit: 1 };
+/// ```
+/// ```compile_fail,E0639
+/// fn build(reason: magi_core::error::AbandonReason) -> magi_core::error::ProviderError {
+///     magi_core::error::ProviderError::RetryAbandoned { reason, attempts: 1 }
+/// }
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::External {
+///     message: String::new(), kind: magi_core::error::ExternalErrorKind::Network,
+/// };
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::ResponseContract {
+///     reason: magi_core::error::ResponseContractCause::Unreadable, detail: String::new(),
+/// };
+/// ```
+/// ```compile_fail,E0639
+/// fn build(telemetry: magi_core::provider::CompletionTelemetry) -> magi_core::error::ProviderError {
+///     magi_core::error::ProviderError::EmptyCompletion { telemetry, cap: 1 }
+/// }
+/// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::NoGeneration { done_reason: None };
+/// ```
 #[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ProviderError {
@@ -2630,6 +2682,68 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&partial).unwrap(),
             r#"{"not_dispatched":["balthasar","melchior"]}"#
+        );
+    }
+
+    /// Every struct-like variant of `ProviderError` is pinned by a `compile_fail,E0639` doctest in
+    /// this file that names it. A variant added without one could lose its `#[non_exhaustive]`
+    /// with nothing turning red, because rustdoc only runs the doctests that exist. `lines()`
+    /// drops a trailing `\r`, so the scan does not depend on the checkout's line endings.
+    #[test]
+    fn every_struct_variant_of_provider_error_has_a_compile_fail_doctest() {
+        const SOURCE: &str = include_str!("error.rs");
+        let mut variants = Vec::new();
+        let mut in_enum = false;
+        for line in SOURCE.lines() {
+            if line.starts_with("pub enum ProviderError {") {
+                in_enum = true;
+            } else if in_enum && line.starts_with('}') {
+                break;
+            } else if in_enum
+                // `split_once`, not `strip_suffix(" {")`: rustfmt puts a short variant on one line
+                // (`    InvalidConfig { message: String },`) and that line must count too.
+                && let Some((name, _)) = line.strip_prefix("    ").and_then(|l| l.split_once(" {"))
+                && name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name.chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                variants.push(name.to_owned());
+            }
+        }
+        let mut doctests: Vec<String> = Vec::new();
+        let mut current: Option<String> = None;
+        for line in SOURCE.lines() {
+            let Some(text) = line.trim_start().strip_prefix("///").map(str::trim_start) else {
+                continue;
+            };
+            if let Some(body) = current.as_mut() {
+                if text.starts_with("```") {
+                    doctests.push(std::mem::take(body));
+                    current = None;
+                } else {
+                    body.push_str(text);
+                    body.push('\n');
+                }
+            } else if text.starts_with("```compile_fail,E0639") {
+                current = Some(String::new());
+            }
+        }
+        // An enum header that moved finds no variant; that must not read as "all covered".
+        assert!(
+            variants.len() >= 11,
+            "found {} struct-like variants: the enum header moved",
+            variants.len()
+        );
+        let missing: Vec<&String> = variants
+            .iter()
+            .filter(|v| {
+                !doctests
+                    .iter()
+                    .any(|d| d.contains(&format!("ProviderError::{v} {{")))
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "struct-like ProviderError variants with no compile_fail,E0639 doctest: {missing:?}"
         );
     }
 }
