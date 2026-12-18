@@ -1259,6 +1259,19 @@ pub enum MagiError {
     /// }
     /// # let _ = top_up_hint;
     /// ```
+    ///
+    /// An outside crate cannot build the variant with a literal:
+    ///
+    /// ```compile_fail,E0639
+    /// // Keep every field listed: a missing one fails with E0063 and the #[non_exhaustive] check goes blind.
+    /// let _ = magi_core::error::MagiError::AccountRefused {
+    ///     endpoints: vec![],
+    ///     lineages: vec![],
+    ///     succeeded: 0,
+    ///     required: 2,
+    ///     partial: Default::default(),
+    /// };
+    /// ```
     #[error("account refused by endpoint ({})", .endpoints.join(", "))]
     #[non_exhaustive]
     AccountRefused {
@@ -1430,6 +1443,19 @@ pub enum MagiError {
 ///     }
 /// }
 /// # let _ = causes;
+/// ```
+///
+/// An outside crate cannot build a `PartialRun` with a literal:
+///
+/// ```compile_fail,E0639
+/// // Keep every field listed: a missing one fails with E0063 and the #[non_exhaustive] check goes blind.
+/// let _ = magi_core::error::PartialRun {
+///     causes: Default::default(),
+///     rotations: Default::default(),
+///     completions: Default::default(),
+///     extraction_failures: Default::default(),
+///     not_dispatched: Default::default(),
+/// };
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
