@@ -4758,7 +4758,7 @@ mod tests {
         for err in [auth(401), http(402)] {
             outcomes.push((format!("{err:?}"), provider_err_outcome(err, Some(&ep()))));
         }
-        // The pre-attempt skips, built the way the rotating dispatch builds them.
+        // The pre-attempt skips, with the same variants as the rotating dispatch (its detail also names the target).
         outcomes.push((
             "account-refusal skip".into(),
             ModelOutcome::AccountRefused {
