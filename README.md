@@ -333,6 +333,13 @@ sum of worst_case_per_seat() over the dispatched seats
 That comes to at most three times `Magi::worst_case_per_seat()`, plus the
 probes. It is a ceiling, and a run usually finishes well before it.
 
+With a fallback pool the preflight probes also run one call at a time, in dispatch
+order, then the pool candidates. The two probes of one model (context window,
+then weights digest) share a single 30 s deadline, so a slow window probe can
+leave the digest unmeasured. A digest collision between that model and an active
+mage then goes undetected and its declared lineage is trusted instead; the
+preflight logs a warning naming the model.
+
 ### Using the Built-in Claude CLI Provider
 
 ```rust

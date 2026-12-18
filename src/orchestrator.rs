@@ -24,7 +24,8 @@ use crate::rotation::{
     ActiveEntry, AgentRotation, AgentRotationState, AgentSlotGuard, CandidateEligibility,
     CrateDefectRecord, DEFAULT_PREFLIGHT_TIMEOUT, FallbackPool, Lineage, LineageRegistry,
     MAX_PREFLIGHT_CONCURRENCY, ModelCapability, ProviderProbe, RotationConfig, RotationEvent,
-    RotationKind, RotationPolicy, digest_collision, run_preflight_within, strict_guard_is_inert,
+    RotationKind, RotationPolicy, SERIAL_PREFLIGHT_CONCURRENCY, digest_collision,
+    run_preflight_within, strict_guard_is_inert,
 };
 use crate::schema::{AgentName, AgentOutput, Mode};
 use crate::user_prompt::{FastrandSource, RngLike, build_retry_prompt, build_user_prompt};
@@ -123,6 +124,15 @@ pub enum DispatchMode {
     /// not a prediction; a run that can no longer reach its quorum may stop dispatching
     /// early and finish sooner.
     ///
+    /// # Preflight
+    ///
+    /// With a fallback pool the preflight probes run one call at a time too, primaries first in
+    /// dispatch order and then the pool candidates in their declared order. A probe's two
+    /// halves (`window`, then `digest`) share one 30 s deadline. A slow `window` can therefore
+    /// leave the `digest` unmeasured; a digest collision between that model and an active seat
+    /// then goes undetected and the declared lineage is trusted. The preflight logs a warning
+    /// naming the model when that happens.
+    ///
     /// Cost: O(seats) sequential completion calls.
     Serial(SerialOrder),
 }
@@ -131,12 +141,19 @@ impl DispatchMode {
     /// How many probe calls the preflight may keep in flight under this mode.
     pub(crate) fn preflight_concurrency(&self) -> usize {
         match self {
-            DispatchMode::Serial(_) => 1,
+            DispatchMode::Serial(_) => SERIAL_PREFLIGHT_CONCURRENCY,
             _ => MAX_PREFLIGHT_CONCURRENCY,
         }
     }
 
     /// The order the primaries' probes run in under this mode.
+    ///
+    /// Serial mode probes the primaries in the order the seats are dispatched. Parallel mode
+    /// returns `[Balthasar, Caspar, Melchior]`, which is the iteration order of the
+    /// `BTreeMap<AgentName, _>` the preflight walked before this order existed (the derived
+    /// `Ord` of [`AgentName`]). It is written out by hand so the parallel probe order does not
+    /// change; if `AgentName` ever changed its order this literal would not follow it, and
+    /// the test that pins the literal would say so.
     pub(crate) fn primary_probe_order(&self) -> [AgentName; 3] {
         match self {
             DispatchMode::Serial(order) => order.seats(),
@@ -2486,6 +2503,9 @@ const CHARS_PER_TOKEN_EST: usize = 4;
 /// Collects the preflight probe targets: each probing PRIMARY (paired with its
 /// agent's model) plus each pool candidate that declared a probe. Non-probing
 /// providers contribute nothing — they simply have no window/digest to measure.
+///
+/// The primaries come first, in `primary_order`, then the pool in its declared order: with
+/// a concurrency of one that is the order the probes run in.
 ///
 /// Two conditions are NAMED here rather than left silent, because both became reachable
 /// only once a probe could be declared apart from the provider it measures for, and both

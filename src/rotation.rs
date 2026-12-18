@@ -1247,6 +1247,26 @@ pub async fn run_preflight(
 ///
 /// It exists because the budget has to be injectable to be TESTED: at the fixed 30 s a
 /// test asserting what survives a timeout either takes 30 s or cannot be written.
+///
+/// # Parameters
+/// - `probes`: the `(model_id, probe)` targets. With `concurrency <= 1` they are probed in
+///   this order.
+/// - `budget`: the deadline of ONE probe, taken when that probe starts and shared by its two
+///   halves. It is never a deadline for the whole preflight.
+/// - `concurrency`: how many probes may run at once. `0` is treated as `1`, never as a
+///   semaphore with no permits. With `1` the probes run one at a time and each probe's
+///   `window` then `digest` run in series, so no two probe calls are ever in flight; with a
+///   larger value the probes run concurrently and so do the two halves of each.
+///
+/// # Serial cost
+/// With `concurrency <= 1` the wall clock is at most the number of probes times `budget`,
+/// since a probe's halves share one deadline. A `window` that uses its whole deadline leaves
+/// the `digest` unmeasured, so a digest collision with that model cannot be detected and its
+/// declared lineage is trusted; the preflight logs a warning naming the model. The half that
+/// answered inside the deadline is kept either way.
+///
+/// Serial probes run inline in the caller's future and spawn nothing, so dropping that future
+/// drops the probe in flight.
 pub(crate) async fn run_preflight_within(
     probes: Vec<(String, Arc<dyn ProviderProbe>)>,
     budget: Duration,
@@ -1323,7 +1343,7 @@ pub(crate) async fn run_preflight_within(
 /// The concurrency at or below which the preflight probes one call at a time.
 ///
 /// `0` is treated like `1`: a semaphore with no permits would never admit a probe.
-const SERIAL_PREFLIGHT_CONCURRENCY: usize = 1;
+pub(crate) const SERIAL_PREFLIGHT_CONCURRENCY: usize = 1;
 
 /// The warning the serial preflight logs when a probe's window used up the whole deadline, so
 /// its digest never ran and a digest collision with that model cannot be detected (the
