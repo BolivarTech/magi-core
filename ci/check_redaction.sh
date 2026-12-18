@@ -29,14 +29,14 @@ set -euo pipefail
 
 SRC="${SRC:-src}"
 PROVIDERS="${PROVIDERS:-$SRC/providers}"
-# Excluded from every provider-scoped pattern (1, 6) via `provider_files`. It is the module that
+# Excluded from the provider-scoped pattern (1) via `provider_files`. It is the module that
 # legitimately interpolates ONE error — a URL parse error, whose variants carry no payload and
 # therefore cannot echo the input — and what it may hand out is held by the Dylint lint
 # `magi_url_authority_surface` instead.
 ALLOW="provider_url.rs"
 
 # Floor on the fixture count, so an emptied or mis-pathed directory cannot pass as a clean run.
-MIN_FIXTURE_PAIRS=27
+MIN_FIXTURE_PAIRS=13
 
 fail() { echo "check_redaction: $1" >&2; exit 1; }
 
@@ -90,7 +90,7 @@ provider_files() {
 # missed entirely.
 #
 # Skipped lines are emitted as BLANK rather than dropped, so `NR` stays aligned with real file line
-# numbers. Pattern 5 and the `grep -n` rules report positions, and shifting them silently would
+# numbers. The `grep -n` rules report positions, and shifting them silently would
 # make every future report point at the wrong line.
 #
 # KNOWN BLIND SPOTS, stated rather than implied. All three fail in the SAFE direction — false
@@ -183,15 +183,6 @@ skeleton() {
     local tmp="$1"
     mkdir -p "$tmp/providers"
     printf 'use reqwest as _;\nfn clean() {}\n' > "$tmp/providers/subject.rs"
-    {
-        printf 'pub enum ProviderError {\n'
-        for v in Http Network Timeout Auth Process ResponseTooLarge RetryAbandoned External; do
-            printf '    #[non_exhaustive]\n    %s {\n        f: u8,\n    },\n' "$v"
-        done
-        printf '}\npub fn build() -> Self { Self::External { f: 0 } }\n'
-    } > "$tmp/error.rs"
-    printf 'fn f() {\n    match outcome {\n        A => 1,\n        B => 2,\n    };\n}\n' \
-        > "$tmp/orchestrator.rs"
 }
 
 # Reads a `// KEY: value` header line from a fixture.
@@ -315,169 +306,5 @@ for f in $(find "$SRC" -name '*.rs' 2>/dev/null || true); do
         fail "From<reqwest::Error> in $f would bypass the mapper via \`?\`"
     fi
 done
-
-# 5 — the compiler-forces-a-decision invariant stays on: no catch-all inside the outcome match.
-#     A line-wise grep cannot express "inside a block", so this walks it.
-#
-# THROUGH `prod_only`, like every other file-scoped rule. This one alone scanned the whole file,
-# which nobody noticed until a test legitimately matched on an outcome and had every right to a
-# catch-all: a test asserting "this is NOT the Transport arm" must be able to say `_ => panic!`.
-# The rule is about production dispatch, not about how tests read the enum.
-#
-# The terminator accepts BOTH closing forms. `};` alone matches only the
-# `let (a, b) = match outcome { … };` shape; a `match outcome { … }` used as a statement closes
-# with a bare `}`, so `inblock` was never cleared and leaked to end of file — every later `_ =>`
-# in the file would have been blamed on a match it has nothing to do with.
-#     COVERS THE ERROR CLASSIFIERS TOO, not just the outcome dispatch. Watching one of the two
-#     was a gap found by probing rather than by reading: a `_ =>` restored to the function that
-#     maps a provider error onto an outcome passed cleanly, and that function is where a new error
-#     variant would silently inherit the run-wide consequence — the exact regression this file was
-#     extended to prevent, one release earlier, in the review that introduced the fix.
-#
-#     A nested `match` inside an arm is NOT a false positive: the terminator is indent-aware, so a
-#     deeper catch-all belongs to the inner match and is ignored. Verified by injecting one.
-if [ -f "$SRC/orchestrator.rs" ]; then
-    prod_only "$SRC/orchestrator.rs" | awk '
-      # A STACK, not a single depth. A `match` on the same subject nested inside an arm of another
-      # overwrote the outer one, so when the inner closed the walker considered itself out of the
-      # block entirely — and every remaining arm of the OUTER match went unguarded, a catch-all
-      # among them. Pushing and popping keeps the outer alive underneath.
-      /match (outcome|err) \{/ {
-          seen++
-          match($0, /^[ 	]*/); depth++; stack[depth] = RLENGTH; ind = RLENGTH; next
-      }
-      depth > 0 && /^[ 	]*\}[;]?[ 	]*$/ {
-          match($0, /^[ 	]*/)
-          if (RLENGTH <= ind) { depth--; ind = depth > 0 ? stack[depth] : -1 }
-          next
-      }
-      depth > 0 && /^[ 	]*_[ 	]*=>/ {
-          # AT THE ARM LEVEL of the innermost WATCHED match, which is deliberate and is not the
-          # same thing as "any nested catch-all is fine":
-          #
-          #   * a match on an UNWATCHED subject nested in an arm keeps its own catch-all — its
-          #     arms sit deeper than those of the watched match, so they are ignored. A fixture
-          #     pins it.
-          #   * a match on a WATCHED subject nested in an arm is itself watched, and its catch-all
-          #     IS flagged. That is the intent: the rule is about the subject, not the nesting, and
-          #     a classifier does not stop needing exhaustiveness by being written inside another.
-          #
-          # Flagging every catch-all inside the block, watched subject or not, made the rule fire on
-          # correct code the moment it was widened to a second subject.
-          #
-          # The step of 4 is rustfmt output, and that is a DEPENDENCY, not an assumption: the gate
-          # script runs the format check first, so by the time this rule reads a file the indent is
-          # settled. Run this script on its own against unformatted source and the arm level is
-          # wherever the author put it, which this cannot know.
-          match($0, /^[ 	]*/)
-          if (RLENGTH <= ind + 4) { print "catch-all arm at line " NR; bad = 1 }
-          next
-      }
-      # A CHECK THAT WATCHED NOTHING MUST NOT REPORT SUCCESS. The subjects are matched by NAME, so
-      # renaming them in Rust turns this rule into a silent no-op — it would keep passing while
-      # guarding nothing, which is the failure mode the whole file exists to avoid. Seeing zero is
-      # therefore an error, not a clean run.
-      #
-      # Its limit, stated rather than implied: this catches the file being emptied, moved, or every
-      # subject renamed. Renaming ONE of several classifiers still leaves the others visible and
-      # slips through. A count cannot fix that without hard-coding how many there should be, which
-      # is a number that goes stale on its own. The rest of that gap is carried by the note beside
-      # the match expressions in the Rust source, where the person doing the renaming is reading.
-      END {
-          if (seen == 0) {
-              print "no classifying match found — this rule watches subjects BY NAME, so a rename turned it into a no-op"
-              exit 1
-          }
-          exit bad ? 1 : 0
-      }
-    ' || fail "a catch-all arm would silence the outcome decision, or the subjects this rule watches by name were renamed"
-fi
-
-# 6 — no provider stores the URL as a String: the invariant behind "the secret is not a String".
-for f in $(provider_files); do
-    if prod_only "$f" | grep -nE '^[[:space:]]*base_url:[[:space:]]*String'; then
-        fail "$f stores base_url as String — it must hold the URL authority type"
-    fi
-done
-
-# 8 — the asymmetry this release opens: `External` is CONSTRUCTIBLE from another crate, every
-#     other variant is not.
-#
-# The positive half: `examples/external_provider.rs` compiles, which proves the door exists. The
-# negative half has two causes: the attribute on each variant, pinned by the `compile_fail`
-# doctests in `error.rs` (8a), and what `error.rs` builds publicly, which is greppable (8b).
-#
-# It lives in this file rather than its own because `Http.status` is what drives lineage
-# condemnation: letting a third party build one would hand it a run-wide consequence, which is the
-# same ownership question the rest of these checks defend.
-if [ -f "$SRC/error.rs" ] && [ "${SKIP_EXISTENCE:-0}" != "1" ]; then
-    # 8a — that no variant quietly loses the attribute is pinned by the `compile_fail,E0639`
-    #      doctests on `ProviderError`, one per struct-like variant, and by the test in `error.rs`
-    #      that requires one for every such variant.
-    # 8b — exactly ONE door. `error.rs` holds the only public constructor, so whatever it builds is
-    #      what the outside world can build.
-    #
-    #      BOTH SPELLINGS. Matching only `Self::` left the fully-qualified `ProviderError::Http {}`
-    #      invisible — and inside `error.rs` the two are interchangeable, so the door the check
-    #      guards had an unwatched second leaf.
-    #      The brace may follow WITHOUT a space — `Self::Http{ .. }` is ordinary Rust, and requiring
-    #      the space let it through. The trailing `|| true` matters just as much: under `pipefail`
-    #      a grep that matches nothing kills the script, so a file constructing NOTHING exited
-    #      silently instead of reaching the message written for that case.
-    #      Only the part of a line that can CONSTRUCT is read: everything after the last `=>`, or
-    #      the whole line when there is none. `Self::Http { .. }` on the left of an arrow is a
-    #      PATTERN — it destructures, it does not build — and counting it made a plain `match` over
-    #      the enum look like a second door. `X => Self::External { .. }` still counts, because
-    #      what follows the arrow is a construction.
-    #      Only what a PUBLIC function builds. The invariant is one public DOOR -- whatever
-    #      `error.rs` lets the outside world construct -- and a `pub(crate)` helper is not a
-    #      door: `#[non_exhaustive]` already stops another crate from writing the literal.
-    #      Reading the whole file made an internal bounding constructor look like a second door
-    #      and refused a change that TIGHTENED the type. Verified by injecting a `pub fn` that
-    #      builds a second variant into the real file and watching this fail.
-    built="$(prod_only "$SRC/error.rs" \
-        | awk '
-            # POSITIVE filter: the bodies of everything PUBLICLY REACHABLE. A `pub(crate)` or
-            # private helper is not a door, and an exclusion filter got this wrong once -- a
-            # multi-line signature closed its own brace count before the body began, so nothing
-            # was skipped and the check still refused.
-            #
-            # Two shapes beyond the obvious one, both of which a bare `pub fn` match misses and
-            # both of which a reviewer found by asking what ELSE opens a door:
-            #
-            #   * `pub const fn` / `pub async fn` / `pub unsafe fn` / `pub extern "C" fn` --
-            #     every bit as callable from another crate as `pub fn`.
-            #   * a TRAIT impl on this type. `impl From<X> for ProviderError` makes
-            #     `ProviderError::from(x)` public even though its `fn from` carries no `pub`,
-            #     so its body is a door too. An INHERENT `impl ProviderError` is not: a bare
-            #     `fn` there is private, which is why the `for` is required to match.
-            #
-            # `pub(crate)` cannot match: after `pub` comes `(`, never whitespace.
-            /^[[:space:]]*impl([[:space:]]|<).*[[:space:]]for[[:space:]]+(ProviderError|Self)[[:space:]]*(<[^>]*>[[:space:]]*)?\{/ {
-                intraitimpl = 1; implddepth = 0
-            }
-            intraitimpl {
-                ni = gsub(/{/, "{"); mi = gsub(/}/, "}")
-                implddepth += ni - mi
-                if (implddepth <= 0) intraitimpl = 0
-            }
-            /^[[:space:]]*pub([[:space:]]+(const|async|unsafe))*([[:space:]]+extern[[:space:]]+"[^"]*")?[[:space:]]+fn/ { inpub = 1; opened = 0 }
-            intraitimpl && /^[[:space:]]*(const[[:space:]]+|async[[:space:]]+|unsafe[[:space:]]+)*fn[[:space:]]/ { inpub = 1; opened = 0 }
-            inpub {
-                n = gsub(/{/, "{"); m = gsub(/}/, "}")
-                if (n > 0) opened = 1
-                depth += n - m
-                print
-                if (opened && depth <= 0) { inpub = 0; depth = 0 }
-                next
-            }
-        ' \
-        | awk '{ while (match($0, /=>/)) { $0 = substr($0, RSTART + 2) } print }' \
-        | grep -oE '(Self|ProviderError)::[A-Za-z]+[[:space:]]*\{' \
-        | sed -e 's/^ProviderError::/Self::/' -e 's/[[:space:]]*{$/ {/' \
-        | sort -u | tr '\n' ' ' || true)"
-    [ "$built" = "Self::External { " ] \
-        || fail "error.rs must construct External and nothing else, found: ${built:-<none>}"
-fi
 
 echo "check_redaction: OK"

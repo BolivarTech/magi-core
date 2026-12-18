@@ -14,8 +14,7 @@ Two files, `<name>_bad.rs` and `<name>_good.rs`, each starting with metadata lin
 ```
 
 `TARGET` is relative to the fake source tree the harness builds, and must be the file the rule
-under test actually scans — `providers/subject.rs`, `providers/provider_url.rs`, `error.rs` or
-`orchestrator.rs`. A fixture placed where its rule does not look is never scanned, and the harness
+under test actually scans — `providers/subject.rs`, `providers/provider_url.rs` or `error.rs`. A fixture placed where its rule does not look is never scanned, and the harness
 will report it as rejected **by the wrong rule** rather than silently passing.
 
 `EXPECT` is what makes the harness discriminating. Exit status alone proves nothing: any unrelated
