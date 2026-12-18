@@ -134,7 +134,7 @@ impl SerialOrder {
 
     /// The seats in dispatch order, first to last.
     pub(crate) fn seats(&self) -> [AgentName; 3] {
-        [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar]
+        self.seats
     }
 }
 

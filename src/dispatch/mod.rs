@@ -17,7 +17,7 @@ use std::pin::Pin;
 use tokio::task::{AbortHandle, JoinError};
 
 use crate::error::MagiError;
-use crate::orchestrator::{DispatchMode, quorum_reachable};
+use crate::orchestrator::{DispatchMode, SerialOrder, quorum_reachable};
 use crate::schema::AgentName;
 
 #[cfg(test)]
@@ -125,9 +125,33 @@ impl<'a> SeatDispatcher<'a> {
         T: Send + 'static,
         C: SeatCollector<T> + Send,
     {
-        if let DispatchMode::Serial(order) = self.mode {
-            let _ = order.seats();
+        match self.mode {
+            DispatchMode::Parallel => Self::join_all_at_once(jobs, collector).await?,
+            DispatchMode::Serial(order) => Self::join_one_at_a_time(order, jobs, collector).await?,
         }
+
+        let succeeded = collector.succeeded();
+        if !quorum_reachable(succeeded, 0, self.min_agents) {
+            return Err(MagiError::InsufficientAgents {
+                succeeded,
+                required: self.min_agents,
+            });
+        }
+        Ok(())
+    }
+
+    /// Spawns every job up front and joins them in the order given.
+    ///
+    /// # Errors
+    /// The collector's [`AfterSeat::Abort`] error, the moment it is returned.
+    async fn join_all_at_once<T, C>(
+        jobs: Vec<SeatJob<T>>,
+        collector: &mut C,
+    ) -> Result<(), MagiError>
+    where
+        T: Send + 'static,
+        C: SeatCollector<T> + Send,
+    {
         let handles: Vec<_> = jobs
             .into_iter()
             .map(|job| (job.name, tokio::spawn(job.run)))
@@ -141,13 +165,35 @@ impl<'a> SeatDispatcher<'a> {
                 return Err(err);
             }
         }
+        Ok(())
+    }
 
-        let succeeded = collector.succeeded();
-        if !quorum_reachable(succeeded, 0, self.min_agents) {
-            return Err(MagiError::InsufficientAgents {
-                succeeded,
-                required: self.min_agents,
-            });
+    /// Spawns one job at a time in `order`, joining each before the next is spawned.
+    ///
+    /// # Errors
+    /// The collector's [`AfterSeat::Abort`] error, the moment it is returned; the seats
+    /// not yet spawned are dropped without having run.
+    async fn join_one_at_a_time<T, C>(
+        order: &SerialOrder,
+        mut jobs: Vec<SeatJob<T>>,
+        collector: &mut C,
+    ) -> Result<(), MagiError>
+    where
+        T: Send + 'static,
+        C: SeatCollector<T> + Send,
+    {
+        let mut guard = AbortGuard(Vec::with_capacity(jobs.len()));
+        for seat in order.seats() {
+            let Some(position) = jobs.iter().position(|job| job.name == seat) else {
+                continue;
+            };
+            let job = jobs.swap_remove(position);
+            let handle = tokio::spawn(job.run);
+            guard.0.push(handle.abort_handle());
+            let pending = jobs.len();
+            if let AfterSeat::Abort(err) = collector.absorb(seat, handle.await, pending).await {
+                return Err(err);
+            }
         }
         Ok(())
     }
