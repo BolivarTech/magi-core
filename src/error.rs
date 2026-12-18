@@ -1304,7 +1304,7 @@ impl MagiError {
             | MagiError::EndpointDown { partial: slot, .. }
             | MagiError::CrateDefect { partial: slot, .. } => **slot = partial,
             MagiError::Validation(_)
-            | MagiError::Provider(_)
+            | MagiError::Provider(..)
             | MagiError::Deserialization(_)
             | MagiError::InputTooLarge { .. }
             | MagiError::InvalidInput { .. }
