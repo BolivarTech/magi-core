@@ -73,7 +73,21 @@ const DEFAULT_AGENT_TIMEOUT: Duration = Duration::from_secs(1_320);
 
 /// How [`Magi::analyze`] dispatches the three seats.
 ///
-/// The default is [`DispatchMode::Parallel`].
+/// The default is [`DispatchMode::Parallel`]. Serial dispatch is opt-in and takes the order the
+/// seats speak in as a [`SerialOrder`]; the order does not change how the report lists them.
+///
+/// # Examples
+///
+/// ```no_run
+/// use magi_core::prelude::*;
+/// # fn provider() -> std::sync::Arc<dyn LlmProvider> { unimplemented!() }
+/// let order = SerialOrder::new([AgentName::Caspar, AgentName::Melchior, AgentName::Balthasar])?;
+/// let magi = MagiBuilder::new(provider())
+///     .with_dispatch_mode(DispatchMode::Serial(order))
+///     .build()?;
+/// # let _ = magi;
+/// # Ok::<(), MagiError>(())
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum DispatchMode {
@@ -85,13 +99,28 @@ pub enum DispatchMode {
 }
 
 /// The order seats are dispatched in under [`DispatchMode::Serial`].
+///
+/// A permutation of the three mages, built only through [`SerialOrder::new`] or
+/// [`SerialOrder::default`] (Caspar, Melchior, Balthasar). [`AgentName`] has exactly three
+/// variants, so a seat that does not exist cannot be named and "a seat is repeated" is the same
+/// condition as "a seat is missing". The field is private, so the type carries no
+/// `#[non_exhaustive]`: no other crate can build or destructure it anyway.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerialOrder {
     seats: [AgentName; 3],
 }
 
 impl SerialOrder {
-    /// Builds an order from the three seats.
+    /// Builds an order from the three seats, first to last.
+    ///
+    /// # Parameters
+    /// - `order`: the seats in dispatch order.
+    ///
+    /// # Errors
+    /// [`MagiError::InvalidInput`] naming the first seat (reading left to right) that appears
+    /// more than once.
+    ///
+    /// Complexity: O(1), the array holds three seats.
     pub fn new(order: [AgentName; 3]) -> Result<SerialOrder, MagiError> {
         for (index, seat) in order.iter().enumerate() {
             if order[..index].contains(seat) {
@@ -105,6 +134,7 @@ impl SerialOrder {
 }
 
 impl Default for SerialOrder {
+    /// Caspar, Melchior, Balthasar.
     fn default() -> Self {
         Self {
             seats: [AgentName::Caspar, AgentName::Melchior, AgentName::Balthasar],
@@ -290,7 +320,7 @@ pub struct MagiConfig {
     /// [`TOKENS_PER_BYTE_DIVISOR`]: crate::reporting::TOKENS_PER_BYTE_DIVISOR
     pub input_warn_tokens: usize,
 
-    /// How the three seats are dispatched.
+    /// How the three seats are dispatched. Default: [`DispatchMode::Parallel`].
     pub dispatch: DispatchMode,
 }
 
@@ -771,6 +801,9 @@ impl MagiBuilder {
     }
 
     /// Sets how the seats are dispatched.
+    ///
+    /// # Parameters
+    /// - `mode`: [`DispatchMode::Parallel`] (the default) or [`DispatchMode::Serial`].
     pub fn with_dispatch_mode(mut self, mode: DispatchMode) -> Self {
         self.config.dispatch = mode;
         self
