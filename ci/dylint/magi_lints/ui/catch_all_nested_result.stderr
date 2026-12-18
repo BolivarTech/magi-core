@@ -25,7 +25,7 @@ LL |     while let Some(Err(_)) = v.pop() {} // BAD
    |                        ^
 
 error: wildcard pattern over watched enum `ProviderError` hides its variants
-  --> $DIR/catch_all_nested_result.rs:34:10
+  --> $DIR/catch_all_nested_result.rs:39:10
    |
 LL |     let (_, n) = p; // BAD
    |          ^

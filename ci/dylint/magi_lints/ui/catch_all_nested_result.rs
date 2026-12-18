@@ -30,6 +30,11 @@ fn w(mut v: Vec<Result<u8, ProviderError>>) -> u8 {
     0
 }
 
+fn x(mut v: Vec<ProviderError>) -> u8 {
+    while let Some(ProviderError::A) = v.pop() {} // OK: the loop's own exit adds no wildcard arm
+    0
+}
+
 fn l(p: (ProviderError, u8)) -> u8 {
     let (_, n) = p; // BAD
     n
