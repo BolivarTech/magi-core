@@ -581,10 +581,10 @@ mod tests {
         }
     }
 
-    /// `S-R7b` goes RED the day the backend honours the field: the measurement the default
-    /// rests on has changed, and that is the moment to be told.
+    /// `S-R7b` RECORDS the day the backend honours the field: a cut under the modern dialect
+    /// is an observation stating so, with the numbers, and never a red.
     #[test]
-    fn s_r7b_fails_the_day_the_backend_honours_the_field() {
+    fn s_r7b_records_that_the_backend_honours_the_field_when_it_cuts_at_the_cap() {
         let ev = cut_at_the_cap();
         let ctx = RunContext {
             completion: Some(&ev),
@@ -592,13 +592,15 @@ mod tests {
         };
         let rows = s_r7b_modern_dialect_is_recorded(&ctx);
         assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].state,
-            ScenarioState::Fail,
-            "a cut under the discarded spelling is news about the backend, and red is how \
-             the news arrives: {:?}",
-            rows[0]
-        );
+        match &rows[0].state {
+            ScenarioState::Observed(reading) => {
+                assert!(reading.contains("honours"), "{reading}");
+                assert!(reading.contains("cap 16"), "{reading}");
+                assert!(reading.contains("finish length"), "{reading}");
+                assert!(reading.contains("16 completion tokens"), "{reading}");
+            }
+            other => panic!("a backend property is recorded, never judged: {other:?}"),
+        }
     }
 
     /// The reading renders every field the operator needs, and says when one is missing
