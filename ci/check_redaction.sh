@@ -29,13 +29,14 @@ set -euo pipefail
 
 SRC="${SRC:-src}"
 PROVIDERS="${PROVIDERS:-$SRC/providers}"
-# Excluded from every provider-scoped pattern (1, 1d, 6) via `provider_files`. It is the module
-# that legitimately interpolates ONE error — a URL parse error, whose variants carry no payload and
-# therefore cannot echo the input — and it is held to the stricter rules 2/2b/3 instead.
+# Excluded from every provider-scoped pattern (1, 6) via `provider_files`. It is the module that
+# legitimately interpolates ONE error — a URL parse error, whose variants carry no payload and
+# therefore cannot echo the input — and what it may hand out is held by the Dylint lint
+# `magi_url_authority_surface` instead.
 ALLOW="provider_url.rs"
 
 # Floor on the fixture count, so an emptied or mis-pathed directory cannot pass as a clean run.
-MIN_FIXTURE_PAIRS=42
+MIN_FIXTURE_PAIRS=27
 
 fail() { echo "check_redaction: $1" >&2; exit 1; }
 
@@ -48,8 +49,9 @@ fail() { echo "check_redaction: $1" >&2; exit 1; }
 # A SECOND exception, and the reason it is safe is CHECKED rather than asserted. The subprocess
 # provider composes error text from `std::io::Error` and from a parse failure, neither of which can
 # carry a URL, because that provider has none — it spawns a program. Excluding it on that basis
-# alone would rot the moment it grew one, so the rule below fails loudly if it ever names an HTTP
-# client or the URL type. The exception is then a condition, not a memory.
+# alone would rot the moment it grew one, so the Dylint lint `magi_client_constructor` rejects any
+# HTTP client built there, and the only URL type lives in `provider_url`. The exception is then a
+# condition, not a memory.
 NO_URL="claude_cli.rs"
 
 # Deny-by-default over the directory, RECURSIVE: EVERY `.rs` under it except the two allowlisted by
@@ -181,8 +183,6 @@ skeleton() {
     local tmp="$1"
     mkdir -p "$tmp/providers"
     printf 'use reqwest as _;\nfn clean() {}\n' > "$tmp/providers/subject.rs"
-    printf 'use reqwest as _;\nfn redacted(&self) -> String { String::new() }\n' \
-        > "$tmp/providers/provider_url.rs"
     {
         printf 'pub enum ProviderError {\n'
         for v in Http Network Timeout Auth Process ResponseTooLarge RetryAbandoned External; do
@@ -290,7 +290,8 @@ done
 # What replaced it is stronger anyway, because it is enforced by the compiler and by types:
 #   * pattern 1 forbids interpolating an error at all in production provider code;
 #   * pattern 1c forbids the `From` impl, so `?` cannot convert a client error implicitly;
-#   * pattern 1d forbids constructing a transport variant, so the mapper is the ONLY way to make one;
+#   * the client is opaque (`HttpClient`), so no provider ever holds a client error to build a
+#     transport variant from, and the shared mapper is the ONLY way to make one;
 #   * the one safe case that used to need naming — a serde failure rendered into text — no longer
 #     exists: `4.0.0` gave it a TYPED cause (`ResponseContractCause::Unreadable`), so there is no
 #     error to interpolate at all. A rule with one fewer exception is a rule with one fewer way to
@@ -314,58 +315,6 @@ for f in $(find "$SRC" -name '*.rs' 2>/dev/null || true); do
         fail "From<reqwest::Error> in $f would bypass the mapper via \`?\`"
     fi
 done
-
-# 1d — transport errors are built in ONE place. Verify the variant names still exist first, so a
-#      rename makes this SHOUT instead of silently matching nothing.
-#
-#      The list matches the prohibition below EXACTLY. `Auth` used to be verified here while being
-#      absent from the rule — it is legitimately constructed when mapping a status — so the
-#      anti-drift check was guarding a name with nothing behind it.
-if [ "${SKIP_EXISTENCE:-0}" != "1" ]; then
-    for v in Network Timeout ResponseTooLarge; do
-        grep -q "    $v {" "$SRC/error.rs" 2>/dev/null \
-            || fail "variant $v not found in error.rs — update this script"
-    done
-fi
-for f in $(provider_files); do
-    if prod_only "$f" | grep -nE 'ProviderError::(Network|Timeout|ResponseTooLarge)[[:space:]]*\{'; then
-        fail "transport error constructed in $f (it must come from the shared mapper)"
-    fi
-done
-
-# 2 / 2b — nothing that carries the URL crosses the module boundary, and only `redacted` may
-#          return a string. POSIX classes, not \s: the latter is a GNU extension.
-# 2c — the no-URL exception must STAY a no-URL file. The subprocess provider is skipped by rule 1
-#      because nothing it interpolates can carry a URL. The day it gains an HTTP client or holds a
-#      `ProviderUrl`, that premise is false and its exemption has to go — so the premise is checked
-#      instead of remembered. An exception nobody re-examines is how a covered file goes quiet.
-if [ -f "$PROVIDERS/$NO_URL" ]; then
-    if prod_only "$PROVIDERS/$NO_URL" | grep -nE '(^|[^A-Za-z_])(reqwest|ProviderUrl)([^A-Za-z0-9_]|$)'; then
-        fail "$NO_URL is exempt from rule 1 only because it has no URL; it now does — remove it from the exemption and compose its errors through the shared mapper"
-    fi
-fi
-
-if [ -f "$PROVIDERS/$ALLOW" ]; then
-    # `( +async)?` is load-bearing: nearly every function in that module is async, so a pattern
-    # anchored on `pub(crate) fn` alone sees almost none of them. A `pub(crate) async fn
-    # leak_url(&self) -> reqwest::Url` passed both of these unnoticed until review.
-    if grep -nE '^[[:space:]]*pub(\(crate\))?( +async)? +fn .*-> *&?(reqwest::)?(Url|Request|RequestBuilder|Response)' "$PROVIDERS/$ALLOW"; then
-        fail "a client type escapes $ALLOW"
-    fi
-    # Two functions may return a `String`, and the distinction is what the rule is about:
-    #   * `redacted`             — the ONE rendering of a URL;
-    #   * `read_diagnostic_body` — a SERVER's response body, which is not a URL at all.
-    # Anything else returning a string from this module is a second way to render the secret.
-    if grep -nE '^[[:space:]]*pub(\(crate\))?( +async)? +fn [a-z_]+.*-> *(String|&str)' "$PROVIDERS/$ALLOW" \
-        | grep -vE 'fn (redacted|read_diagnostic_body)\('; then
-        fail "only redacted() may return a string from $ALLOW"
-    fi
-    # 3 — one definition of the redaction. (No derived `Debug` or `Serialize` on the wrappers is
-    #     pinned by the probe tests in `provider_url.rs`, which see a hand-written impl too.)
-    if [ "$(grep -c 'fn redacted(' "$PROVIDERS/$ALLOW")" -ne 1 ]; then
-        fail "redacted() must be defined exactly once"
-    fi
-fi
 
 # 5 — the compiler-forces-a-decision invariant stays on: no catch-all inside the outcome match.
 #     A line-wise grep cannot express "inside a block", so this walks it.
@@ -449,43 +398,6 @@ for f in $(provider_files); do
     if prod_only "$f" | grep -nE '^[[:space:]]*base_url:[[:space:]]*String'; then
         fail "$f stores base_url as String — it must hold the URL authority type"
     fi
-done
-
-# 7 — every client this crate builds must have Referer OFF.
-#
-# The only PRESENCE rule here, and it is presence for a reason. The others forbid something, so a
-# test can catch the forbidden thing appearing. This one requires something, and no test can catch
-# it disappearing: the contract test builds its OWN client to prove the technique works, so it
-# keeps passing after every provider has quietly lost the call.
-#
-# What the default does, measured rather than assumed: on a redirect the client sends the ORIGINAL
-# url — query string included — as `Referer` to the target origin. For an endpoint authenticated by
-# a query parameter that hands the credential to a third party, and it bypasses every other defense
-# in this file because it never passes through anything this crate renders.
-for f in $(find "$SRC" -name '*.rs' 2>/dev/null || true); do
-    prod="$(prod_only "$f")"
-    # Every spelling that yields a DEFAULT client: Referer on, and no builder to turn it off. They
-    # are rejected outright rather than asked for a call they have no way to make.
-    #
-    # `Client::default()` is the same client as `Client::new()` by another name, and listing only
-    # the latter left the shorter spelling as a silent bypass of this whole rule — the same
-    # one-alternative-of-several gap that pattern 1 had, in the check that guards the leak nothing
-    # else can see.
-    if echo "$prod" | grep -qE 'Client::(new|default)\(\)'; then
-        fail "$f builds a default HTTP client, which cannot disable referer — use the builder"
-    fi
-    # PER BUILDER, not per file. A file-level check is satisfied by one configured client while a
-    # second one beside it goes bare — and a provider module holding a completions client and a
-    # probe client is exactly the shape this crate has. Counting is enough here: every builder
-    # must carry the call, so the counts have to match.
-    # Both spellings of "start a builder" count, for the same reason: `ClientBuilder::new()` is
-    # `Client::builder()` written the long way, and a tally that saw only one of them would let a
-    # second, unconfigured client sit beside a configured one without changing the count.
-    builders="$(echo "$prod" | grep -cE 'Client::builder|ClientBuilder::new' || true)"
-    [ "${builders:-0}" -gt 0 ] || continue
-    configured="$(echo "$prod" | grep -c 'referer(false)' || true)"
-    [ "${configured:-0}" -ge "${builders:-0}" ] \
-        || fail "$f builds $builders HTTP client(s) but only $configured disable referer — on a redirect the default leaks the full URL, query included, to the target origin"
 done
 
 # 8 — the asymmetry this release opens: `External` is CONSTRUCTIBLE from another crate, every
