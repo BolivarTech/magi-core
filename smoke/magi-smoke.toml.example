@@ -46,22 +46,23 @@ no_backend_secs    = 30    # touches no network except the published docs
 # wrong. Another array-of-tables may follow — `[[fallbacks]]` does — because the
 # rule constrains loose keys, not sections.
 #
-# The mixed-trio scenario needs ONE seat whose provider CANNOT honour the
-# reasoning control. Without it, the property that replaced "fail loudly" cannot
-# be exercised at all.
+# Every seat here honours the native reasoning control (measured: no trace with
+# `think: false`, a trace with `think: true`). S8b needs the first half on every
+# seat and S11 the second. The mixed-trio run gets its seat that CANNOT honour
+# the control from the OpenAI-compatible provider it gives the last seat.
 # `lineage` is REQUIRED: it is the rotation diversity key and the crate takes it
 # in the builder signature. It is never inferred from the model name.
 [[seats]]
 agent = "melchior"
-model = "qwen3.5:397b-cloud"
-lineage = "alibaba"
+model = "minimax-m3:cloud"
+lineage = "minimax"
 supports_reasoning_control = true
 
 [[seats]]
 agent = "balthasar"
 model = "kimi-k2.6:cloud"
 lineage = "moonshot"
-supports_reasoning_control = false
+supports_reasoning_control = true
 
 [[seats]]
 agent = "caspar"

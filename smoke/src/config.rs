@@ -107,8 +107,9 @@ pub struct Seat {
     /// `MagiBuilder::with_probing_agent` takes it in the signature, so without it
     /// the trio cannot be built at all.
     pub lineage: String,
-    /// Declares whether this seat's provider can honour a reasoning-control
-    /// request. The mixed-trio scenario needs one that cannot.
+    /// Declares whether this seat's model honours a reasoning-control request
+    /// on the native path. Declarative: the mixed-trio run takes its
+    /// non-honouring seat from the provider it builds, not from this value.
     #[serde(default = "yes")]
     pub supports_reasoning_control: bool,
 }
@@ -932,8 +933,6 @@ impl Config {
     }
 }
 
-/// The mixed trio. **`supports_reasoning_control` is NOT all-true**: S-C3 needs
-/// one seat that cannot honour it.
 /// The default rotation candidates.
 ///
 /// **Two, and the second is not slack.** One is enough for the rotation run — a seat
@@ -958,19 +957,30 @@ fn default_fallbacks() -> Vec<Fallback> {
     ]
 }
 
+/// The default trio.
+///
+/// **Every seat honours the native reasoning control**, measured with a direct
+/// `/api/chat` at `think: false` and `think: true`: no trace with it off, a trace
+/// with it on. `S8b` needs the first half on every seat and `S11` the second. The
+/// mixed-trio run gets its seat that cannot honour the control from the
+/// OpenAI-compatible provider it gives the last seat, not from this flag.
+///
+/// `glm-5.3:cloud` is not here although it is the newer zhipu model: it returned
+/// a short trace with `think: false` on two prompts out of three, which would turn
+/// `S8b` red.
 fn default_seats() -> Vec<Seat> {
     vec![
         Seat {
             agent: "melchior".into(),
-            model: "qwen3.5:397b-cloud".into(),
-            lineage: "alibaba".into(),
+            model: "minimax-m3:cloud".into(),
+            lineage: "minimax".into(),
             supports_reasoning_control: true,
         },
         Seat {
             agent: "balthasar".into(),
             model: "kimi-k2.6:cloud".into(),
             lineage: "moonshot".into(),
-            supports_reasoning_control: false,
+            supports_reasoning_control: true,
         },
         Seat {
             agent: "caspar".into(),

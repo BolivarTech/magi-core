@@ -485,7 +485,7 @@ issue the invocation above:
 ```sh
 python -c "
 import json, socket, threading
-MODELS = ['qwen3.5:397b-cloud', 'kimi-k2.6:cloud', 'glm-5.2:cloud', 'deepseek-v4-pro:cloud', 'gpt-oss:120b-cloud']
+MODELS = ['minimax-m3:cloud', 'kimi-k2.6:cloud', 'glm-5.2:cloud', 'deepseek-v4-pro:cloud', 'gpt-oss:120b-cloud']
 TAGS = json.dumps({'models': [{'name': m, 'model': m, 'digest': 'a'*64} for m in MODELS]})
 held = []
 def serve(c):
@@ -588,7 +588,7 @@ cd smoke
 cargo run -- --config <a config with run_payload_bytes = 250000> --json
 ```
 
-**Setup:** the shipped trio (`qwen3.5:397b-cloud` / `kimi-k2.6:cloud` / `glm-5.2:cloud`) against
+**Setup:** the trio shipped at the time (`qwen3.5:397b-cloud` / `kimi-k2.6:cloud` / `glm-5.2:cloud`) against
 a local Ollama, one fallback candidate of a different lineage, and the crate's default output
 budget of `max_tokens: 4096`. The generated payload was 250 000 bytes — about 62 500 tokens by
 the harness's own coarse `bytes/4` bound.
