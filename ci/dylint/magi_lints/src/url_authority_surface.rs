@@ -5,7 +5,7 @@
 //! `magi_url_authority_surface`: nothing printable that carries a provider URL leaves
 //! `provider_url`.
 //!
-//! Inside `providers::provider_url` (and any module nested in it), for every item visible to the
+//! Inside `providers::provider_url` (`crate::PROVIDER_URL_MODULE`, and any module nested in it), for every item visible to the
 //! crate or wider:
 //!
 //! - a function whose declared output mentions a URL-carrying `reqwest` type is reported;
@@ -34,10 +34,7 @@ use rustc_lint::{LateContext, LateLintPass};
 use rustc_middle::ty::{self, AliasTy, GenericArgKind, Ty, Unnormalized};
 use rustc_span::Span;
 
-use crate::{local_path, starts_with};
-
-/// The module this lint watches, as its path inside the crate.
-const AUTHORITY_MODULE: &[&str] = &["providers", "provider_url"];
+use crate::{PROVIDER_URL_MODULE, local_path, segments, starts_with};
 
 /// `reqwest` types whose value can print a URL. `crate::FORBIDDEN_TYPES` is added to these.
 const URL_CARRYING_TYPES: &[&str] = &[
@@ -48,13 +45,11 @@ const URL_CARRYING_TYPES: &[&str] = &[
     "reqwest::Client",
 ];
 
-/// The two methods allowed to return text, as (type the `impl` is for, method name).
-const TEXT_EXEMPT_METHODS: &[(&[&str], &str)] = &[
-    (&["providers", "provider_url", "ProviderUrl"], "redacted"),
-    (
-        &["providers", "provider_url", "ProviderResponse"],
-        "read_diagnostic_body",
-    ),
+/// The two methods allowed to return text, as (type the `impl` is for, inside
+/// `PROVIDER_URL_MODULE`; method name).
+const TEXT_EXEMPT_METHODS: &[(&str, &str)] = &[
+    ("ProviderUrl", "redacted"),
+    ("ProviderResponse", "read_diagnostic_body"),
 ];
 
 /// Message for a signature or field that mentions a URL-carrying type.
@@ -147,7 +142,10 @@ fn check_function(cx: &LateContext<'_>, def_id: LocalDefId) {
 /// the whole crate or wider.
 fn is_watched(cx: &LateContext<'_>, def_id: LocalDefId) -> bool {
     let module = cx.tcx.parent_module_from_def_id(def_id);
-    if !starts_with(&local_path(cx, module.to_local_def_id()), AUTHORITY_MODULE) {
+    if !starts_with(
+        &local_path(cx, module.to_local_def_id()),
+        &segments(PROVIDER_URL_MODULE),
+    ) {
         return false;
     }
     cx.tcx
@@ -283,10 +281,16 @@ fn is_text_exempt(cx: &LateContext<'_>, def_id: LocalDefId) -> bool {
         return false;
     };
     let type_path = local_path(cx, local);
+    let Some((type_name, module)) = type_path.split_last() else {
+        return false;
+    };
+    if module != segments(PROVIDER_URL_MODULE).as_slice() {
+        return false;
+    }
     let name = tcx.item_name(def_id.to_def_id());
     TEXT_EXEMPT_METHODS
         .iter()
-        .any(|(ty_path, method)| type_path == *ty_path && name.as_str() == *method)
+        .any(|(ty, method)| type_name == ty && name.as_str() == *method)
 }
 
 /// Emits the lint with `message` at `span`.

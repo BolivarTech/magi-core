@@ -15,6 +15,14 @@
 //!   2c (the CLI provider names no HTTP client).
 //! - `magi_url_authority_surface`: rules 2 and 2b (what `provider_url` may hand out) and the
 //!   field leg of rule 1 (no `reqwest` type reachable through a field of that module).
+//! - `magi_base_url_string`: rule 6 (no provider stores `base_url` as a `String`).
+//! - `magi_classifier_catch_all`: rule 5 (no wildcard hides the variants of `ProviderError` or
+//!   `ModelOutcome`), widened from the outcome matches of the orchestrator to every pattern of
+//!   the crate.
+//! - `magi_single_allow_site`: no rule of the script; it keeps the clippy safety net switched off
+//!   in `providers::provider_url` only.
+//! - `magi_closed_variant_door`: rule 8b (`error` builds no closed `ProviderError` variant in a
+//!   public function).
 //!
 //! ## Pins, and how to move them
 //!
@@ -74,6 +82,20 @@ pub(crate) const ANCHOR_MODULES: &[&str] = &[
     "providers::provider_url",
 ];
 
+/// The module of `ProviderError`, as a path inside the linted crate.
+pub(crate) const ERROR_MODULE: &str = ANCHOR_MODULES[0];
+
+/// The module that holds the providers, as a path inside the linted crate.
+pub(crate) const PROVIDERS_MODULE: &str = ANCHOR_MODULES[2];
+
+/// The module that owns the provider URL and `build_client`, as a path inside the linted crate.
+pub(crate) const PROVIDER_URL_MODULE: &str = ANCHOR_MODULES[3];
+
+/// The segments of a `::`-separated path (`"a::b"` is `["a", "b"]`).
+pub(crate) fn segments(path: &str) -> Vec<&str> {
+    path.split("::").collect()
+}
+
 /// The `reqwest` types that the stable clippy configuration forbids by type
 /// (`disallowed-types` in the root `clippy.toml`). Each one can print a provider URL, so
 /// `magi_url_authority_surface` treats them as URL-carrying as well.
@@ -114,6 +136,23 @@ pub(crate) fn local_path(
         .filter_map(|segment| segment.data.get_opt_name())
         .map(|name| name.to_string())
         .collect()
+}
+
+/// The enum of the linted crate whose path inside the crate is `path`, if there is one.
+///
+/// Complexity: linear in the free items of the crate.
+pub(crate) fn find_local_enum(
+    cx: &rustc_lint::LateContext<'_>,
+    path: &[&str],
+) -> Option<rustc_hir::def_id::DefId> {
+    cx.tcx
+        .hir_free_items()
+        .map(|item| item.owner_id.def_id)
+        .find(|def_id| {
+            cx.tcx.def_kind(*def_id) == rustc_hir::def::DefKind::Enum
+                && local_path(cx, *def_id) == path
+        })
+        .map(rustc_hir::def_id::LocalDefId::to_def_id)
 }
 
 /// True when `path` starts with every segment of `prefix`, in order.
@@ -447,9 +486,11 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     }));
     lint_store.register_late_lint_pass(Box::new(|_| Box::new(base_url_string::BaseUrlString)));
     lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(classifier_catch_all::ClassifierCatchAll)
+        Box::new(classifier_catch_all::ClassifierCatchAll::default())
     }));
-    lint_store.register_late_lint_pass(Box::new(|_| Box::new(single_allow_site::SingleAllowSite)));
+    lint_store.register_early_lint_pass(Box::new(|| {
+        Box::new(single_allow_site::SingleAllowSite::default())
+    }));
     lint_store.register_late_lint_pass(Box::new(|_| {
         Box::new(closed_variant_door::ClosedVariantDoor)
     }));

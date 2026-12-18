@@ -25,8 +25,9 @@ use rustc_hir::intravisit::{self, FnKind, Visitor};
 use rustc_hir::{Body, Expr, ExprKind, FnDecl, HirId};
 use rustc_lint::{LateContext, LateLintPass};
 
-use crate::local_path;
 use rustc_span::{Span, sym};
+
+use crate::{PROVIDER_URL_MODULE, local_path, segments};
 
 /// Client constructors that both layers forbid: this lint and `disallowed-methods` in the root
 /// `clippy.toml`. A library test keeps the two lists equal.
@@ -44,8 +45,8 @@ pub(crate) const FORBIDDEN_PATHS: &[&str] = &[
 /// the expression instead.
 pub(crate) const DYLINT_ONLY_PATHS: &[&str] = &["<reqwest::Client as Default>::default"];
 
-/// The one function allowed to build a client, as its path inside the crate.
-const BUILD_CLIENT: &[&str] = &["providers", "provider_url", "build_client"];
+/// The one function allowed to build a client, inside `PROVIDER_URL_MODULE`.
+const BUILD_CLIENT: &str = "build_client";
 
 /// The path of the call that ends a builder chain. It is forbidden like the others, but it is
 /// reported through the call that started its chain, so one chain gives one diagnostic.
@@ -149,7 +150,11 @@ impl<'tcx> LateLintPass<'tcx> for ClientConstructor {
 
 /// True when `def_id` is `providers::provider_url::build_client` of the crate being linted.
 fn is_build_client(cx: &LateContext<'_>, def_id: LocalDefId) -> bool {
-    local_path(cx, def_id) == BUILD_CLIENT
+    local_path(cx, def_id)
+        .split_last()
+        .is_some_and(|(name, module)| {
+            name == BUILD_CLIENT && module == segments(PROVIDER_URL_MODULE).as_slice()
+        })
 }
 
 /// Classifies a call expression by the client it builds, or `None` when it builds none.
