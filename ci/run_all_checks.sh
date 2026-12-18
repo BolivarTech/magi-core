@@ -186,13 +186,8 @@ sh ci/check_prose_artifacts.sh --self-test
 step "prose artifacts"
 sh ci/check_prose_artifacts.sh
 
-step "redaction rule (self-test)"
-bash ci/check_redaction.sh --self-test
-
-step "redaction rule"
-bash ci/check_redaction.sh
-
-# The Dylint layer of the same guard. Its script's own logic (drift checks, install retries) is
+# The redaction guard: Dylint lints over the crate (the clippy net under them runs with the clippy
+# steps above, through clippy.toml). The Dylint script's own logic (drift checks, install retries) is
 # tested first: that step needs neither Dylint nor a nightly. Then the lints run over the crate,
 # and then the lint library's own tests, so a lint that silently stopped matching (a nightly or a
 # clippy_utils that resolves paths differently) turns this gate red instead of reporting a clean

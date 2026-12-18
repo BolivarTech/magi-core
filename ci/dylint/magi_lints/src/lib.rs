@@ -8,8 +8,8 @@
 //!
 //! ## What each lint replaces
 //!
-//! These lints take over rules of the text-scanning script `ci/check_redaction.sh`, which is
-//! being retired rule by rule as each lint proves it catches the defect:
+//! These lints took over the rules of the text-scanning script `ci/check_redaction.sh`, retired
+//! rule by rule as each lint proved it catches the defect and now deleted:
 //!
 //! - `magi_client_constructor`: rules 7 (one client constructor, with `.referer(false)`) and
 //!   2c (the CLI provider names no HTTP client).
@@ -49,7 +49,7 @@
 //! ## History
 //!
 //! The script is recovered from history with
-//! `git log --diff-filter=D -- ci/check_redaction.sh` once it has been deleted.
+//! `git log --diff-filter=D -- ci/check_redaction.sh`.
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]
 
