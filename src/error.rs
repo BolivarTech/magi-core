@@ -367,12 +367,19 @@ pub enum ProviderError {
     },
 
     /// Authentication or authorization failure.
-    #[error("auth error: {message}")]
+    ///
+    /// With a status, `Display` is `auth error {status}`: the body the server sent stays in
+    /// `message` and out of the text. Without one, `message` is text this crate wrote and
+    /// `Display` is `auth error: {message}`.
+    #[error("{}", auth_display(.message, .status))]
     #[non_exhaustive]
     Auth {
         /// Description of the authentication failure.
+        ///
+        /// When `status` is `Some`, this is the body the server sent, which may echo a
+        /// credential, so it is kept out of `Display` and `Debug`.
         message: String,
-        /// The HTTP status the failure came from, if there was a response.
+        /// The HTTP status the failure came from; `None` when there was no HTTP response.
         status: Option<u16>,
     },
 
@@ -639,6 +646,15 @@ pub enum ProviderError {
     },
 }
 
+/// The `Display` text of [`ProviderError::Auth`]: the status alone when the failure came from an
+/// HTTP response, and the crate's own message when it did not.
+fn auth_display(message: &str, status: &Option<u16>) -> String {
+    match status {
+        Some(status) => format!("auth error {status}"),
+        None => format!("auth error: {message}"),
+    }
+}
+
 /// Renders an optional diagnostic tail, so an empty one adds no punctuation.
 ///
 /// A free function rather than an `Option<String>` field: the empty case is common and an
@@ -699,10 +715,21 @@ impl ProviderError {
             Self::Timeout { message } => {
                 f.debug_struct("Timeout").field("message", message).finish()
             }
-            Self::Auth { message, status } => f
+            Self::Auth {
+                message,
+                status: status @ Some(_),
+            } => f
+                .debug_struct("Auth")
+                .field("message_len", &message.len())
+                .field("status", status)
+                .finish(),
+            Self::Auth {
+                message,
+                status: None,
+            } => f
                 .debug_struct("Auth")
                 .field("message", message)
-                .field("status", status)
+                .field("status", &None::<u16>)
                 .finish(),
             Self::Process { exit_code, stderr } => f
                 .debug_struct("Process")
@@ -843,6 +870,16 @@ impl fmt::Display for ResponseContractCause {
     feature = "claude-cli"
 ))]
 pub(crate) const MAX_ERROR_BODY_PREFIX_BYTES: usize = 8 * 1024;
+
+/// HTTP status of a rejected credential. Read by the HTTP providers that map it to
+/// [`ProviderError::Auth`].
+#[cfg(any(feature = "claude-api", feature = "openai-compat"))]
+pub(crate) const STATUS_UNAUTHORIZED: u16 = 401;
+
+/// HTTP status of a credential that may not use the resource. Mapped like
+/// [`STATUS_UNAUTHORIZED`].
+#[cfg(any(feature = "claude-api", feature = "openai-compat"))]
+pub(crate) const STATUS_FORBIDDEN: u16 = 403;
 
 /// Marker appended when text is cut, so a truncated message never reads as a complete one.
 ///

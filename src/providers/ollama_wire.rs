@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use std::time::Instant;
 
-use crate::error::ProviderError;
+use crate::error::{ProviderError, STATUS_FORBIDDEN, STATUS_UNAUTHORIZED};
 use crate::provider::{Completion, CompletionTelemetry, FinishReason, ReasoningControl};
 // Only the tests below match on the resolved state directly; production code here only
 // builds a `ReasoningState` through `resolve_reasoning`, never names the type itself.
@@ -433,9 +433,9 @@ pub(crate) fn native_error(
     match status {
         // No header carried: this is not a rate-limit path, and the compat sibling's
         // `map_status_to_error` makes the same call for the same reason.
-        401 | 403 => ProviderError::Auth {
+        STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => ProviderError::Auth {
             message: body.to_string(),
-            status: None,
+            status: Some(status),
         },
         _ => {
             let message = serde_json::from_str::<NativeError>(body)

@@ -2,7 +2,7 @@
 // Version: 4.2.0
 // Date: 2026-09-21
 
-use crate::error::{ProviderError, ResponseContractCause};
+use crate::error::{ProviderError, ResponseContractCause, STATUS_FORBIDDEN, STATUS_UNAUTHORIZED};
 use crate::provider::{
     Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, FinishReason,
     LlmProvider, ReasoningControl, ReasoningState, resolve_claude_alias,
@@ -549,9 +549,9 @@ impl ClaudeProvider {
     ) -> ProviderError {
         match status {
             // 401/403 -> Auth: no header carried.
-            401 | 403 => ProviderError::Auth {
+            STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => ProviderError::Auth {
                 message: body.to_string(),
-                status: None,
+                status: Some(status),
             },
             _ => ProviderError::Http {
                 status,

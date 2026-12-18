@@ -670,15 +670,15 @@ These no longer travel in the error text:
 
 - `Http`: the body of an HTTP error. Its message is `http error {status}`, and the body, which a server may use to echo your credential back, lives only in the variant's `body` field.
 - `RetryAbandoned`: the raw value of a `Retry-After` header nobody could parse. The message gives its length in bytes, and the text lives only in `AbandonReason::RetryAfterUnintelligible`.
+- `Auth`: the `message` of an authentication failure that came from an HTTP response (a 401 or 403), which carries the server's body. Its message is `auth error {status}`, and the body lives only in the variant's `message` field. An `Auth` without a status, such as an unknown model alias, still shows its message, because this crate wrote that text.
 
 These still travel in the error text:
 
-- `Auth`: the `message` of an authentication failure, which carries the body of a 401 or 403.
 - `Process`: the `stderr` of the CLI provider's child process.
 - `External`: the `message` of a provider *you* implemented. Do not put secrets in it.
 
 The error text is what `failed_agents`, the serialized report and the rotation telemetry are made
-of, so whatever travels there ends up in the copy people paste into tickets. The two fields above
+of, so whatever travels there ends up in the copy people paste into tickets. The three fields above
 stay out of `Debug` as well, which prints their length instead.
 
 One consequence is worth knowing before you need it. When a seat fails inside a run that still
