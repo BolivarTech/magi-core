@@ -94,7 +94,36 @@ pub enum DispatchMode {
     /// All seats are launched together.
     #[default]
     Parallel,
-    /// Seats run one after another, in the given order.
+    /// Seats run one after another, in the given order: at most one completion request is in
+    /// flight against the backend at any moment.
+    ///
+    /// Use it when the backend serves one request at a time anyway, such as a local server on
+    /// a single GPU: parallel dispatch there only queues the requests on the server side, and
+    /// the per-seat timeouts start counting while a seat waits its turn.
+    ///
+    /// Only the moment each seat is launched changes. Validation, retries, rotation,
+    /// consensus, the report and cancellation behave as in [`DispatchMode::Parallel`]; a seat
+    /// that panics is still reported as a failed seat. Dropping the future of
+    /// [`Magi::analyze`] aborts the seat in flight (a retry backoff included) and no later
+    /// seat starts.
+    ///
+    /// # Wall clock
+    ///
+    /// The worst case of a run is the sum of its parts:
+    ///
+    /// ```text
+    /// sum of worst_case_per_seat() over the dispatched seats
+    ///     + number of preflight probes * DEFAULT_PREFLIGHT_TIMEOUT (30 s)
+    /// ```
+    ///
+    /// that is, up to three times [`Magi::worst_case_per_seat`] plus the probes. The sum
+    /// holds because the per-seat term already covers every rotation of that seat
+    /// (`timeout * calls_per_model * (1 + max_rotations)`) and covers no probe: the
+    /// preflight runs before the first seat and is added on its own. It is an upper bound,
+    /// not a prediction; a run that can no longer reach its quorum may stop dispatching
+    /// early and finish sooner.
+    ///
+    /// Cost: O(seats) sequential completion calls.
     Serial(SerialOrder),
 }
 
@@ -210,15 +239,18 @@ pub struct MagiConfig {
     /// `1320 x 2 x 3 = 7920 s` as soon as either is present. [`Magi::worst_case_per_seat`] computes it from the
     /// effective configuration rather than from either of those numbers.
     ///
-    /// **Per seat, never per run:** whether the backend serves the three mages in parallel or
-    /// serialises them is a property of the deployment, and this crate does not know it.
+    /// **Per seat, never per run:** with [`DispatchMode::Parallel`], whether the backend serves
+    /// the three mages in parallel or serialises them is a property of the deployment, and this
+    /// crate does not know it. With [`DispatchMode::Serial`] the crate does know, and that
+    /// variant's rustdoc gives the run total.
     ///
     /// # Local deployments
     ///
     /// The defaults are calibrated for **CLOUD** (36-96 s per attempt, measured). Against a local
     /// Ollama the same work can take 30 minutes per mage, and a single GPU **serialises** the
-    /// three seats even though the orchestrator dispatches them in parallel — roughly 90 minutes
-    /// per run, which is correct there.
+    /// three seats: roughly 90 minutes per run, which is correct there. Under the default
+    /// [`DispatchMode::Parallel`] the server queues the three requests and each seat's timeout
+    /// runs while it waits; [`DispatchMode::Serial`] sends them one at a time instead.
     ///
     /// Raise them **IN THIS ORDER**; each one bounds the next:
     ///
@@ -1246,9 +1278,11 @@ impl Magi {
     ///
     /// # Per SEAT, never per run
     ///
-    /// Whether the backend serves the three mages in parallel or serialises them is a property of
-    /// the deployment. Multiplying by three here would assert a serialisation this crate has not
-    /// measured, so the run total is left to the caller, who knows their backend.
+    /// Under [`DispatchMode::Parallel`], whether the backend serves the three mages in parallel
+    /// or serialises them is a property of the deployment. Multiplying by three here would assert
+    /// a serialisation this crate has not measured, so the run total is left to the caller, who
+    /// knows their backend. Under [`DispatchMode::Serial`] the crate serialises the seats itself,
+    /// and that variant's rustdoc gives the run total built from this value.
     ///
     /// # Transport retries are NOT a separate factor
     ///

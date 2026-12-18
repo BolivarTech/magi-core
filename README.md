@@ -286,6 +286,53 @@ without a gate. Choose `Magi::new` for the simplest path; choose
 `Magi::builder(...).build()` only when you need to configure timeouts,
 custom prompts, providers per agent, or the complexity gate itself.
 
+### Dispatch Mode
+
+By default the three mages are dispatched in parallel. That suits a cloud
+backend, which serves the three requests at once. A local server on a single
+GPU does not: it answers one request at a time, so the other two wait in its
+queue while their timeouts keep running. For that case, dispatch the seats one
+after another:
+
+```rust
+use magi_core::prelude::*;
+use std::sync::Arc;
+
+# async fn example() -> Result<(), MagiError> {
+let provider: Arc<dyn LlmProvider> = /* ... */;
+
+// Caspar, then Melchior, then Balthasar: the default order.
+let magi = Magi::builder(Arc::clone(&provider))
+    .with_dispatch_mode(DispatchMode::Serial(SerialOrder::default()))
+    .build()?;
+
+// Or pick the order yourself. A seat named twice is rejected here, before
+// any `Magi` exists.
+let order = SerialOrder::new([AgentName::Melchior, AgentName::Caspar, AgentName::Balthasar])?;
+let magi = Magi::builder(provider)
+    .with_dispatch_mode(DispatchMode::Serial(order))
+    .build()?;
+# let _ = magi;
+# Ok(())
+# }
+```
+
+In serial mode at most one completion request is in flight at any moment. The
+order decides who speaks first and nothing else: the report lists the mages the
+same way in every mode. Validation, retries, rotation, consensus and
+cancellation work as in parallel mode, and dropping the `analyze()` future
+stops the seat in flight without starting the next one.
+
+The run takes longer, and its worst case is a sum:
+
+```text
+sum of worst_case_per_seat() over the dispatched seats
+    + number of preflight probes * 30 s
+```
+
+That comes to at most three times `Magi::worst_case_per_seat()`, plus the
+probes. It is a ceiling, and a run usually finishes well before it.
+
 ### Using the Built-in Claude CLI Provider
 
 ```rust

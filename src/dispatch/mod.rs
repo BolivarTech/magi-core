@@ -100,8 +100,13 @@ impl<'a> SeatDispatcher<'a> {
 
     /// Runs `jobs` (given in creation order), folding each into `collector`.
     ///
-    /// Every job is spawned up front and joined in the order given, so all seats are in
-    /// flight at once. Dropping the returned future aborts every seat still running.
+    /// In [`DispatchMode::Parallel`] every job is spawned up front and joined in the order
+    /// given, so all seats are in flight at once. In [`DispatchMode::Serial`] the jobs run in
+    /// the order's sequence, each spawned only after the previous one was joined, so at most
+    /// one seat is in flight. Either way each seat runs in its own task, so a panic reaches
+    /// the collector as a [`JoinError`] instead of unwinding the run, and dropping the
+    /// returned future aborts the seat (or seats) still running; in serial, no later seat
+    /// starts.
     ///
     /// Cost: O(seats) spawns and joins; the collector decides what each join costs.
     ///
@@ -169,6 +174,12 @@ impl<'a> SeatDispatcher<'a> {
     }
 
     /// Spawns one job at a time in `order`, joining each before the next is spawned.
+    ///
+    /// Each seat gets its own task, registered in the abort guard before it is awaited, so a
+    /// panic is isolated and a dropped run aborts the seat in flight. Awaiting the seat's
+    /// future inline would lose both.
+    ///
+    /// Cost: O(seats²) to find each seat's job among at most three.
     ///
     /// # Errors
     /// The collector's [`AfterSeat::Abort`] error, the moment it is returned; the seats
