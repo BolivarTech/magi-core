@@ -2924,8 +2924,12 @@ const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
     "not attempted: the endpoint already refused this account";
 
 /// The completion parameters to send to `provider`.
-fn effective_config(_provider: &dyn LlmProvider, config: &CompletionConfig) -> CompletionConfig {
-    config.clone()
+fn effective_config(provider: &dyn LlmProvider, config: &CompletionConfig) -> CompletionConfig {
+    let mut effective = config.clone();
+    if let Some(ceiling) = provider.output_ceiling() {
+        effective.max_tokens = effective.max_tokens.min(ceiling);
+    }
+    effective
 }
 
 /// Runs ONE model attempt against `provider` with this agent's identity/prompt,

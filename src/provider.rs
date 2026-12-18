@@ -2395,6 +2395,10 @@ impl LlmProvider for RetryProvider {
     fn endpoint(&self) -> Option<EndpointId> {
         self.inner.endpoint()
     }
+
+    fn output_ceiling(&self) -> Option<u32> {
+        self.inner.output_ceiling()
+    }
 }
 
 #[cfg(test)]
