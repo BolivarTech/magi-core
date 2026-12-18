@@ -1487,3 +1487,43 @@ async fn run_attaches_not_dispatched_to_a_collector_abort() {
         }
     }
 }
+
+// ---- Task 7 ----
+
+#[tokio::test(start_paused = true)]
+async fn serial_rotation_never_picks_a_lineage_condemned_by_an_earlier_seat() {
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Fail503, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+    let ds_alt = GaugedSeat::new("p-deepseek-alt", SeatBeh::Ok, &tl);
+    let pool = FallbackPool::builder()
+        .push(
+            GaugedSeat::new("p-zhipu", SeatBeh::Ok, &tl),
+            Lineage::new("zhipu"),
+        )
+        .push(
+            Arc::clone(&ds_alt) as Arc<dyn LlmProvider>,
+            Lineage::new("deepseek"),
+        )
+        .push(
+            GaugedSeat::new("p-qwen", SeatBeh::Ok, &tl),
+            Lineage::new("qwen"),
+        )
+        .max_rotations(2)
+        .build();
+    let report = trio(&m, &b, &c, Path::Plain)
+        .with_fallback_pool(pool)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await
+        .unwrap();
+    // Caspar ran first, failed on HTTP 503 and condemned `deepseek` run-wide, then took `zhipu`.
+    assert_eq!(report.rotations[&AgentName::Caspar].model_used, "p-zhipu");
+    assert!(crate::test_support::report_run_failed(&report).contains(&Lineage::new("deepseek")));
+    // Melchior failed next: `zhipu` is held, `deepseek` is condemned, so it must land on `qwen`.
+    assert_eq!(report.rotations[&AgentName::Melchior].model_used, "p-qwen");
+    assert_eq!(ds_alt.calls(), 0);
+}

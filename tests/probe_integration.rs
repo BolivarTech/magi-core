@@ -10,10 +10,13 @@
 use std::sync::Arc;
 
 use magi_core::prelude::*;
+
+#[macro_use]
+#[path = "common/in_both_modes.rs"]
+mod in_both_modes;
 use magi_core::test_support::{Beh, MockProbe, ScriptProvider};
 
-#[tokio::test]
-async fn test_trio_digest_collision_warns_not_errors() {
+async fn test_trio_digest_collision_warns_not_errors(mode: DispatchMode) {
     // G2 — two probing primaries resolve to the SAME weights digest. The preflight
     // WARNS (reduced diversity) but analyze() still succeeds: diversity never blocks
     // the run.
@@ -35,6 +38,7 @@ async fn test_trio_digest_collision_warns_not_errors() {
                 ScriptProvider::new("c", vec![Beh::Ok]),
                 Lineage::new("deepseek"),
             )
+            .with_dispatch_mode(mode)
             .build()
             .unwrap();
     let result = magi.analyze(&Mode::CodeReview, "content").await;
@@ -43,9 +47,12 @@ async fn test_trio_digest_collision_warns_not_errors() {
         "trio digest collision must WARN, not error — diversity never blocks the run (G2)"
     );
 }
+in_both_modes!(
+    test_trio_digest_collision_warns_not_errors,
+    test_trio_digest_collision_warns_not_errors
+);
 
-#[tokio::test]
-async fn test_ran_unmeasured_marks_estimated() {
+async fn test_ran_unmeasured_marks_estimated(mode: DispatchMode) {
     // S22 — Caspar's committed model has an UNKNOWN window (probe returns None) →
     // `ran_unmeasured` is set and the run-level report discloses "estimated".
     let caspar = MockProbe::with_window("deepseek", None);
@@ -62,6 +69,7 @@ async fn test_ran_unmeasured_marks_estimated() {
                 Lineage::new("moonshot"),
             )
             .with_probing_agent(AgentName::Caspar, caspar, Lineage::new("deepseek"))
+            .with_dispatch_mode(mode)
             .build()
             .unwrap();
     let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
@@ -74,3 +82,7 @@ async fn test_ran_unmeasured_marks_estimated() {
         "run-level report must disclose 'estimated'"
     );
 }
+in_both_modes!(
+    test_ran_unmeasured_marks_estimated,
+    test_ran_unmeasured_marks_estimated
+);

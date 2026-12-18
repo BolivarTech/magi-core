@@ -11,11 +11,15 @@
 use std::sync::Arc;
 
 use magi_core::prelude::*;
+
+#[macro_use]
+#[path = "common/in_both_modes.rs"]
+mod in_both_modes;
 use magi_core::test_support::{
-    Beh, ScriptProvider, build_oversized_case, build_schema_local_case, build_trio_with_caspar,
-    build_two_5xx_with_local_fallbacks, build_two_external_failing_no_fallback,
-    build_two_failing_with_single_free_fallback, build_two_network_failing_no_fallback,
-    report_run_failed,
+    Beh, ScriptProvider, build_oversized_case_in, build_schema_local_case_in,
+    build_trio_with_caspar_in, build_two_5xx_with_local_fallbacks_in,
+    build_two_external_failing_no_fallback_in, build_two_failing_with_single_free_fallback_in,
+    build_two_network_failing_no_fallback_in, report_run_failed,
 };
 use magi_core::verdict_markers::ExtractionFailureCause;
 
@@ -31,8 +35,7 @@ fn retry0(p: Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> {
     Arc::new(RetryProvider::with_config(p, cfg))
 }
 
-#[tokio::test]
-async fn test_rotates_on_transport_to_next_lineage() {
+async fn test_rotates_on_transport_to_next_lineage(mode: DispatchMode) {
     // S2 — Caspar's primary always Network-fails (RetryProvider exhausts) and a
     // fallback lineage is available → rotate; the run is NOT degraded.
     let caspar_primary = retry0(ScriptProvider::new("deepseek", vec![Beh::Network]));
@@ -63,6 +66,7 @@ async fn test_rotates_on_transport_to_next_lineage() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
     let report = magi
@@ -120,9 +124,12 @@ async fn test_rotates_on_transport_to_next_lineage() {
         "and the holder itself is not excluded by its own lineage"
     );
 }
+in_both_modes!(
+    test_rotates_on_transport_to_next_lineage,
+    test_rotates_on_transport_to_next_lineage
+);
 
-#[tokio::test]
-async fn test_retry_then_rotate_on_fallback() {
+async fn test_retry_then_rotate_on_fallback(mode: DispatchMode) {
     // S2 + W17 — Caspar's primary transport-fails (Http 5xx, NON-connection →
     // surfaces immediately) → rotate to fallback A. Fallback A is
     // RetryProvider-wrapped and Network-fails (RETRYABLE → its OWN retry exhausts)
@@ -154,6 +161,7 @@ async fn test_retry_then_rotate_on_fallback() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
     let report = magi
@@ -182,13 +190,16 @@ async fn test_retry_then_rotate_on_fallback() {
     );
     assert_eq!(cas.model_used, "minimax");
 }
+in_both_modes!(
+    test_retry_then_rotate_on_fallback,
+    test_retry_then_rotate_on_fallback
+);
 
-#[tokio::test]
-async fn test_schema_fail_is_mage_local_not_run_wide() {
+async fn test_schema_fail_is_mage_local_not_run_wide(mode: DispatchMode) {
     // S4 — Caspar schema-fails deepseek then rotates; deepseek is NOT condemned
     // run-wide (schema is mage-local), so it never appears in the transport-hop
     // set derived from telemetry.
-    let magi = build_schema_local_case();
+    let magi = build_schema_local_case_in(mode);
     let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
     assert_eq!(
         report.rotations[&AgentName::Caspar].chain[0].kind(),
@@ -196,34 +207,40 @@ async fn test_schema_fail_is_mage_local_not_run_wide() {
     );
     assert!(!report_run_failed(&report).contains(&Lineage::new("deepseek")));
 }
+in_both_modes!(
+    test_schema_fail_is_mage_local_not_run_wide,
+    test_schema_fail_is_mage_local_not_run_wide
+);
 
-#[tokio::test]
-async fn test_panic_never_rotates() {
+async fn test_panic_never_rotates(mode: DispatchMode) {
     // S6 — a panicking primary never rotates and surfaces as a failure.
     let caspar = ScriptProvider::new("deepseek", vec![Beh::Panic]);
-    let magi = build_trio_with_caspar(caspar, vec![("glm", "zhipu")]);
+    let magi = build_trio_with_caspar_in(caspar, vec![("glm", "zhipu")], mode);
     let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
     assert!(report.rotations[&AgentName::Caspar].chain.is_empty());
     assert!(report.failed_agents.contains_key(&AgentName::Caspar));
 }
+in_both_modes!(test_panic_never_rotates, test_panic_never_rotates);
 
-#[tokio::test]
-async fn test_successful_retry_avoids_rotation() {
+async fn test_successful_retry_avoids_rotation(mode: DispatchMode) {
     // S7 — first attempt BadJson, corrective retry Ok → no rotation.
     let caspar = ScriptProvider::new("deepseek", vec![Beh::BadJson, Beh::Ok]);
-    let magi = build_trio_with_caspar(caspar, vec![("glm", "zhipu")]);
+    let magi = build_trio_with_caspar_in(caspar, vec![("glm", "zhipu")], mode);
     let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
     assert!(report.rotations[&AgentName::Caspar].chain.is_empty());
     assert_eq!(report.rotations[&AgentName::Caspar].model_used, "deepseek");
     assert!(report.retried_agents.contains(&AgentName::Caspar));
 }
+in_both_modes!(
+    test_successful_retry_avoids_rotation,
+    test_successful_retry_avoids_rotation
+);
 
-#[tokio::test]
-async fn test_short_pool_yields_insufficient_agents_not_collapse() {
+async fn test_short_pool_yields_insufficient_agents_not_collapse(mode: DispatchMode) {
     // S10 (W3) — two mages need to rotate, only ONE free fallback lineage → one
     // reserves it, the other fails with `no_fitting_candidate`; never a duplicated
     // lineage / collapsed ensemble.
-    let magi = build_two_failing_with_single_free_fallback();
+    let magi = build_two_failing_with_single_free_fallback_in(mode);
     let result = magi.analyze(&Mode::CodeReview, "content").await;
     match result {
         Err(MagiError::InsufficientAgents { .. }) => {}
@@ -242,27 +259,34 @@ async fn test_short_pool_yields_insufficient_agents_not_collapse() {
         other => panic!("unexpected: {other:?}"),
     }
 }
+in_both_modes!(
+    test_short_pool_yields_insufficient_agents_not_collapse,
+    test_short_pool_yields_insufficient_agents_not_collapse
+);
 
-#[tokio::test]
-async fn test_two_connection_failures_abort_with_endpoint_down() {
+async fn test_two_connection_failures_abort_with_endpoint_down(mode: DispatchMode) {
     // S13 — two DISTINCT lineages Network-fail (connection) with no free fallback
     // → the endpoint-down latch fires → the run aborts pre-consensus.
-    let magi = build_two_network_failing_no_fallback();
+    let magi = build_two_network_failing_no_fallback_in(mode);
     let result = magi.analyze(&Mode::CodeReview, "content").await;
     assert!(
         matches!(result, Err(MagiError::EndpointDown { .. })),
         "two connection failures must abort pre-consensus, got: {result:?}"
     );
 }
+in_both_modes!(
+    test_two_connection_failures_abort_with_endpoint_down,
+    test_two_connection_failures_abort_with_endpoint_down
+);
 
-#[tokio::test]
-async fn test_report_shows_and_omits_model_rotations_section() {
+async fn test_report_shows_and_omits_model_rotations_section(mode: DispatchMode) {
     // S15/S16 at the report level — the `## Model Rotations` section appears in
     // the human report ONLY when some agent rotated (byte-identity preserved
     // otherwise, R11).
-    let rotated = build_trio_with_caspar(
+    let rotated = build_trio_with_caspar_in(
         ScriptProvider::new("deepseek", vec![Beh::BadJson]),
         vec![("glm", "zhipu")],
+        mode.clone(),
     );
     let report = rotated.analyze(&Mode::CodeReview, "content").await.unwrap();
     assert!(
@@ -270,9 +294,10 @@ async fn test_report_shows_and_omits_model_rotations_section() {
         "a rotated run must show the section"
     );
 
-    let clean = build_trio_with_caspar(
+    let clean = build_trio_with_caspar_in(
         ScriptProvider::new("deepseek", vec![Beh::Ok]),
         vec![("glm", "zhipu")],
+        mode.clone(),
     );
     let report2 = clean.analyze(&Mode::CodeReview, "content").await.unwrap();
     assert!(
@@ -280,21 +305,27 @@ async fn test_report_shows_and_omits_model_rotations_section() {
         "a no-rotation run must omit the section entirely"
     );
 }
+in_both_modes!(
+    test_report_shows_and_omits_model_rotations_section,
+    test_report_shows_and_omits_model_rotations_section
+);
 
-#[tokio::test]
-async fn test_5xx_condemns_but_does_not_abort_endpoint_down() {
+async fn test_5xx_condemns_but_does_not_abort_endpoint_down(mode: DispatchMode) {
     // S14 — two lineages Http 5xx (NOT connection) + local fallbacks → NO
     // endpoint-down; the mages rotate and the run proceeds.
-    let magi = build_two_5xx_with_local_fallbacks();
+    let magi = build_two_5xx_with_local_fallbacks_in(mode);
     let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
     assert!(
         report.rotations.values().any(|r| !r.chain.is_empty()),
         "5xx condemns lineages but the run proceeds by rotating"
     );
 }
+in_both_modes!(
+    test_5xx_condemns_but_does_not_abort_endpoint_down,
+    test_5xx_condemns_but_does_not_abort_endpoint_down
+);
 
-#[tokio::test]
-async fn an_external_failure_is_mage_local_and_never_trips_endpoint_down() {
+async fn an_external_failure_is_mage_local_and_never_trips_endpoint_down(mode: DispatchMode) {
     // The discriminating pair. `build_two_network_failing_no_fallback` and this builder differ in
     // exactly one thing — the class of the error the two seats report — so the opposite outcomes
     // below are attributable to that and to nothing else.
@@ -302,7 +333,7 @@ async fn an_external_failure_is_mage_local_and_never_trips_endpoint_down() {
     // Why it must be mage-local: this crate cannot verify anything a third-party backend says
     // about the lineages the OTHER seats are using, and aborting the whole run on that guess is
     // not recoverable.
-    let magi = build_two_external_failing_no_fallback();
+    let magi = build_two_external_failing_no_fallback_in(mode);
     let result = magi.analyze(&Mode::CodeReview, "content").await;
 
     assert!(
@@ -318,14 +349,18 @@ async fn an_external_failure_is_mage_local_and_never_trips_endpoint_down() {
         "expected the honest degradation, got: {result:?}"
     );
 }
+in_both_modes!(
+    an_external_failure_is_mage_local_and_never_trips_endpoint_down,
+    an_external_failure_is_mage_local_and_never_trips_endpoint_down
+);
 
-#[tokio::test]
-async fn an_external_failure_rotates_the_seat_and_the_run_completes() {
+async fn an_external_failure_rotates_the_seat_and_the_run_completes(mode: DispatchMode) {
     // The recovering half of the same story: with somewhere to rotate to, a seat that fails
     // externally moves to another lineage and the run finishes intact.
-    let magi = build_trio_with_caspar(
+    let magi = build_trio_with_caspar_in(
         ScriptProvider::new("deepseek", vec![Beh::External]),
         vec![("glm", "zhipu")],
+        mode,
     );
     let report = magi
         .analyze(&Mode::CodeReview, "content")
@@ -352,13 +387,16 @@ async fn an_external_failure_rotates_the_seat_and_the_run_completes() {
     // keeps it out of the run-wide condemned set, and the sibling test above shows the
     // endpoint-down latch staying shut over a topology where its in-crate twin trips it.
 }
+in_both_modes!(
+    an_external_failure_rotates_the_seat_and_the_run_completes,
+    an_external_failure_rotates_the_seat_and_the_run_completes
+);
 
-#[tokio::test]
-async fn an_oversized_response_is_mage_local_and_the_run_completes() {
+async fn an_oversized_response_is_mage_local_and_the_run_completes(mode: DispatchMode) {
     // The consequence chain of `ResponseTooLarge`, asserted rather than inferred from the type.
     // A server that answered too much is not a server that is down: the seat gives up on that
     // lineage, the other two keep theirs, and the run finishes intact.
-    let magi = build_oversized_case();
+    let magi = build_oversized_case_in(mode);
     let report = magi
         .analyze(&Mode::CodeReview, "content")
         .await
@@ -389,6 +427,10 @@ async fn an_oversized_response_is_mage_local_and_the_run_completes() {
         );
     }
 }
+in_both_modes!(
+    an_oversized_response_is_mage_local_and_the_run_completes,
+    an_oversized_response_is_mage_local_and_the_run_completes
+);
 
 /// A seat that rotated leaves one entry PER MODEL — records, not counters.
 ///
@@ -396,8 +438,7 @@ async fn an_oversized_response_is_mage_local_and_the_run_completes() {
 /// the pool, and a count erases exactly that attribution. This is also the half of
 /// `21-ter` that the corrective-retry test cannot cover: there the two entries share
 /// a model, here they must differ.
-#[tokio::test]
-async fn a_seat_that_rotated_leaves_one_entry_per_model() {
+async fn a_seat_that_rotated_leaves_one_entry_per_model(mode: DispatchMode) {
     let caspar_primary = retry0(ScriptProvider::new("deepseek", vec![Beh::Network]));
     let fallback_ok = ScriptProvider::new("glm", vec![Beh::Ok]);
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
@@ -418,6 +459,7 @@ async fn a_seat_that_rotated_leaves_one_entry_per_model() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
     let report = magi
@@ -439,6 +481,10 @@ async fn a_seat_that_rotated_leaves_one_entry_per_model() {
     // only the interesting seats is the same blindness one level up.
     assert_eq!(report.completions[&AgentName::Melchior].len(), 1);
 }
+in_both_modes!(
+    a_seat_that_rotated_leaves_one_entry_per_model,
+    a_seat_that_rotated_leaves_one_entry_per_model
+);
 
 /// AC5 — a NO-REGRESSION, not a new property: `3.0.0`'s sentinel already handles truncated
 /// content, and this milestone must not disturb it.
@@ -453,8 +499,7 @@ async fn a_seat_that_rotated_leaves_one_entry_per_model() {
 /// **mage-local**, so the seat rotates and the lineage stays available to the other two. A
 /// milestone that moved `Unterminated` onto the transport path would take a healthy lineage away
 /// from two seats over one seat's cut output.
-#[tokio::test]
-async fn truncated_content_still_lands_on_the_mage_local_path_via_unterminated() {
+async fn truncated_content_still_lands_on_the_mage_local_path_via_unterminated(mode: DispatchMode) {
     // Caspar's primary emits an OPEN marker and a body with no close: the signature of a
     // response cut off mid-flight. Its fallback answers properly, so the seat recovers and the
     // run is not degraded — which is what makes the lineage claim observable.
@@ -478,6 +523,7 @@ async fn truncated_content_still_lands_on_the_mage_local_path_via_unterminated()
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
     let report = magi
@@ -509,6 +555,10 @@ async fn truncated_content_still_lands_on_the_mage_local_path_via_unterminated()
         "a cut block is a CONTENT failure, never a transport one"
     );
 }
+in_both_modes!(
+    truncated_content_still_lands_on_the_mage_local_path_via_unterminated,
+    truncated_content_still_lands_on_the_mage_local_path_via_unterminated
+);
 
 /// B-5 — a defect of OUR OWN aborts the run and is named as such.
 ///
@@ -528,8 +578,7 @@ async fn truncated_content_still_lands_on_the_mage_local_path_via_unterminated()
 ///
 /// A defect of this crate reaching a consumer as "one agent failed" is precisely the disguise
 /// the whole milestone exists to remove, so the path without a guard is the one that mattered.
-#[tokio::test]
-async fn a_defect_of_our_own_aborts_the_run_without_any_fallback_pool() {
+async fn a_defect_of_our_own_aborts_the_run_without_any_fallback_pool(mode: DispatchMode) {
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
         .with_agent(
             AgentName::Melchior,
@@ -547,6 +596,7 @@ async fn a_defect_of_our_own_aborts_the_run_without_any_fallback_pool() {
             Lineage::new("deepseek"),
         )
         // NO `with_fallback_pool`: this is the default configuration.
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
 
@@ -577,9 +627,12 @@ async fn a_defect_of_our_own_aborts_the_run_without_any_fallback_pool() {
         "the defective seat must not appear among the joined ones: {joined_before_abort:?}"
     );
 }
+in_both_modes!(
+    a_defect_of_our_own_aborts_the_run_without_any_fallback_pool,
+    a_defect_of_our_own_aborts_the_run_without_any_fallback_pool
+);
 
-#[tokio::test]
-async fn a_defect_of_our_own_aborts_the_run_and_is_named_as_such() {
+async fn a_defect_of_our_own_aborts_the_run_and_is_named_as_such(mode: DispatchMode) {
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
         .with_agent(
             AgentName::Melchior,
@@ -605,6 +658,7 @@ async fn a_defect_of_our_own_aborts_the_run_and_is_named_as_such() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
 
@@ -624,12 +678,15 @@ async fn a_defect_of_our_own_aborts_the_run_and_is_named_as_such() {
     assert!(rendered.contains("no generation"));
     assert!(rendered.contains("magi-core"));
 }
+in_both_modes!(
+    a_defect_of_our_own_aborts_the_run_and_is_named_as_such,
+    a_defect_of_our_own_aborts_the_run_and_is_named_as_such
+);
 
 /// It must not rotate, and the reason is structural rather than a policy choice: rotating would
 /// reproduce OUR OWN bad request against every seat in turn, spending the whole chain to arrive
 /// at the same place.
-#[tokio::test]
-async fn a_crate_defect_does_not_rotate_because_rotating_reproduces_it() {
+async fn a_crate_defect_does_not_rotate_because_rotating_reproduces_it(mode: DispatchMode) {
     let fallback = ScriptProvider::new("glm", vec![Beh::Ok]);
     let watch = Arc::clone(&fallback);
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
@@ -654,6 +711,7 @@ async fn a_crate_defect_does_not_rotate_because_rotating_reproduces_it() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
 
@@ -665,6 +723,10 @@ async fn a_crate_defect_does_not_rotate_because_rotating_reproduces_it() {
         "the fallback must never have been asked: rotating reproduces our own request"
     );
 }
+in_both_modes!(
+    a_crate_defect_does_not_rotate_because_rotating_reproduces_it,
+    a_crate_defect_does_not_rotate_because_rotating_reproduces_it
+);
 
 /// D-2 — an oversized body reports its OWN kind, with no behaviour change.
 ///
@@ -672,8 +734,7 @@ async fn a_crate_defect_does_not_rotate_because_rotating_reproduces_it() {
 /// `register_transport_failure`. What it could not do was SAY so, because `RotationKind` was
 /// public and not `#[non_exhaustive]`, making a new variant a SemVer break — so the precision
 /// rode in the `detail` text instead. For this case the major is a pure telemetry rename.
-#[tokio::test]
-async fn an_oversized_body_reports_its_own_kind_with_no_behaviour_change() {
+async fn an_oversized_body_reports_its_own_kind_with_no_behaviour_change(mode: DispatchMode) {
     let caspar_primary = ScriptProvider::new("deepseek", vec![Beh::Oversized]);
     let fallback_ok = ScriptProvider::new("glm", vec![Beh::Ok]);
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
@@ -694,6 +755,7 @@ async fn an_oversized_body_reports_its_own_kind_with_no_behaviour_change() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
     let report = magi
@@ -713,10 +775,13 @@ async fn an_oversized_body_reports_its_own_kind_with_no_behaviour_change() {
     // right type it is duplicated information that can contradict the type.
     assert!(!hop.detail().starts_with("mage-local:"));
 }
+in_both_modes!(
+    an_oversized_body_reports_its_own_kind_with_no_behaviour_change,
+    an_oversized_body_reports_its_own_kind_with_no_behaviour_change
+);
 
 /// The mirror of the above for a failure reported by a provider implemented outside this crate.
-#[tokio::test]
-async fn an_external_failure_reports_its_own_kind_with_no_behaviour_change() {
+async fn an_external_failure_reports_its_own_kind_with_no_behaviour_change(mode: DispatchMode) {
     let caspar_primary = ScriptProvider::new("deepseek", vec![Beh::External]);
     let fallback_ok = ScriptProvider::new("glm", vec![Beh::Ok]);
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
@@ -737,6 +802,7 @@ async fn an_external_failure_reports_its_own_kind_with_no_behaviour_change() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
     let report = magi
@@ -750,6 +816,10 @@ async fn an_external_failure_reports_its_own_kind_with_no_behaviour_change() {
     assert!(!report.degraded);
     assert!(!hop.detail().starts_with("mage-local:"));
 }
+in_both_modes!(
+    an_external_failure_reports_its_own_kind_with_no_behaviour_change,
+    an_external_failure_reports_its_own_kind_with_no_behaviour_change
+);
 
 /// The abort must not depend on a rotation pool the spec never scoped it to.
 ///
@@ -761,8 +831,7 @@ async fn an_external_failure_reports_its_own_kind_with_no_behaviour_change() {
 /// That is precisely the outcome B-5 exists to prevent, and both the variant's rustdoc and the
 /// migration guide claimed otherwise. The milestone's own integration test missed it because it
 /// declared a pool and therefore took the rotating path.
-#[tokio::test]
-async fn a_crate_defect_aborts_even_with_no_fallback_pool_declared() {
+async fn a_crate_defect_aborts_even_with_no_fallback_pool_declared(mode: DispatchMode) {
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
         .with_agent(
             AgentName::Melchior,
@@ -780,6 +849,7 @@ async fn a_crate_defect_aborts_even_with_no_fallback_pool_declared() {
             Lineage::new("deepseek"),
         )
         // NO `with_fallback_pool`: this is the whole point of the test.
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
 
@@ -808,6 +878,10 @@ async fn a_crate_defect_aborts_even_with_no_fallback_pool_declared() {
         other => panic!("without a pool the defect used to degrade instead of aborting: {other}"),
     }
 }
+in_both_modes!(
+    a_crate_defect_aborts_even_with_no_fallback_pool_declared,
+    a_crate_defect_aborts_even_with_no_fallback_pool_declared
+);
 
 /// S4 — the two telemetry maps are DISJOINT, observed where the orchestrator fills both.
 ///
@@ -819,8 +893,9 @@ async fn a_crate_defect_aborts_even_with_no_fallback_pool_declared() {
 /// It lives here, at the integration level, because the earlier unit version inserted a record
 /// into one map by hand and then asserted the other was empty -- which is what
 /// `report_with_no_telemetry()` guarantees by construction. It asserted its own fixture.
-#[tokio::test]
-async fn a_verdict_cut_at_the_ceiling_is_recorded_without_inventing_an_extraction_failure() {
+async fn a_verdict_cut_at_the_ceiling_is_recorded_without_inventing_an_extraction_failure(
+    mode: DispatchMode,
+) {
     let magi =
         MagiBuilder::new(ScriptProvider::new("m", vec![Beh::OkAtTheCap]) as Arc<dyn LlmProvider>)
             .with_agent(
@@ -838,6 +913,7 @@ async fn a_verdict_cut_at_the_ceiling_is_recorded_without_inventing_an_extractio
                 ScriptProvider::new("c", vec![Beh::Ok]),
                 Lineage::new("zhipu"),
             )
+            .with_dispatch_mode(mode)
             .build()
             .unwrap();
 
@@ -877,6 +953,10 @@ async fn a_verdict_cut_at_the_ceiling_is_recorded_without_inventing_an_extractio
     let clean = &report.completions[&AgentName::Caspar];
     assert_eq!(clean[0].finish, Some(FinishReason::Stop));
 }
+in_both_modes!(
+    a_verdict_cut_at_the_ceiling_is_recorded_without_inventing_an_extraction_failure,
+    a_verdict_cut_at_the_ceiling_is_recorded_without_inventing_an_extraction_failure
+);
 
 /// The milestone's CENTRAL diagnosis reaches the report, observed end to end.
 ///
@@ -885,8 +965,7 @@ async fn a_verdict_cut_at_the_ceiling_is_recorded_without_inventing_an_extractio
 /// would die in a local `Vec`. `EmptyCompletion` must be the opposite — the seat rotates, the
 /// run produces a report, and the burned budget has to be IN it. Without this the whole axis
 /// diagnoses a failure the operator still cannot see.
-#[tokio::test]
-async fn an_empty_completion_leaves_its_measurement_in_the_report() {
+async fn an_empty_completion_leaves_its_measurement_in_the_report(mode: DispatchMode) {
     let caspar_primary = retry0(ScriptProvider::new("deepseek", vec![Beh::EmptyCompletion]));
     let fallback_ok = ScriptProvider::new("glm", vec![Beh::Ok]);
     let magi = MagiBuilder::new(ScriptProvider::new("m", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
@@ -907,6 +986,7 @@ async fn an_empty_completion_leaves_its_measurement_in_the_report() {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap();
 
@@ -936,3 +1016,7 @@ async fn an_empty_completion_leaves_its_measurement_in_the_report() {
     assert!(!report.degraded);
     assert_eq!(report.rotations[&AgentName::Caspar].chain.len(), 1);
 }
+in_both_modes!(
+    an_empty_completion_leaves_its_measurement_in_the_report,
+    an_empty_completion_leaves_its_measurement_in_the_report
+);

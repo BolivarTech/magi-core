@@ -18,7 +18,7 @@ use async_trait::async_trait;
 
 use crate::agent::CURRENT_AGENT_IDENTITY;
 use crate::error::{ExternalErrorKind, ProviderError};
-use crate::orchestrator::{Magi, MagiBuilder};
+use crate::orchestrator::{DispatchMode, Magi, MagiBuilder};
 use crate::provider::{Completion, CompletionConfig, LlmProvider};
 use crate::reporting::MagiReport;
 use crate::rotation::{FallbackPool, Lineage, ProviderProbe, RotationKind};
@@ -813,11 +813,22 @@ fn ok(model: &str) -> Arc<ScriptProvider> {
     ScriptProvider::new(model, vec![Beh::Ok])
 }
 
-/// A trio where Melchior/Balthasar succeed and Caspar uses `caspar`; `pool` is a
-/// list of `(model, lineage)` fallbacks with `max_rotations = 2`.
+/// Parallel-mode form of [`build_trio_with_caspar_in`].
 pub fn build_trio_with_caspar(
     caspar: Arc<dyn LlmProvider>,
     pool: Vec<(&'static str, &'static str)>,
+) -> Magi {
+    build_trio_with_caspar_in(caspar, pool, DispatchMode::Parallel)
+}
+
+/// A trio where Melchior/Balthasar succeed and Caspar uses `caspar`; `pool` is a
+/// list of `(model, lineage)` fallbacks with `max_rotations = 2`.
+///
+/// `mode` selects how the three seats are dispatched.
+pub fn build_trio_with_caspar_in(
+    caspar: Arc<dyn LlmProvider>,
+    pool: Vec<(&'static str, &'static str)>,
+    mode: DispatchMode,
 ) -> Magi {
     let mut pb = FallbackPool::builder().max_rotations(2);
     for (model, lin) in pool {
@@ -836,25 +847,41 @@ pub fn build_trio_with_caspar(
         )
         .with_agent(AgentName::Caspar, caspar, Lineage::new("deepseek"))
         .with_fallback_pool(pb.build())
+        .with_dispatch_mode(mode)
         .build()
         .unwrap()
+}
+
+/// Parallel-mode form of [`build_schema_local_case_in`].
+pub fn build_schema_local_case() -> Magi {
+    build_schema_local_case_in(DispatchMode::Parallel)
 }
 
 /// Caspar's deepseek primary returns `BadJson` on both attempt and corrective
 /// retry → schema fail (mage-local) → rotate to the pool. deepseek is never
 /// condemned run-wide (schema ≠ transport), which an integration test asserts.
-pub fn build_schema_local_case() -> Magi {
-    build_trio_with_caspar(
+///
+/// `mode` selects how the three seats are dispatched.
+pub fn build_schema_local_case_in(mode: DispatchMode) -> Magi {
+    build_trio_with_caspar_in(
         ScriptProvider::new("deepseek", vec![Beh::BadJson]),
         vec![("glm", "zhipu")],
+        mode,
     )
+}
+
+/// Parallel-mode form of [`build_two_failing_with_single_free_fallback_in`].
+pub fn build_two_failing_with_single_free_fallback() -> Magi {
+    build_two_failing_with_single_free_fallback_in(DispatchMode::Parallel)
 }
 
 /// Melchior + Caspar both transport-fail with `Http 5xx` (NON-connection, so the
 /// endpoint-down latch never fires — that is S13's job). Only ONE free fallback
 /// lineage (`zhipu`) exists → exactly one of them reserves it, the other gets
 /// `no_fitting_candidate`. Diversity is preserved (never a duplicated lineage).
-pub fn build_two_failing_with_single_free_fallback() -> Magi {
+///
+/// `mode` selects how the three seats are dispatched.
+pub fn build_two_failing_with_single_free_fallback_in(mode: DispatchMode) -> Magi {
     MagiBuilder::new(ok("default") as Arc<dyn LlmProvider>)
         .with_agent(
             AgentName::Melchior,
@@ -877,13 +904,21 @@ pub fn build_two_failing_with_single_free_fallback() -> Magi {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap()
 }
 
+/// Parallel-mode form of [`build_two_network_failing_no_fallback_in`].
+pub fn build_two_network_failing_no_fallback() -> Magi {
+    build_two_network_failing_no_fallback_in(DispatchMode::Parallel)
+}
+
 /// Melchior + Caspar Network-fail (connection) with an EMPTY pool → the
 /// endpoint-down latch fires at the 2nd distinct connection lineage (S13).
-pub fn build_two_network_failing_no_fallback() -> Magi {
+///
+/// `mode` selects how the three seats are dispatched.
+pub fn build_two_network_failing_no_fallback_in(mode: DispatchMode) -> Magi {
     MagiBuilder::new(ok("default") as Arc<dyn LlmProvider>)
         .with_agent(
             AgentName::Melchior,
@@ -903,19 +938,33 @@ pub fn build_two_network_failing_no_fallback() -> Magi {
         // Empty pool → rotation is engaged (registry built) but there is nothing
         // to rotate to; the connection failures still trip endpoint-down.
         .with_fallback_pool(FallbackPool::builder().build())
+        .with_dispatch_mode(mode)
         .build()
         .unwrap()
+}
+
+/// Parallel-mode form of [`build_oversized_case_in`].
+pub fn build_oversized_case() -> Magi {
+    build_oversized_case_in(DispatchMode::Parallel)
 }
 
 /// One seat hits an oversized response and rotates to another lineage; the other two are healthy.
 ///
 /// Mirrors the schema-failure builder rather than the transport one, because that is the claim:
 /// an oversized body condemns MAGE-LOCAL, so the lineage stays available to the other seats.
-pub fn build_oversized_case() -> Magi {
-    build_trio_with_caspar(
+///
+/// `mode` selects how the three seats are dispatched.
+pub fn build_oversized_case_in(mode: DispatchMode) -> Magi {
+    build_trio_with_caspar_in(
         ScriptProvider::new("deepseek", vec![Beh::Oversized]),
         vec![("glm", "zhipu")],
+        mode,
     )
+}
+
+/// Parallel-mode form of [`build_two_external_failing_no_fallback_in`].
+pub fn build_two_external_failing_no_fallback() -> Magi {
+    build_two_external_failing_no_fallback_in(DispatchMode::Parallel)
 }
 
 /// The TWIN of [`build_two_network_failing_no_fallback`], differing in exactly one thing: the two
@@ -925,7 +974,9 @@ pub fn build_oversized_case() -> Magi {
 /// purpose. The endpoint-down latch fires for the twin and must NOT fire here, and holding every
 /// other variable still is what makes that difference attributable to the error class rather than
 /// to the topology.
-pub fn build_two_external_failing_no_fallback() -> Magi {
+///
+/// `mode` selects how the three seats are dispatched.
+pub fn build_two_external_failing_no_fallback_in(mode: DispatchMode) -> Magi {
     MagiBuilder::new(ok("default") as Arc<dyn LlmProvider>)
         .with_agent(
             AgentName::Melchior,
@@ -943,13 +994,21 @@ pub fn build_two_external_failing_no_fallback() -> Magi {
             Lineage::new("deepseek"),
         )
         .with_fallback_pool(FallbackPool::builder().build())
+        .with_dispatch_mode(mode)
         .build()
         .unwrap()
 }
 
+/// Parallel-mode form of [`build_two_5xx_with_local_fallbacks_in`].
+pub fn build_two_5xx_with_local_fallbacks() -> Magi {
+    build_two_5xx_with_local_fallbacks_in(DispatchMode::Parallel)
+}
+
 /// Melchior + Caspar `Http 5xx` (NON-connection) with TWO free local fallbacks →
 /// both rotate successfully, no endpoint-down (S14).
-pub fn build_two_5xx_with_local_fallbacks() -> Magi {
+///
+/// `mode` selects how the three seats are dispatched.
+pub fn build_two_5xx_with_local_fallbacks_in(mode: DispatchMode) -> Magi {
     MagiBuilder::new(ok("default") as Arc<dyn LlmProvider>)
         .with_agent(
             AgentName::Melchior,
@@ -973,6 +1032,7 @@ pub fn build_two_5xx_with_local_fallbacks() -> Magi {
                 .max_rotations(2)
                 .build(),
         )
+        .with_dispatch_mode(mode)
         .build()
         .unwrap()
 }
