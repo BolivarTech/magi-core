@@ -17,7 +17,7 @@ use std::pin::Pin;
 use tokio::task::{AbortHandle, JoinError};
 
 use crate::error::MagiError;
-use crate::orchestrator::quorum_reachable;
+use crate::orchestrator::{DispatchMode, quorum_reachable};
 use crate::schema::AgentName;
 
 #[cfg(test)]
@@ -81,18 +81,21 @@ impl Drop for AbortGuard {
 }
 
 /// Launches a run's seats, joins them, and enforces the quorum at the end of the run.
-pub(crate) struct SeatDispatcher {
+pub(crate) struct SeatDispatcher<'a> {
+    /// How seats are launched: all at once, or one at a time in a given order.
+    mode: &'a DispatchMode,
     /// The effective quorum: the consensus engine's `min_agents`, already at least 1.
     min_agents: usize,
 }
 
-impl SeatDispatcher {
+impl<'a> SeatDispatcher<'a> {
     /// Creates a dispatcher for a run whose quorum is `min_agents`.
     ///
     /// # Parameters
+    /// - `mode`: the run's dispatch mode.
     /// - `min_agents`: the consensus engine's effective minimum (never 0).
-    pub(crate) fn new(min_agents: usize) -> Self {
-        Self { min_agents }
+    pub(crate) fn new(mode: &'a DispatchMode, min_agents: usize) -> Self {
+        Self { mode, min_agents }
     }
 
     /// Runs `jobs` (given in creation order), folding each into `collector`.
@@ -122,6 +125,9 @@ impl SeatDispatcher {
         T: Send + 'static,
         C: SeatCollector<T> + Send,
     {
+        if let DispatchMode::Serial(order) = self.mode {
+            let _ = order.seats();
+        }
         let handles: Vec<_> = jobs
             .into_iter()
             .map(|job| (job.name, tokio::spawn(job.run)))

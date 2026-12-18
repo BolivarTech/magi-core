@@ -131,6 +131,11 @@ impl SerialOrder {
         }
         Ok(Self { seats: order })
     }
+
+    /// The seats in dispatch order, first to last.
+    pub(crate) fn seats(&self) -> [AgentName; 3] {
+        [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar]
+    }
 }
 
 impl Default for SerialOrder {
@@ -1569,7 +1574,7 @@ impl Magi {
             })
             .collect();
 
-        SeatDispatcher::new(self.consensus_engine.min_agents())
+        SeatDispatcher::new(&self.config.dispatch, self.consensus_engine.min_agents())
             .run(jobs, &mut collector)
             .await?;
         Ok(collector.into_outcome(agent_models))
@@ -1745,7 +1750,7 @@ impl Magi {
             })
             .collect();
 
-        SeatDispatcher::new(collector.min_agents)
+        SeatDispatcher::new(&self.config.dispatch, collector.min_agents)
             .run(jobs, &mut collector)
             .await?;
         Ok(collector.into_outcome(pool_eligibility))
