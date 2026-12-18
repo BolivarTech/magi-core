@@ -2612,11 +2612,13 @@ mod tests {
         assert_eq!(assert_that("it did not", false).state, ScenarioState::Fail);
     }
 
+    /// The settle wait runs inside the same `tokio::time::timeout` as `analyze()`, so a cap
+    /// without it is not an upper bound of the timed region.
     #[test]
-    fn the_serial_budget_is_every_seat_ceiling_plus_every_probe() {
+    fn the_serial_budget_is_every_seat_ceiling_plus_every_probe_plus_the_record_settle() {
         assert_eq!(
             serial_dispatch_budget(Duration::from_secs(2_640), 3, 5),
-            Duration::from_secs(2_640 * 3 + 5 * 30)
+            Duration::from_secs(2_640 * 3 + 5 * 30) + RECORD_SETTLE_TIMEOUT
         );
     }
 
