@@ -604,7 +604,8 @@ async fn a_real_openai_compatible_402_is_reported_as_account_refused() {
     assert!(matches!(err, MagiError::AccountRefused { .. }), "{err:?}");
 }
 
-/// Delays every completion of `inner` until `gate` hands it a permit.
+/// Delays every completion of `inner` until `gate` hands it a permit. Forwards every identity
+/// method of `inner`, the output ceiling included, so wrapping changes only the timing.
 struct Gated {
     inner: Arc<ScriptProvider>,
     gate: Arc<Semaphore>,
@@ -632,9 +633,13 @@ impl LlmProvider for Gated {
     fn endpoint(&self) -> Option<EndpointId> {
         self.inner.endpoint()
     }
+    fn output_ceiling(&self) -> Option<u32> {
+        self.inner.output_ceiling()
+    }
 }
 
-/// Opens `gate` with `permits` permits before every completion of `inner`.
+/// Opens `gate` with `permits` permits before every completion of `inner`. Forwards every
+/// identity method of `inner`, like [`Gated`].
 struct OpensGate {
     inner: Arc<ScriptProvider>,
     gate: Arc<Semaphore>,
@@ -662,6 +667,9 @@ impl LlmProvider for OpensGate {
     }
     fn endpoint(&self) -> Option<EndpointId> {
         self.inner.endpoint()
+    }
+    fn output_ceiling(&self) -> Option<u32> {
+        self.inner.output_ceiling()
     }
 }
 

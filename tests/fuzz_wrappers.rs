@@ -10,8 +10,12 @@
 use magi_core::__fuzz;
 
 /// The body the OpenAI API sends with a `400` when the prompt does not fit the context window.
+///
+/// A copy of the body `magi_core::test_support` scripts, byte for byte: that one is private to
+/// the `test-utils` feature and this file builds with `fuzzing` alone. Keep the two equal, so a
+/// classifier that starts reading another part of the body breaks both suites at once.
 #[cfg(feature = "openai-compat")]
-const OPENAI_CONTEXT_BODY: &[u8] = br#"{"error":{"message":"This model's maximum context length is 128000 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#;
+const OPENAI_CONTEXT_BODY: &[u8] = br#"{"error":{"message":"This model's maximum context length is 128000 tokens. However, your messages resulted in 213762 tokens. Please reduce the length of the messages.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#;
 
 const SEEDS: [&[u8]; 4] = [
     b"",
