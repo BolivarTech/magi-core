@@ -280,7 +280,7 @@ fn ok_trio(tl: &Arc<Timeline>) -> (Arc<GaugedSeat>, Arc<GaugedSeat>, Arc<GaugedS
     )
 }
 
-// ---- Task 3 ----
+// ---- Parallel parity and the serial dispatcher ----
 
 #[tokio::test(start_paused = true)]
 async fn parallel_still_overlaps_the_three_seats_on_both_paths() {
@@ -372,7 +372,7 @@ async fn the_analyze_future_is_send_on_both_paths() {
     }
 }
 
-// ---- Task 4 ----
+// ---- Serial dispatch: one seat at a time, order, cancellation ----
 
 #[tokio::test(start_paused = true)]
 async fn serial_never_has_two_seats_in_flight_and_all_three_answer() {
@@ -694,7 +694,7 @@ fn a_serial_order_names_every_seat_the_run_builds() {
     }
 }
 
-// ---- Task 5 ----
+// ---- Preflight probes in serial and in parallel ----
 
 fn probing_trio(tl: &Arc<Timeline>, caspar: SeatBeh, mode: DispatchMode) -> Magi {
     probing_builder(tl, caspar, mode).build().unwrap()
@@ -944,7 +944,7 @@ async fn serial_and_parallel_a_panicking_probe_leaves_the_model_unmeasured() {
     }
 }
 
-// ---- Task 6 ----
+// ---- Serial quorum cut: seats never dispatched ----
 
 // A literal with struct update: `default()` followed by `cfg.min_agents = ..` is
 // `clippy::field_reassign_with_default` under `-D warnings`.
@@ -1535,7 +1535,7 @@ async fn run_attaches_not_dispatched_to_a_collector_abort() {
     }
 }
 
-// ---- Task 7 ----
+// ---- Rotation across seats in serial ----
 
 #[tokio::test(start_paused = true)]
 async fn serial_rotation_never_picks_a_lineage_condemned_by_an_earlier_seat() {

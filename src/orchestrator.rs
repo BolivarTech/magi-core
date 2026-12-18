@@ -1794,7 +1794,7 @@ impl Magi {
         }
 
         // Pre-seed telemetry OUTSIDE any task stack so a panicked agent still has a
-        // present, chain-empty record (W1). A normal return replaces its entry.
+        // present, chain-empty record. A normal return replaces its entry.
         let rotations = default_rotations(agent_models);
         let mut collector = RotatingCollector {
             magi: self,
@@ -2337,7 +2337,7 @@ impl PlainCollector {
 /// ABNORMAL EXIT: the endpoint-down latch — NOT the per-agent error payload — is the single
 /// source of truth, so it MUST be consulted after EVERY outcome (success, normal failure, OR
 /// panic) before the next seat. Do not drop this check in a refactor; a panicked
-/// latch-holder that never propagated the signal is recovered here (R8/W11).
+/// latch-holder that never propagated the signal is recovered here.
 ///
 /// CONSULTED every time, ACTED ON only when the run can no longer reach its quorum: the
 /// latch turns on at the second condemned lineage, but the seats that condemned them may
@@ -2346,7 +2346,7 @@ impl PlainCollector {
 ///
 /// ABORT LATENCY (documented, not a bug): seats are joined in a fixed order, so the latch is
 /// only OBSERVED once the currently-awaited seat resolves. For the endpoint-down TARGET — a
-/// shared destination (one Ollama daemon, R7/G1) — a dead endpoint yields FAST
+/// shared destination (one Ollama daemon) — a dead endpoint yields FAST
 /// connection-refused failures on ALL mages simultaneously, so the abort fires promptly. In
 /// a multi-host deployment (already a documented caveat, README (a)), one mage could sit on
 /// a slow-but-alive host while two others connection-fail, delaying the abort by that mage's
@@ -2387,9 +2387,9 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
                     degenerate_pool,
                 } = dispatch;
                 self.rotations.insert(name, agent_rotation);
-                // R-15, through the same gate as the builder warnings and for the same
-                // reason: the digests come from the preflight, so a second seat or a second
-                // call naming the same backend adds nothing. Checked on both outcomes rather
+                // The degenerate-digest warning goes through the same once-only gate as the
+                // builder warnings, for the same reason: the digests come from the preflight, so
+                // a second seat or a second call naming the same backend adds nothing. Checked on both outcomes rather
                 // than only the failed one, so this arm does not have to know that a seat
                 // which found its pool degenerate cannot have succeeded.
                 if degenerate_pool {
@@ -2409,9 +2409,9 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
                 .await
             }
             Err(join_err) => {
-                // Panic/abnormal: keep the pre-seed (empty chain — panic never rotates, R6).
+                // Panic/abnormal: keep the pre-seed (empty chain — a panic never rotates).
                 // The lineage is already freed by the task's `AgentSlotGuard::drop` during
-                // unwind (never `mark_succeeded`). Lost-signal recovery (W11/W18): recover
+                // unwind (never `mark_succeeded`). Lost-signal recovery: recover
                 // the abort straight from the registry latches, robust to a panicked
                 // carrier — the SAME resolution the normal arm uses.
                 self.tally.record_panic(name, &join_err);
