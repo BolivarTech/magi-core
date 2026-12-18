@@ -1,0 +1,40 @@
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/group_allow.rs:7:1
+   |
+LL | #[allow(clippy::all)] fn a() {} // BAD
+   | ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(magi_single_allow_site)]` on by default
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/group_allow.rs:8:1
+   |
+LL | #[allow(clippy::style)] fn b() {} // BAD
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/group_allow.rs:9:1
+   |
+LL | #[allow(warnings)] fn c() {} // BAD
+   | ^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/group_allow.rs:11:19
+   |
+LL | #[cfg_attr(all(), allow(clippy::disallowed_methods))] fn e() {} // BAD
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/group_allow.rs:12:1
+   |
+LL | #[allow(clippy::disallowed_methods, clippy::disallowed_types)] fn g() {} // BAD
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/group_allow.rs:14:1
+   |
+LL | #[expect(clippy::disallowed_methods)] fn x() {} // BAD
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 6 previous errors
+

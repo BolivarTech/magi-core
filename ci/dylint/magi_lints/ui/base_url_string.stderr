@@ -1,0 +1,16 @@
+error: `base_url` stored as `String` outside `provider_url`
+  --> $DIR/base_url_string.rs:10:13
+   |
+LL |             base_url: String, // BAD
+   |             ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(magi_base_url_string)]` on by default
+
+error: `base_url` stored as `String` outside `provider_url`
+  --> $DIR/base_url_string.rs:15:17
+   |
+LL |             V { base_url: String }, // BAD
+   |                 ^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

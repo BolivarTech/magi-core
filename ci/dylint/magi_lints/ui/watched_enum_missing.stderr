@@ -1,0 +1,10 @@
+error: watched enum not found: orchestrator::ModelOutcome
+ --> $DIR/watched_enum_missing.rs:1:1
+  |
+LL | // Author: Julian Bolivar
+  | ^
+  |
+  = note: `#[deny(magi_classifier_catch_all)]` on by default
+
+error: aborting due to 1 previous error
+

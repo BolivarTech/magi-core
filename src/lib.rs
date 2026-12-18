@@ -89,7 +89,14 @@
 // the attribute, so it never reports these names as unknown lints.
 #![cfg_attr(
     dylint_lib = "magi_lints",
-    forbid(magi_client_constructor, magi_url_authority_surface)
+    forbid(
+        magi_client_constructor,
+        magi_url_authority_surface,
+        magi_base_url_string,
+        magi_classifier_catch_all,
+        magi_single_allow_site,
+        magi_closed_variant_door
+    )
 )]
 
 #[cfg(feature = "fuzzing")]

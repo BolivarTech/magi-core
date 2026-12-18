@@ -53,10 +53,26 @@ extern crate rustc_middle;
 extern crate rustc_session;
 extern crate rustc_span;
 
+mod base_url_string;
+mod classifier_catch_all;
 mod client_constructor;
+mod closed_variant_door;
+mod single_allow_site;
 mod url_authority_surface;
 
 dylint_linting::dylint_library!();
+
+/// Module paths, relative to the linted crate's root, that the lints anchor on: `error`
+/// (`magi_closed_variant_door`, and a `WATCHED` parent of `magi_classifier_catch_all`), `orchestrator` (the other
+/// `WATCHED` parent of `magi_classifier_catch_all`), `providers` (`magi_base_url_string`) and
+/// `providers::provider_url` (`build_client` for `magi_client_constructor`, `magi_url_authority_surface`,
+/// `magi_single_allow_site`). Every lint reads its module path from here and from nowhere else.
+pub(crate) const ANCHOR_MODULES: &[&str] = &[
+    "error",
+    "orchestrator",
+    "providers",
+    "providers::provider_url",
+];
 
 /// The `reqwest` types that the stable clippy configuration forbids by type
 /// (`disallowed-types` in the root `clippy.toml`). Each one can print a provider URL, so
@@ -252,6 +268,33 @@ mod tests {
         );
     }
 
+    /// Where an anchor module lives in magi-core's tree: `a::b` is `src/a/b.rs` or `src/a/b/mod.rs`.
+    fn anchor_files(anchor: &str) -> [std::path::PathBuf; 2] {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../src");
+        let rel = anchor.replace("::", "/");
+        [src.join(format!("{rel}.rs")), src.join(rel).join("mod.rs")]
+    }
+
+    /// Every module the lints anchor on has its file in magi-core's `src/`. It proves the file
+    /// exists, not that the crate declares the module: a file present without its `mod` is not
+    /// seen here, and needs no guard because magi-core would not compile without those modules.
+    #[test]
+    fn every_lint_anchor_module_exists_in_the_linted_crate() {
+        assert!(
+            !crate::ANCHOR_MODULES.is_empty(),
+            "no anchor declared: the lints would have nothing to resolve"
+        );
+        let missing: Vec<&str> = crate::ANCHOR_MODULES
+            .iter()
+            .copied()
+            .filter(|anchor| !anchor_files(anchor).iter().any(|f| f.is_file()))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "lint anchors with no module file in magi-core's src/ (a lint anchored there matches nothing): {missing:?}"
+        );
+    }
+
     #[test]
     fn forbidden_lints_reads_only_the_magi_lints_declaration() {
         let lib_rs = "#![forbid(unsafe_code)]\n#![cfg_attr(\n    dylint_lib = \"magi_lints\",\n    \
@@ -391,11 +434,23 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_lints(&[
         client_constructor::MAGI_CLIENT_CONSTRUCTOR,
         url_authority_surface::MAGI_URL_AUTHORITY_SURFACE,
+        base_url_string::MAGI_BASE_URL_STRING,
+        classifier_catch_all::MAGI_CLASSIFIER_CATCH_ALL,
+        single_allow_site::MAGI_SINGLE_ALLOW_SITE,
+        closed_variant_door::MAGI_CLOSED_VARIANT_DOOR,
     ]);
     lint_store.register_late_lint_pass(Box::new(|_| {
         Box::new(client_constructor::ClientConstructor::default())
     }));
     lint_store.register_late_lint_pass(Box::new(|_| {
         Box::new(url_authority_surface::UrlAuthoritySurface)
+    }));
+    lint_store.register_late_lint_pass(Box::new(|_| Box::new(base_url_string::BaseUrlString)));
+    lint_store.register_late_lint_pass(Box::new(|_| {
+        Box::new(classifier_catch_all::ClassifierCatchAll)
+    }));
+    lint_store.register_late_lint_pass(Box::new(|_| Box::new(single_allow_site::SingleAllowSite)));
+    lint_store.register_late_lint_pass(Box::new(|_| {
+        Box::new(closed_variant_door::ClosedVariantDoor)
     }));
 }

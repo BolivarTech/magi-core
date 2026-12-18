@@ -1,0 +1,16 @@
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/two_allows.rs:9:9
+   |
+LL |         #[allow(clippy::disallowed_methods)] // BAD
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(magi_single_allow_site)]` on by default
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/two_allows.rs:14:9
+   |
+LL |         #[allow(clippy::disallowed_methods)] // BAD
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+

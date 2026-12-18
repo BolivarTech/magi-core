@@ -1,0 +1,22 @@
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all.rs:12:9
+   |
+LL |         _ => 2, // BAD
+   |         ^
+   |
+   = note: `#[deny(magi_classifier_catch_all)]` on by default
+
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all.rs:17:5
+   |
+LL |     matches!(err, ProviderError::A) // BAD
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all.rs:23:9
+   |
+LL |         other => { drop(other); 2 } // BAD
+   |         ^^^^^
+
+error: aborting due to 3 previous errors
+

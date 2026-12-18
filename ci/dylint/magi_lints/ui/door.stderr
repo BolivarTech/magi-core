@@ -1,0 +1,22 @@
+error: public door constructs a closed `ProviderError` variant
+  --> $DIR/door.rs:16:13
+   |
+LL |             Self::Http { s } // BAD
+   |             ^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(magi_closed_variant_door)]` on by default
+
+error: public door constructs a closed `ProviderError` variant
+  --> $DIR/door.rs:30:13
+   |
+LL |             Self::Http { s: 0 } // BAD
+   |             ^^^^^^^^^^^^^^^^^^^
+
+error: public door constructs a closed `ProviderError` variant
+  --> $DIR/door.rs:36:16
+   |
+LL |     pub fn via_helper() -> ProviderError { helper() } // BAD
+   |                ^^^^^^^^
+
+error: aborting due to 3 previous errors
+

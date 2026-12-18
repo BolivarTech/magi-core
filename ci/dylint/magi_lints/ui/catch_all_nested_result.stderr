@@ -1,0 +1,34 @@
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all_nested_result.rs:12:13
+   |
+LL |         Err(_) => 0, // BAD
+   |             ^
+   |
+   = note: `#[deny(magi_classifier_catch_all)]` on by default
+
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all_nested_result.rs:19:16
+   |
+LL |         Ok(Err(_)) => 1, // BAD
+   |                ^
+
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all_nested_result.rs:25:16
+   |
+LL |     if let Err(_) = o { 0 } else { 1 } // BAD
+   |                ^
+
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all_nested_result.rs:29:24
+   |
+LL |     while let Some(Err(_)) = v.pop() {} // BAD
+   |                        ^
+
+error: wildcard pattern over watched enum `ProviderError` hides its variants
+  --> $DIR/catch_all_nested_result.rs:34:10
+   |
+LL |     let (_, n) = p; // BAD
+   |          ^
+
+error: aborting due to 5 previous errors
+
