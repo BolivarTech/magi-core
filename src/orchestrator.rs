@@ -1639,6 +1639,7 @@ impl Magi {
 
         let mut collector = PlainCollector {
             tally: SeatTally::new(&agents, &agent_models),
+            refused: BTreeSet::new(),
         };
         let jobs: Vec<SeatJob<PlainDispatch>> = agents
             .into_iter()
@@ -2078,6 +2079,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect,
+                account_refused: None,
             };
         }
         Err(_elapsed) => {
@@ -2087,6 +2089,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect: None,
+                account_refused: None,
             };
         }
     };
@@ -2100,6 +2103,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect: None,
+                account_refused: None,
             };
         }
         Err(f) => f,
@@ -2140,6 +2144,7 @@ pub(crate) async fn dispatch_one_agent(
             failures,
             records,
             defect: None,
+            account_refused: None,
         };
     }
 
@@ -2175,6 +2180,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect,
+                account_refused: None,
             };
         }
         Err(_elapsed) => {
@@ -2184,6 +2190,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect: None,
+                account_refused: None,
             };
         }
     };
@@ -2195,6 +2202,7 @@ pub(crate) async fn dispatch_one_agent(
             failures,
             records,
             defect: None,
+            account_refused: None,
         },
         Err(f) => {
             // `attempt: 2` — the corrective retry, on the SAME model. The counter is
@@ -2211,6 +2219,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect: None,
+                account_refused: None,
             }
         }
     }
@@ -2228,6 +2237,8 @@ pub(crate) struct PlainDispatch {
     pub(crate) records: Vec<CompletionRecord>,
     /// `Some` when the failure was a defect of this crate.
     pub(crate) defect: Option<CrateDefectRecord>,
+    /// The endpoint that refused the account, when the seat failed on one.
+    pub(crate) account_refused: Option<EndpointId>,
 }
 
 /// The per-seat results both dispatch paths gather, in one place so they cannot drift.
@@ -2332,6 +2343,8 @@ impl SeatTally {
 /// is no rotation to coordinate, and the seat that latched it is the one being absorbed.
 struct PlainCollector {
     tally: SeatTally,
+    /// The endpoints that refused the account on a seat of this run.
+    refused: BTreeSet<EndpointId>,
 }
 
 impl SeatCollector<PlainDispatch> for PlainCollector {
@@ -2348,9 +2361,11 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
                 failures,
                 records,
                 defect,
+                account_refused,
             }) => {
                 self.tally
                     .record(name, result, was_retried, failures, records);
+                self.refused.extend(account_refused);
                 // Checked on every absorbed seat, on the same beat as the rotating path
                 // consults its latch. Draining every seat first made the abort guard inert
                 // here — nothing was left in flight to cancel — and made the error's own
@@ -2373,7 +2388,7 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
     }
 
     async fn quorum_failure(&mut self) -> QuorumFailure {
-        classify_quorum_failure(BTreeSet::new(), None)
+        classify_quorum_failure(std::mem::take(&mut self.refused), None)
     }
 }
 

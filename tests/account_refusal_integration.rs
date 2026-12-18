@@ -926,3 +926,121 @@ async fn crate_defect_outranks_account_refused() {
         .unwrap_err();
     assert!(matches!(err, MagiError::CrateDefect { .. }), "{err:?}");
 }
+
+#[allow(clippy::field_reassign_with_default)]
+#[tokio::test]
+async fn min_agents_one_with_every_seat_refused_is_account_refused() {
+    // Review Focus 4
+    let mut cc = ConsensusConfig::default();
+    cc.min_agents = 1;
+    let magi = MagiBuilder::new(on(A, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            on(A, "m", vec![Beh::Unauthorized]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            on(A, "b", vec![Beh::Unauthorized]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            on(A, "c", vec![Beh::Unauthorized]),
+            Lineage::new("deepseek"),
+        )
+        .with_consensus_config(cc)
+        .build()
+        .unwrap();
+    let err = magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MagiError::AccountRefused { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn account_refused_is_reported_without_a_fallback_pool() {
+    // plain path (no rotation)
+    let magi = MagiBuilder::new(on(A, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            on(A, "m", vec![Beh::PaymentRequired]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            on(A, "b", vec![Beh::PaymentRequired]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            on(A, "c", vec![Beh::Ok]),
+            Lineage::new("deepseek"),
+        )
+        .build()
+        .unwrap();
+    match magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err()
+    {
+        // no endpoint-down latch on the
+        // plain path, so nothing was outranked; Caspar's verdict is the one success.
+        MagiError::AccountRefused {
+            endpoints,
+            lineages,
+            succeeded,
+            required,
+            ..
+        } => {
+            assert_eq!(endpoints, vec!["https://a.example:443".to_string()]);
+            assert!(lineages.is_empty(), "{lineages:?}");
+            assert_eq!((succeeded, required), (1, 2));
+            // T6 assert!(partial.rotations.is_empty());
+        }
+        other => panic!("expected AccountRefused, got {other:?}"),
+    }
+}
+
+// Review Focus 1, end to end: a 401/402 crosses RetryProvider unwrapped
+// (it is not retryable), so the seat still reads it as an account refusal and the inner provider is called once.
+#[tokio::test]
+async fn a_refusal_through_retry_provider_is_still_account_refused() {
+    let inner = [
+        on(A, "m", vec![Beh::PaymentRequired]),
+        on(A, "b", vec![Beh::Unauthorized]),
+        on(A, "c", vec![Beh::PaymentRequired]),
+    ];
+    let wrap = |p: &Arc<ScriptProvider>| -> Arc<dyn LlmProvider> {
+        Arc::new(RetryProvider::new(p.clone() as Arc<dyn LlmProvider>))
+    };
+    let magi = MagiBuilder::new(on(A, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            wrap(&inner[0]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            wrap(&inner[1]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(AgentName::Caspar, wrap(&inner[2]), Lineage::new("deepseek"))
+        .build()
+        .unwrap();
+    let err = magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    assert!(
+        inner.iter().all(|p| p.calls() == 1),
+        "a refusal must not be retried"
+    );
+    match err {
+        MagiError::AccountRefused { endpoints, .. } => {
+            assert_eq!(endpoints, vec!["https://a.example:443".to_string()])
+        }
+        other => panic!("expected AccountRefused, got {other:?}"),
+    }
+}
