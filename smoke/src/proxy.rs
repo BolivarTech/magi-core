@@ -614,6 +614,10 @@ pub struct RequestRecord {
     /// For a streamed response that is when the BODY ended, not when the headers arrived: a
     /// backend may answer the headers at once and then hold the body for the whole
     /// generation, so a stamp at the headers records a fraction of the completion.
+    ///
+    /// For a buffered response (the probe paths) and for an injected one, it is when the proxy
+    /// held the whole answer, just before handing it to the client: the body is already
+    /// complete there, so the gap to the client having read it is the local write alone.
     pub finished_at: Instant,
 }
 

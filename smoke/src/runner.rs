@@ -283,6 +283,11 @@ pub struct RunContext<'a> {
     /// So the value is right and the NAME reads wrong: it says "this run degraded" where it
     /// means "the proxy has been degraded since some run at or before this one". A reader
     /// attributing it to the run in hand would be looking for a fault in the wrong place.
+    ///
+    /// One input IS about this run: it also turns true when this run's records did not settle
+    /// within [`RECORD_SETTLE_TIMEOUT`], so every scenario that already skips on a degraded
+    /// proxy skips on unsettled records too. That part does not latch; `records_unsettled`
+    /// says which of the two causes it was.
     pub proxy_degraded: bool,
     /// Whether a proxy record was still unresolved when [`RECORD_SETTLE_TIMEOUT`] ran out.
     ///
@@ -556,6 +561,11 @@ pub struct RunResult {
     /// So the value is right and the NAME reads wrong: it says "this run degraded" where it
     /// means "the proxy has been degraded since some run at or before this one". A reader
     /// attributing it to the run in hand would be looking for a fault in the wrong place.
+    ///
+    /// One input IS about this run: it also turns true when this run's records did not settle
+    /// within [`RECORD_SETTLE_TIMEOUT`], so every scenario that already skips on a degraded
+    /// proxy skips on unsettled records too. That part does not latch; `records_unsettled`
+    /// says which of the two causes it was.
     pub proxy_degraded: bool,
     /// Whether a proxy record was still unresolved when [`RECORD_SETTLE_TIMEOUT`] ran out —
     /// see [`RunContext::records_unsettled`].

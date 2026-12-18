@@ -549,12 +549,13 @@ impl Config {
             | RunId::DialectMaxCompletionTokens
             | RunId::NativeReasoningDisabled
             | RunId::NativeReasoningEnabled => self.budgets.happy_secs,
-            // NOT USED for this run: `Runner::attempt` caps it with a budget DERIVED from the
+            // NOT the cap of this run: `Runner::attempt` caps it with a budget DERIVED from the
             // crate's own worst case per seat (`runner::serial_dispatch_budget`), because a
-            // serial run lasts the SUM of its seats and no configured number tracks that. The
-            // arm exists because the match is exhaustive; it borrows the happy budget, which is
-            // also what keeps `longest_backend_budget` honest — one forwarded request of this
-            // run is no longer than one of the happy run's.
+            // serial run lasts the SUM of its seats and no configured number tracks that. This
+            // arm still has three readers: the cost announcement's expected time (which says
+            // the serial cap is derived and larger), `longest_backend_budget` (one forwarded
+            // request of this run is no longer than one of the happy run's), and
+            // `Runner::serial_cap` when the trio does not build and the run fails at once.
             RunId::SerialDispatch => self.budgets.happy_secs,
             RunId::NoBackend => self.budgets.no_backend_secs,
         };
