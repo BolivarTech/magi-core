@@ -252,12 +252,11 @@ impl<'a> SeatDispatcher<'a> {
             },
             None => return Ok(()),
         };
-        let (failure, mut partial) = match cut.stop {
-            Stop::Abort(err) => (Err(err), collector.take_partial()),
-            Stop::QuorumUnreachable => {
-                (Ok(collector.quorum_failure().await), PartialRun::default())
-            }
+        let failure = match cut.stop {
+            Stop::Abort(err) => Err(err),
+            Stop::QuorumUnreachable => Ok(collector.quorum_failure().await),
         };
+        let mut partial = collector.take_partial();
         partial.not_dispatched = cut.not_dispatched;
         Err(match failure {
             Err(err) => err.with_partial(partial),

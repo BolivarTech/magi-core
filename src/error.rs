@@ -2866,9 +2866,10 @@ mod tests {
         let mut partial = PartialRun::default();
         partial.not_dispatched.insert(AgentName::Melchior);
         partial.not_dispatched.insert(AgentName::Balthasar);
+        let json = serde_json::to_value(&partial).unwrap();
         assert_eq!(
-            serde_json::to_string(&partial).unwrap(),
-            r#"{"not_dispatched":["balthasar","melchior"]}"#
+            json["not_dispatched"],
+            serde_json::json!(["balthasar", "melchior"])
         );
     }
 

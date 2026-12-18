@@ -2335,6 +2335,17 @@ impl SeatTally {
         self.completions.insert(name, records);
     }
 
+    /// Moves the per-seat maps out into a [`PartialRun`], with `rotations` as given.
+    fn take_partial(&mut self, rotations: BTreeMap<AgentName, AgentRotation>) -> PartialRun {
+        PartialRun {
+            causes: std::mem::take(&mut self.failed),
+            rotations,
+            completions: std::mem::take(&mut self.completions),
+            extraction_failures: std::mem::take(&mut self.extraction_failures),
+            not_dispatched: BTreeSet::new(),
+        }
+    }
+
     /// Records a seat whose task panicked or was aborted.
     ///
     /// A panicked task loses its in-flight records. `extraction_failures` is pre-seeded so
@@ -2459,7 +2470,7 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
     }
 
     fn take_partial(&mut self) -> PartialRun {
-        PartialRun::default()
+        self.tally.take_partial(BTreeMap::new())
     }
 }
 
@@ -2619,7 +2630,7 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
     }
 
     fn take_partial(&mut self) -> PartialRun {
-        PartialRun::default()
+        self.tally.take_partial(std::mem::take(&mut self.rotations))
     }
 }
 
