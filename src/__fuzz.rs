@@ -141,8 +141,7 @@ pub fn openai_context_length(data: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(data) else {
         return false;
     };
-    let _ = text;
-    false
+    crate::providers::openai_compat::is_context_length_exceeded(text)
 }
 
 /// Fuzzes the native Ollama body: deserialisation and `NativeResponse::into_completion`.
