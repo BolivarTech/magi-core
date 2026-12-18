@@ -837,13 +837,12 @@ impl LineageRegistry {
 
     /// Excludes the model `key` names for the rest of the run.
     pub(crate) async fn exclude_model(&self, key: ModelKey) {
-        let _ = key;
+        self.lock.lock().await.excluded_models.insert(key);
     }
 
     /// `true` iff the model `key` names already rejected the request size during this run.
     pub(crate) async fn is_model_excluded(&self, key: &ModelKey) -> bool {
-        let _ = key;
-        false
+        self.lock.lock().await.excluded_models.contains(key)
     }
 
     /// Records that `seat` saw `endpoint` refuse the account during this run.

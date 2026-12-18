@@ -796,7 +796,7 @@ impl ProviderError {
             Self::ContextLengthExceeded { status, body } => f
                 .debug_struct("ContextLengthExceeded")
                 .field("status", status)
-                .field("body", body)
+                .field("body_len", &body.len())
                 .finish(),
         }
     }

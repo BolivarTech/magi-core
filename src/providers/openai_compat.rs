@@ -259,8 +259,15 @@ pub(crate) const OPENAI_CONTEXT_LENGTH_EXCEEDED_CODE: &str = "context_length_exc
 
 /// Whether `body` is an OpenAI context-length rejection.
 pub(crate) fn is_context_length_exceeded(body: &str) -> bool {
-    let _ = (body, OPENAI_CONTEXT_LENGTH_EXCEEDED_CODE);
-    false
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    value
+        .get("error")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|error| error.get("code"))
+        .and_then(serde_json::Value::as_str)
+        == Some(OPENAI_CONTEXT_LENGTH_EXCEEDED_CODE)
 }
 
 /// The name of the request field that caps generation — the one thing that varies between

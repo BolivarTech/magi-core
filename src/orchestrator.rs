@@ -2104,6 +2104,7 @@ pub(crate) async fn dispatch_one_agent(
             // it must never do.
             let reason = MagiError::Provider(provider_err.clone()).to_string();
             let account_refused = account_refusal_mark(&agent, &provider_err);
+            let model_rejected = model_rejection_mark(&agent, &provider_err);
             let defect = crate_defect_of(provider_err, agent.name(), &model);
             return PlainDispatch {
                 result: Err(reason),
@@ -2112,7 +2113,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect,
                 account_refused,
-                model_rejected: None,
+                model_rejected,
             };
         }
         Err(_elapsed) => {
@@ -2210,6 +2211,7 @@ pub(crate) async fn dispatch_one_agent(
                 MagiError::Provider(provider_err.clone())
             );
             let account_refused = account_refusal_mark(&agent, &provider_err);
+            let model_rejected = model_rejection_mark(&agent, &provider_err);
             let defect = crate_defect_of(provider_err, agent.name(), &model);
             return PlainDispatch {
                 result: Err(reason),
@@ -2218,7 +2220,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect,
                 account_refused,
-                model_rejected: None,
+                model_rejected,
             };
         }
         Err(_elapsed) => {
@@ -2290,6 +2292,22 @@ fn account_refusal_mark(agent: &Agent, err: &ProviderError) -> Option<EndpointId
         agent.provider().endpoint()
     } else {
         None
+    }
+}
+
+/// The model, on its endpoint, that rejected the request size, when `err` is that rejection.
+fn model_rejection_mark(agent: &Agent, err: &ProviderError) -> Option<ModelKey> {
+    match provider_err_outcome(err.clone(), None) {
+        ModelOutcome::ModelRejected { .. } => Some(ModelKey::of(agent.provider().as_ref())),
+        ModelOutcome::Success(..)
+        | ModelOutcome::Schema(..)
+        | ModelOutcome::Transport { .. }
+        | ModelOutcome::MageLocal { .. }
+        | ModelOutcome::CrateDefect { .. }
+        | ModelOutcome::OversizedResponse { .. }
+        | ModelOutcome::ExternalFailure { .. }
+        | ModelOutcome::AccountRefused { .. }
+        | ModelOutcome::Unexpected(..) => None,
     }
 }
 
@@ -2502,15 +2520,26 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
     /// Skips a seat whose primary sits on an endpoint that already refused this account,
     /// recording `not attempted: …` as its cause. No rotation on this path, so the seat simply
     /// fails without sending anything.
-    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>, _model: &str) -> bool {
-        let Some(endpoint) = endpoint.filter(|e| self.refused.contains(*e)) else {
-            return false;
+    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>, model: &str) -> bool {
+        if let Some(endpoint) = endpoint.filter(|e| self.refused.contains(*e)) {
+            self.tally.failed.insert(
+                name,
+                format!("{ACCOUNT_REFUSED_NOT_ATTEMPTED} ({endpoint})"),
+            );
+            // No insert into `refused`: the endpoint is already there, which is why the seat is
+            // skipped.
+            return true;
+        }
+        let key = ModelKey {
+            endpoint: endpoint.cloned(),
+            model: model.to_string(),
         };
-        self.tally.failed.insert(
-            name,
-            format!("{ACCOUNT_REFUSED_NOT_ATTEMPTED} ({endpoint})"),
-        );
-        // No insert into `refused`: the endpoint is already there, which is why the seat is skipped.
+        if !self.rejected_models.contains(&key) {
+            return false;
+        }
+        self.tally
+            .failed
+            .insert(name, format!("{MODEL_REJECTED_NOT_ATTEMPTED} ({model})"));
         true
     }
 
