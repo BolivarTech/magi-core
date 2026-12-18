@@ -2278,6 +2278,28 @@ mod tests {
         assert_eq!(out_pick(&p).as_deref(), Some("x"));
     }
 
+    // The other direction: a ceiling ABOVE max_tokens leaves the cap at max_tokens. A rule that
+    // took the ceiling alone would need 5 000 + 65 536 and refuse a window that fits 13 192.
+    #[test]
+    fn a_ceiling_above_max_tokens_leaves_the_cap_at_max_tokens() {
+        let p = out_policy(
+            out_cand("x", "l", Some(65_536)),
+            Some(13_192),
+            true,
+            5_000,
+            Some(8_192),
+        );
+        assert_eq!(out_pick(&p).as_deref(), Some("x"));
+        let tight = out_policy(
+            out_cand("x", "l", Some(65_536)),
+            Some(13_191),
+            true,
+            5_000,
+            Some(8_192),
+        );
+        assert_eq!(out_pick(&tight), None);
+    }
+
     #[test]
     fn without_counting_output_the_window_condition_is_the_4_2_0_one() {
         for (window, strict, admitted) in [
@@ -4226,6 +4248,20 @@ mod tests {
         );
     }
 
+    // The ceiling above the run's cap: the reported cap is the run's, not the ceiling.
+    #[test]
+    fn the_snapshot_reports_the_run_cap_when_the_ceiling_is_higher() {
+        let rows = snapshot_one_candidate(Some(10_000), true, 5_000, Some(8_192), Some(65_536));
+        assert_eq!(
+            rows,
+            vec![IneligibilityCause::WindowBelowInputPlusCap {
+                measured_window: 10_000,
+                estimated_input: 5_000,
+                effective_cap: 8_192,
+            }]
+        );
+    }
+
     #[test]
     fn a_window_below_the_input_alone_keeps_its_own_cause_under_counting() {
         let rows = snapshot_one_candidate(Some(4_000), true, 5_000, Some(16_384), None);
@@ -4246,7 +4282,7 @@ mod tests {
     #[test]
     fn the_snapshot_and_the_filter_agree_on_the_output_condition() {
         for window in [None, Some(4_000), Some(20_000), Some(21_384), Some(200_000)] {
-            for ceiling in [None, Some(8_192)] {
+            for ceiling in [None, Some(8_192), Some(65_536)] {
                 for out in [None, Some(16_384)] {
                     let filter = out_pick(&out_policy(
                         out_cand("x", "l", ceiling),
