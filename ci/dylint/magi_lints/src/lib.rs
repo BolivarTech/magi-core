@@ -210,7 +210,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs clippy.toml at the repository root, which does not exist yet"]
     fn the_clippy_net_lists_exactly_the_shared_forbidden_paths() {
         let toml =
             std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../clippy.toml"))
