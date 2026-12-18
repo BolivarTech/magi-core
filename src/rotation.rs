@@ -312,8 +312,13 @@ impl RotationPolicy {
                 && !used.contains(&c.model)                 // 4: this mage already ran this model
                 && !digest_collisions.contains_key(&c.model) // 5: proven digest collision with an active mage
                 && self.window_admits(c) // 6: context window large enough (or unknown)
-                && !c.endpoint.as_ref().is_some_and(|e| run_wide.endpoints.contains(e)) // 7: endpoint refused the account
-                && !run_wide.models.contains(&ModelKey { endpoint: c.endpoint.clone(), model: c.model.clone() }) // 8: this model on this endpoint rejected the request size
+                // 7: endpoint refused the account
+                && !c.endpoint.as_ref().is_some_and(|e| run_wide.endpoints.contains(e))
+                // 8: this model on this endpoint rejected the request size
+                && !run_wide.models.contains(&ModelKey {
+                    endpoint: c.endpoint.clone(),
+                    model: c.model.clone(),
+                })
         })
     }
 
@@ -3167,10 +3172,10 @@ mod tests {
     // own length: inside the defining crate `#[non_exhaustive]` does not apply, so a ninth variant is E0004 here until
     // someone writes its expected scope and its row number. `ALL_KINDS` is checked against the row numbers, so a
     // variant left out of the iteration is red too.
-    // That last guarantee holds only under one
-    // convention, which whoever adds a variant keeps in the same change: row numbers are contiguous from 0, one per
-    // variant, and `SCOPE_ROWS` equals the number of variants. A new variant gets row `SCOPE_ROWS`, `SCOPE_ROWS` goes up
-    // by one, and the variant joins `ALL_KINDS` (the `[_; SCOPE_ROWS]` length then forces the entry). Giving it row 8
+    // That last guarantee holds only under one convention, which whoever adds a variant keeps in the same
+    // change: row numbers are contiguous from 0, one per variant, and `SCOPE_ROWS` equals the number of
+    // variants. A new variant gets row `SCOPE_ROWS`, `SCOPE_ROWS` goes up by one, and the variant joins
+    // `ALL_KINDS` (the `[_; SCOPE_ROWS]` length then forces the entry). Giving it row 8
     // while leaving `SCOPE_ROWS` at 8 and `ALL_KINDS` untouched keeps this test green with the new scope unchecked.
     const SCOPE_ROWS: usize = 9;
     fn expected_scope(kind: &RotationKind) -> (usize, CondemnationScope) {
