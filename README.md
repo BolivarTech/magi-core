@@ -644,6 +644,15 @@ key. A few things are worth knowing before you act on it:
 - **(k) The strict context guard counts the output.** If it turns down candidates that used to get
   in, look for `WindowBelowInputPlusCap` in `pool_eligibility`, then lower `max_tokens` or declare
   the model's output ceiling.
+- **(l) A `401` from something in front of the endpoint counts as the endpoint's.** The crate
+  cannot tell who answered. A reverse proxy that asks for its own authentication, or a backend
+  that sends `401` for something other than a bad key, gets its endpoint dropped for the rest of
+  the run, and the error blames the account. Check that the whole chain accepts the key with one
+  request before a long run, and keep such a proxy's own authentication out of the path the crate
+  uses.
+- **(m) A refused endpoint stays out until the run ends.** Nothing re-admits it inside one
+  `analyze()` call, even if you fix the account meanwhile. The next call starts clean; a provider
+  built with a new key is a new endpoint from its first request.
 
 `docs/migration-v5.0.md` has the full rules for each of these.
 
