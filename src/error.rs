@@ -1382,7 +1382,8 @@ impl MagiError {
         match &mut self {
             MagiError::InsufficientAgents { partial: slot, .. }
             | MagiError::EndpointDown { partial: slot, .. }
-            | MagiError::CrateDefect { partial: slot, .. } => **slot = partial,
+            | MagiError::CrateDefect { partial: slot, .. }
+            | MagiError::AccountRefused { partial: slot, .. } => **slot = partial,
             MagiError::Validation(_)
             | MagiError::Provider(..)
             | MagiError::Deserialization(_)
@@ -1390,7 +1391,6 @@ impl MagiError {
             | MagiError::InvalidInput { .. }
             | MagiError::SkippedByComplexityGate { .. }
             | MagiError::Io(_)
-            | MagiError::AccountRefused { .. }
             | MagiError::PromptContract { .. } => {}
         }
         self

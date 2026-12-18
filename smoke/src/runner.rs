@@ -2151,9 +2151,9 @@ fn is_endpoint_down(e: &MagiError) -> bool {
 /// * `e` — the failure `analyze()` returned.
 fn classify_error(e: &MagiError) -> ErrorClass {
     match e {
-        MagiError::EndpointDown { .. } | MagiError::InsufficientAgents { .. } => {
-            ErrorClass::Environment
-        }
+        MagiError::EndpointDown { .. }
+        | MagiError::InsufficientAgents { .. }
+        | MagiError::AccountRefused { .. } => ErrorClass::Environment,
         _ => ErrorClass::CrateFailure,
     }
 }

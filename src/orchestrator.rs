@@ -3201,18 +3201,33 @@ impl QuorumFailure {
         required: usize,
         partial: PartialRun,
     ) -> MagiError {
+        let partial = Box::new(partial);
         match self {
             QuorumFailure::AccountRefused {
-                refused: _refused,
-                discarded_endpoint_down: _discarded,
-            } => {}
-            QuorumFailure::EndpointDown(_lineages) => {}
-            QuorumFailure::Insufficient => {}
-        }
-        MagiError::InsufficientAgents {
-            succeeded,
-            required,
-            partial: Box::new(partial),
+                refused,
+                discarded_endpoint_down,
+            } => {
+                let mut endpoints: Vec<String> = refused.iter().map(ToString::to_string).collect();
+                endpoints.dedup();
+                MagiError::AccountRefused {
+                    endpoints,
+                    lineages: discarded_endpoint_down,
+                    succeeded,
+                    required,
+                    partial,
+                }
+            }
+            QuorumFailure::EndpointDown(lineages) => MagiError::EndpointDown {
+                lineages,
+                succeeded,
+                required,
+                partial,
+            },
+            QuorumFailure::Insufficient => MagiError::InsufficientAgents {
+                succeeded,
+                required,
+                partial,
+            },
         }
     }
 }
@@ -3273,10 +3288,13 @@ async fn resolve_run_abort(
     successful: usize,
     remaining: usize,
     min_agents: usize,
-    _refusal_by_a_seat_without_verdict: bool,
+    refusal_by_a_seat_without_verdict: bool,
 ) -> Option<MagiError> {
     if let Some(err) = resolve_crate_defect(reg, joined_before_abort).await {
         return Some(err);
+    }
+    if refusal_by_a_seat_without_verdict {
+        return None;
     }
     resolve_endpoint_down(reg, successful, remaining, min_agents).await
 }
