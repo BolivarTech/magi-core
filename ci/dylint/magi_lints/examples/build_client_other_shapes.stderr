@@ -1,15 +1,22 @@
 error: `build_client` must call `.referer(false)` and `.redirect(..)`
   --> $DIR/build_client_other_shapes.rs:16:21
    |
+LL |             let _ = reqwest::Client::builder() // BAD (a second chain, well formed too)
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
    = note: `#[deny(magi_client_constructor)]` on by default
 
 error: `build_client` must call `.referer(false)` and `.redirect(..)`
   --> $DIR/build_client_other_shapes.rs:20:21
    |
+LL |             let _ = reqwest::get("http://x"); // BAD
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: `build_client` must call `.referer(false)` and `.redirect(..)`
   --> $DIR/build_client_other_shapes.rs:21:21
    |
+LL |             let _ = reqwest::Client::builder() // BAD (`referer` with a value that is not a literal)
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 3 previous errors
 

@@ -1,11 +1,16 @@
 error: `provider_url` returns text other than `redacted` or `read_diagnostic_body`
   --> $DIR/surface_string.rs:12:13
    |
+LL |             pub(crate) fn render(&self) -> String { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
    = note: `#[deny(magi_url_authority_surface)]` on by default
 
 error: `provider_url` returns text other than `redacted` or `read_diagnostic_body`
   --> $DIR/surface_string.rs:24:13
    |
+LL |             pub(crate) fn redacted(&self) -> String { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 2 previous errors
 

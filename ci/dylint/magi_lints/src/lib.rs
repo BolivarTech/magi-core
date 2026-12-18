@@ -45,8 +45,13 @@
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]
 
+extern crate rustc_ast;
+extern crate rustc_data_structures;
+extern crate rustc_hir;
 extern crate rustc_lint;
+extern crate rustc_middle;
 extern crate rustc_session;
+extern crate rustc_span;
 
 mod client_constructor;
 mod url_authority_surface;
@@ -364,7 +369,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         url_authority_surface::MAGI_URL_AUTHORITY_SURFACE,
     ]);
     lint_store.register_late_lint_pass(Box::new(|_| {
-        Box::new(client_constructor::ClientConstructor)
+        Box::new(client_constructor::ClientConstructor::default())
     }));
     lint_store.register_late_lint_pass(Box::new(|_| {
         Box::new(url_authority_surface::UrlAuthoritySurface)

@@ -1,5 +1,8 @@
 error: client built outside `providers::provider_url::build_client`
-  --> $DIR/default_by_inference.rs:11:17
+  --> $DIR/default_by_inference.rs:11:35
+   |
+LL |         let _c: reqwest::Client = Default::default(); // BAD
+   |                                   ^^^^^^^^^^^^^^^^^^
    |
    = note: `#[deny(magi_client_constructor)]` on by default
 

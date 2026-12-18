@@ -1,6 +1,9 @@
 error: `provider_url` exposes a URL-carrying type
   --> $DIR/surface_async_url.rs:14:13
    |
+LL |             pub(crate) async fn leak_url(&self) -> reqwest::Url { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
    = note: `#[deny(magi_url_authority_surface)]` on by default
 
 error: aborting due to 1 previous error

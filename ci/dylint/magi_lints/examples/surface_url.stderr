@@ -1,11 +1,16 @@
 error: `provider_url` exposes a URL-carrying type
   --> $DIR/surface_url.rs:14:13
    |
+LL |             pub(crate) fn leak(&self) -> reqwest::Url { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
    = note: `#[deny(magi_url_authority_surface)]` on by default
 
 error: `provider_url` exposes a URL-carrying type
   --> $DIR/surface_url.rs:18:13
    |
+LL |             pub(crate) fn raw(&self, e: reqwest::Error) -> Result<String, reqwest::Error> { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 2 previous errors
 

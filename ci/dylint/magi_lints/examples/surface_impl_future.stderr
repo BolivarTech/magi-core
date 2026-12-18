@@ -1,11 +1,16 @@
 error: `provider_url` exposes a URL-carrying type
   --> $DIR/surface_impl_future.rs:14:13
    |
+LL |             pub(crate) fn later(&self) -> impl std::future::Future<Output = reqwest::Url> { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
    = note: `#[deny(magi_url_authority_surface)]` on by default
 
 error: `provider_url` exposes a URL-carrying type
   --> $DIR/surface_impl_future.rs:18:13
    |
+LL |             pub(crate) fn wrapped(&self) -> Option<reqwest::Url> { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: aborting due to 2 previous errors
 

@@ -1,6 +1,9 @@
 error: client built outside `providers::provider_url::build_client`
   --> $DIR/client_in_cli.rs:12:21
    |
+LL |             let _ = reqwest::Client::builder(); // BAD
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
    = note: `#[deny(magi_client_constructor)]` on by default
 
 error: aborting due to 1 previous error
