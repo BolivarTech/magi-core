@@ -14,7 +14,7 @@ use crate::consensus::{ConsensusConfig, ConsensusEngine};
 use crate::dispatch::{AfterSeat, SeatCollector, SeatDispatcher, SeatJob};
 use crate::error::{ExternalErrorKind, MagiError, ProviderError};
 use crate::provider::{
-    Completion, CompletionConfig, LlmProvider, ReasoningControl, ReasoningState,
+    Completion, CompletionConfig, EndpointId, LlmProvider, ReasoningControl, ReasoningState,
 };
 use crate::reporting::{
     CompletionRecord, ExtractionFailure, InputSize, MagiReport, ReportConfig, ReportFormatter,
@@ -1987,7 +1987,9 @@ fn reasoning_tracing_fields(state: &ReasoningState) -> (Option<usize>, Option<&'
 ///
 /// O(n) in the rendered error text, which the classifier composes once.
 fn crate_defect_of(err: ProviderError, agent: AgentName, model: &str) -> Option<CrateDefectRecord> {
-    match provider_err_outcome(err) {
+    // No endpoint: whether a failure is a defect of this crate does not depend on which
+    // endpoint answered, and without one the classifier never reports an account refusal.
+    match provider_err_outcome(err, None) {
         ModelOutcome::CrateDefect {
             observation,
             hypothesis,
@@ -2005,6 +2007,7 @@ fn crate_defect_of(err: ProviderError, agent: AgentName, model: &str) -> Option<
         | ModelOutcome::MageLocal { .. }
         | ModelOutcome::OversizedResponse { .. }
         | ModelOutcome::ExternalFailure { .. }
+        | ModelOutcome::AccountRefused { .. }
         | ModelOutcome::Unexpected(..) => None,
     }
 }
@@ -2712,6 +2715,13 @@ enum ModelOutcome {
         kind: ExternalErrorKind,
     },
 
+    /// The endpoint refused this account (HTTP 401 or 402) and the provider reported which
+    /// endpoint it is — the endpoint is condemned, not the lineage.
+    AccountRefused {
+        endpoint: EndpointId,
+        detail: String,
+    },
+
     /// A non-schema, non-transport failure — never rotates; surfaced verbatim.
     Unexpected(String),
 }
@@ -2733,6 +2743,8 @@ async fn attempt_model(
     failures: &mut Vec<ExtractionFailure>,
     records: &mut Vec<CompletionRecord>,
 ) -> ModelOutcome {
+    // Read once: the endpoint a provider reports is constant for its whole life.
+    let endpoint = provider.endpoint();
     // First attempt.
     let first =
         tokio::time::timeout(timeout, agent.execute_with(provider, user_prompt, config)).await;
@@ -2745,7 +2757,7 @@ async fn attempt_model(
     );
     let first_raw = match first {
         Ok(Ok(raw)) => raw,
-        Ok(Err(provider_err)) => return provider_err_outcome(provider_err),
+        Ok(Err(provider_err)) => return provider_err_outcome(provider_err, endpoint.as_ref()),
         Err(_elapsed) => {
             return ModelOutcome::Transport {
                 detail: agent_timeout_message(false, timeout),
@@ -2822,7 +2834,7 @@ async fn attempt_model(
     );
     let second_raw = match second {
         Ok(Ok(raw)) => raw,
-        Ok(Err(provider_err)) => return provider_err_outcome(provider_err),
+        Ok(Err(provider_err)) => return provider_err_outcome(provider_err, endpoint.as_ref()),
         Err(_elapsed) => {
             return ModelOutcome::Transport {
                 detail: agent_timeout_message(true, timeout),
@@ -2857,7 +2869,15 @@ async fn attempt_model(
 /// it answered too much. An external failure is a report from a backend this crate did not write,
 /// so it cannot say anything about the lineages the other seats are using.
 #[deny(clippy::wildcard_enum_match_arm)]
-fn provider_err_outcome(err: ProviderError) -> ModelOutcome {
+fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> ModelOutcome {
+    if let Some(endpoint) = endpoint
+        && is_account_refusal(&err)
+    {
+        return ModelOutcome::AccountRefused {
+            endpoint: endpoint.clone(),
+            detail: MagiError::Provider(err).to_string(),
+        };
+    }
     // EXHAUSTIVE, with no catch-all, and that is the whole point of the shape. An `if let` chain
     // ending in a fallthrough sent every unrecognised variant to `Transport` — which is run-wide
     // and feeds the endpoint-down latch, so the most consequential routing in this function was
@@ -2921,6 +2941,11 @@ fn provider_err_outcome(err: ProviderError) -> ModelOutcome {
             hypothesis: CRATE_DEFECT_HYPOTHESIS,
         },
     }
+}
+
+/// Whether `err` is the endpoint refusing this account.
+fn is_account_refusal(_err: &ProviderError) -> bool {
+    false
 }
 
 /// The one cause known to produce an accepted request that generates nothing.
@@ -3340,6 +3365,18 @@ pub(crate) async fn dispatch_one_agent_rotating(
                     external_failure_detail(kind, &detail),
                 )
             }
+            ModelOutcome::AccountRefused {
+                detail,
+                endpoint: _endpoint,
+            } => {
+                // Until the registry can condemn an endpoint, an account refusal keeps the route
+                // a 401 or 402 has always had: the lineage is condemned run-wide, and it is not
+                // connection evidence.
+                registry
+                    .register_transport_failure(current_lineage.clone(), false)
+                    .await;
+                (RotationKind::Transport, detail)
+            }
             ModelOutcome::Schema(detail) => {
                 // Schema failure is mage-local: this mage will not retry this
                 // lineage, but other mages still may.
@@ -3363,8 +3400,10 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 // `pub(crate)` registry, so a second caller can legitimately land in
                 // `rotation.rs`, which is where that registry lives.
                 //   grep -rnE '\.register_transport_failure\(' src/
-                //     10 hits today, and exactly ONE is production: this arm. The other nine
-                //     sit below `#[cfg(test)]` in orchestrator.rs and rotation.rs.
+                //     11 hits today, and TWO are production: this arm and the
+                //     `AccountRefused` arm above, which only a 401 or 402 reaches -- never a
+                //     mage-local class, so the derivation still holds. The other nine sit
+                //     below `#[cfg(test)]` in orchestrator.rs and rotation.rs.
                 //   grep -nE '\bis_connection\(' src/orchestrator.rs
                 //     2 above this file's test module: one definition, one use. THIS one stays
                 //     file-scoped on purpose -- `is_connection` is a private `fn` here, so no
@@ -3663,7 +3702,7 @@ mod input_threshold_tests {
     /// take the lineage away from the other two seats either.
     #[test]
     fn an_oversized_response_routes_to_its_own_mage_local_outcome() {
-        let outcome = provider_err_outcome(ProviderError::ResponseTooLarge { limit: 4096 });
+        let outcome = provider_err_outcome(ProviderError::ResponseTooLarge { limit: 4096 }, None);
         match outcome {
             ModelOutcome::OversizedResponse { limit } => assert_eq!(limit, 4096),
             ModelOutcome::Transport { .. } => {
@@ -3719,7 +3758,8 @@ mod input_threshold_tests {
             ExternalErrorKind::ServerError,
             ExternalErrorKind::Other,
         ] {
-            let outcome = provider_err_outcome(ProviderError::external("backend refused", kind));
+            let outcome =
+                provider_err_outcome(ProviderError::external("backend refused", kind), None);
             match outcome {
                 ModelOutcome::ExternalFailure { kind: got, .. } => assert_eq!(got, kind),
                 ModelOutcome::Transport { .. } => panic!(
@@ -4000,7 +4040,7 @@ mod tests {
 
         for err in cases {
             let rendered = format!("{err:?}");
-            match provider_err_outcome(err) {
+            match provider_err_outcome(err, None) {
                 // The classifier says mage-local, so the accessor must too.
                 ModelOutcome::MageLocal { kind, .. } => assert!(
                     kind.is_mage_local(),
@@ -4025,9 +4065,126 @@ mod tests {
                     "this crate cannot know what a third-party backend's failure implies for \
                      the lineages the other seats are using"
                 ),
+                ModelOutcome::AccountRefused { .. } => assert!(
+                    !RotationKind::AccountRefused.is_mage_local(),
+                    "an account refusal condemns the endpoint for every seat"
+                ),
                 other => panic!("{rendered} produced no scoped outcome: {other:?}"),
             }
         }
+
+        // The account refusal is only reachable with an endpoint, so it gets its own loop.
+        for err in [auth(401), http(402)] {
+            let rendered = format!("{err:?}");
+            match provider_err_outcome(err, Some(&ep())) {
+                ModelOutcome::AccountRefused { .. } => assert!(
+                    !RotationKind::AccountRefused.is_mage_local(),
+                    "an account refusal condemns the endpoint for every seat"
+                ),
+                other => panic!("{rendered} produced no scoped outcome: {other:?}"),
+            }
+        }
+    }
+
+    fn ep() -> EndpointId {
+        EndpointId::new("https", "a.example", 443, None)
+    }
+    fn auth(status: u16) -> ProviderError {
+        ProviderError::Auth {
+            message: "x".into(),
+            status: Some(status),
+        }
+    }
+    fn http(status: u16) -> ProviderError {
+        ProviderError::Http {
+            status,
+            body: String::new(),
+            retry_after_raw: vec![],
+            received_at: None,
+        }
+    }
+
+    #[test]
+    fn a_401_with_an_endpoint_is_an_account_refusal() {
+        assert!(matches!(provider_err_outcome(auth(401), Some(&ep())),
+            ModelOutcome::AccountRefused { ref endpoint, .. } if *endpoint == ep()));
+    }
+
+    #[test]
+    fn a_402_with_an_endpoint_is_an_account_refusal() {
+        assert!(matches!(
+            provider_err_outcome(http(402), Some(&ep())),
+            ModelOutcome::AccountRefused { .. }
+        ));
+    }
+
+    #[test]
+    fn a_403_with_an_endpoint_keeps_the_transport_route() {
+        assert!(matches!(
+            provider_err_outcome(auth(403), Some(&ep())),
+            ModelOutcome::Transport {
+                kind: RotationKind::Transport,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_401_or_402_without_an_endpoint_keeps_the_transport_route() {
+        for err in [auth(401), http(402)] {
+            assert!(matches!(
+                provider_err_outcome(err, None),
+                ModelOutcome::Transport {
+                    kind: RotationKind::Transport,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn other_statuses_with_an_endpoint_keep_their_route() {
+        assert!(matches!(
+            provider_err_outcome(http(500), Some(&ep())),
+            ModelOutcome::Transport { .. }
+        ));
+        assert!(matches!(
+            provider_err_outcome(http(404), Some(&ep())),
+            ModelOutcome::Transport { .. }
+        ));
+    }
+
+    #[test]
+    fn a_429_or_a_400_is_not_an_account_refusal() {
+        // a credit refusal spelled as 429/400 is not an account refusal
+        for status in [429u16, 400] {
+            let outcome = provider_err_outcome(http(status), Some(&ep()));
+            assert!(
+                !matches!(outcome, ModelOutcome::AccountRefused { .. }),
+                "status {status} must keep its 4.2.0 route, not condemn the endpoint"
+            );
+        }
+    }
+
+    #[test]
+    fn an_external_auth_shape_never_becomes_an_account_refusal() {
+        let err = ProviderError::external("denied", ExternalErrorKind::Auth);
+        assert!(matches!(
+            provider_err_outcome(err, Some(&ep())),
+            ModelOutcome::ExternalFailure { .. }
+        ));
+    }
+
+    #[test]
+    fn an_auth_without_status_is_not_an_account_refusal() {
+        let err = ProviderError::Auth {
+            message: "alias".into(),
+            status: None,
+        };
+        assert!(matches!(
+            provider_err_outcome(err, Some(&ep())),
+            ModelOutcome::Transport { .. }
+        ));
     }
 
     #[test]
@@ -4049,7 +4206,7 @@ mod tests {
             reason: ResponseContractCause::NoMessage,
             detail: String::new(),
         };
-        match provider_err_outcome(contract) {
+        match provider_err_outcome(contract, None) {
             ModelOutcome::MageLocal { kind, .. } => {
                 assert_eq!(kind, RotationKind::ResponseContract);
                 assert!(kind.is_mage_local());
@@ -4062,7 +4219,7 @@ mod tests {
                 .with_finish(crate::provider::FinishReason::Length),
             cap: 4096,
         };
-        match provider_err_outcome(empty) {
+        match provider_err_outcome(empty, None) {
             ModelOutcome::MageLocal { kind, .. } => {
                 assert_eq!(kind, RotationKind::EmptyCompletion);
                 assert!(kind.is_mage_local());
@@ -4076,7 +4233,7 @@ mod tests {
         let defect = ProviderError::NoGeneration {
             done_reason: Some(crate::provider::FinishReason::Load),
         };
-        match provider_err_outcome(defect) {
+        match provider_err_outcome(defect, None) {
             ModelOutcome::CrateDefect {
                 observation,
                 hypothesis,
@@ -9886,6 +10043,7 @@ mod characterization_tests {
             ModelOutcome::CrateDefect { .. } => "CrateDefect".to_string(),
             ModelOutcome::OversizedResponse { .. } => "OversizedResponse".to_string(),
             ModelOutcome::ExternalFailure { kind, .. } => format!("ExternalFailure/{kind:?}"),
+            ModelOutcome::AccountRefused { .. } => "AccountRefused".to_string(),
             ModelOutcome::Unexpected(_) => "Unexpected".to_string(),
         }
     }
@@ -9950,7 +10108,7 @@ mod characterization_tests {
             // `provider_err_outcome` takes the error BY VALUE and computes the connection
             // flag itself, so the clone is what lets the assertion message name the input.
             assert_eq!(
-                shape(&provider_err_outcome(err.clone())),
+                shape(&provider_err_outcome(err.clone(), None)),
                 expected,
                 "variant {err:?}"
             );
@@ -9970,6 +10128,9 @@ mod characterization_tests {
         RunWide,
         AbortsRun,
         NotAFailure,
+        /// Condemns the endpoint, not the lineage: every candidate behind the same endpoint and
+        /// credential leaves the run, and the lineage itself stays available elsewhere.
+        Endpoint,
     }
 
     /// Read from production, never guessed: the only arm that calls
@@ -10007,6 +10168,10 @@ mod characterization_tests {
             // production that no row checks. Said plainly so the next reader knows where the
             // replica stops being verified.
             ModelOutcome::Unexpected(_) => Condemnation::MageLocal,
+            // Unreachable from the table, which classifies without an endpoint: an account
+            // refusal needs one. Neither `RunWide` (that row means a lineage condemned for every
+            // seat) nor `MageLocal` would be true of it.
+            ModelOutcome::AccountRefused { .. } => Condemnation::Endpoint,
             // NO `_`: a new variant breaks compilation.
         }
     }
@@ -10030,7 +10195,7 @@ mod characterization_tests {
         // could let this pass over a subset.
         let mut reached = 0usize;
         for (err, _expected) in all_cases() {
-            let outcome = provider_err_outcome(err.clone());
+            let outcome = provider_err_outcome(err.clone(), None);
 
             if is_mage_local(&err) {
                 // CRITERION (a), DERIVED: `run_failed` has one writer, inside
@@ -10074,6 +10239,9 @@ mod characterization_tests {
                     );
                 }
                 Condemnation::NotAFailure => unreachable_in_this_table(&err),
+                Condemnation::Endpoint => panic!(
+                    "this table classifies without an endpoint, so no row can condemn one: {err:?}"
+                ),
             }
 
             // THE COUPLING `is_mage_local` <-> `is_retryable`, load-bearing and until now

@@ -726,6 +726,11 @@ pub enum RotationKind {
     /// `Transport`: the crate cannot tell whether a slow endpoint is bad for
     /// only this mage's request.
     Timeout,
+    /// The endpoint refused this account: HTTP 401 (the credential was rejected) or 402 (the
+    /// account cannot pay) from a provider that reports its endpoint. **Endpoint-wide**: the
+    /// lineage is not condemned; every candidate behind the same endpoint and credential is,
+    /// for every seat, because the same request with the same key would be refused again.
+    AccountRefused,
     /// The model's response failed the verdict schema (after the corrective
     /// retry). **Mage-local**: the model answered — just not in the right
     /// shape — which says nothing about a DIFFERENT mage's completion from
@@ -767,7 +772,7 @@ impl RotationKind {
     /// split keeps that classification in one place.
     pub fn is_mage_local(&self) -> bool {
         match self {
-            RotationKind::Transport | RotationKind::Timeout => false,
+            RotationKind::Transport | RotationKind::Timeout | RotationKind::AccountRefused => false,
             RotationKind::Schema
             | RotationKind::OversizedResponse
             | RotationKind::ExternalFailure
@@ -775,6 +780,25 @@ impl RotationKind {
             | RotationKind::ResponseContract => true,
         }
     }
+
+    /// How far the condemnation this cause triggers reaches.
+    pub fn scope(&self) -> CondemnationScope {
+        CondemnationScope::Mage
+    }
+}
+
+/// How far a rotation cause condemns what failed: [`CondemnationScope::Mage`] (only the
+/// reporting seat), [`CondemnationScope::Lineage`] (the lineage, for every seat) or
+/// [`CondemnationScope::Endpoint`] (every candidate behind one endpoint and credential).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CondemnationScope {
+    /// Only the reporting seat stops using the lineage.
+    Mage,
+    /// Every seat stops using the lineage for the rest of the run.
+    Lineage,
+    /// Every seat stops using every candidate behind the endpoint and credential.
+    Endpoint,
 }
 
 impl fmt::Display for RotationKind {
@@ -782,6 +806,7 @@ impl fmt::Display for RotationKind {
         f.write_str(match self {
             RotationKind::Transport => "transport",
             RotationKind::Timeout => "timeout",
+            RotationKind::AccountRefused => "account_refused",
             RotationKind::Schema => "schema",
             RotationKind::OversizedResponse => "oversized_response",
             RotationKind::ExternalFailure => "external_failure",
@@ -2416,6 +2441,7 @@ mod tests {
         let all = [
             RotationKind::Transport,
             RotationKind::Timeout,
+            RotationKind::AccountRefused,
             RotationKind::Schema,
             RotationKind::OversizedResponse,
             RotationKind::ExternalFailure,
@@ -2424,12 +2450,12 @@ mod tests {
         ];
         assert_eq!(
             all.len(),
-            7,
-            "SEVEN causes, not six: family 1 is mage-local too"
+            8,
+            "EIGHT causes: family 1 is mage-local too, and an account refusal is its own"
         );
         for k in all {
             match k {
-                RotationKind::Transport | RotationKind::Timeout => {}
+                RotationKind::Transport | RotationKind::Timeout | RotationKind::AccountRefused => {}
                 RotationKind::Schema
                 | RotationKind::OversizedResponse
                 | RotationKind::ExternalFailure
@@ -2441,7 +2467,7 @@ mod tests {
 
     #[test]
     fn rotation_kind_serializes_to_snake_case_for_every_variant() {
-        // Pins the wire form of ALL SEVEN variants — including the three that
+        // Pins the wire form of ALL EIGHT variants — including the three that
         // predate this milestone — as exact strings. This is what guarantees a
         // future `rename_all` change cannot silently alter an existing variant's
         // serialized form: `lowercase` and `snake_case` agree on
@@ -2450,6 +2476,7 @@ mod tests {
         let cases = [
             (RotationKind::Transport, "\"transport\""),
             (RotationKind::Timeout, "\"timeout\""),
+            (RotationKind::AccountRefused, "\"account_refused\""),
             (RotationKind::Schema, "\"schema\""),
             (RotationKind::OversizedResponse, "\"oversized_response\""),
             (RotationKind::ExternalFailure, "\"external_failure\""),
@@ -2481,12 +2508,100 @@ mod tests {
             assert!(k.is_mage_local());
         }
         // The run-wide causes are proved EXPLICITLY, not by omission.
-        for k in [RotationKind::Transport, RotationKind::Timeout] {
+        for k in [
+            RotationKind::Transport,
+            RotationKind::Timeout,
+            RotationKind::AccountRefused,
+        ] {
             assert!(
                 !k.is_mage_local(),
                 "{k:?} means the run was condemned; confusing it is the defect this axis fixes"
             );
         }
+    }
+
+    #[test]
+    fn account_refused_is_not_mage_local_and_renders_snake_case() {
+        assert!(!RotationKind::AccountRefused.is_mage_local());
+        assert_eq!(RotationKind::AccountRefused.to_string(), "account_refused");
+        assert_eq!(
+            serde_json::to_string(&RotationKind::AccountRefused).unwrap(),
+            "\"account_refused\""
+        );
+    }
+
+    // The scope is a closed list, one entry per variant,
+    // written out by hand so a reclassification cannot pass by agreeing with itself.
+    // The table is an EXHAUSTIVE match, not an array plus an assertion on its
+    // own length: inside the defining crate `#[non_exhaustive]` does not apply, so a ninth variant is E0004 here until
+    // someone writes its expected scope and its row number. `ALL_KINDS` is checked against the row numbers, so a
+    // variant left out of the iteration is red too.
+    // That last guarantee holds only under one
+    // convention, which whoever adds a variant keeps in the same change: row numbers are contiguous from 0, one per
+    // variant, and `SCOPE_ROWS` equals the number of variants. A new variant gets row `SCOPE_ROWS`, `SCOPE_ROWS` goes up
+    // by one, and the variant joins `ALL_KINDS` (the `[_; SCOPE_ROWS]` length then forces the entry). Giving it row 8
+    // while leaving `SCOPE_ROWS` at 8 and `ALL_KINDS` untouched keeps this test green with the new scope unchecked.
+    const SCOPE_ROWS: usize = 8;
+    fn expected_scope(kind: &RotationKind) -> (usize, CondemnationScope) {
+        match kind {
+            RotationKind::Transport => (0, CondemnationScope::Lineage),
+            RotationKind::Timeout => (1, CondemnationScope::Lineage),
+            RotationKind::AccountRefused => (2, CondemnationScope::Endpoint),
+            RotationKind::Schema => (3, CondemnationScope::Mage),
+            RotationKind::OversizedResponse => (4, CondemnationScope::Mage),
+            RotationKind::ExternalFailure => (5, CondemnationScope::Mage),
+            RotationKind::EmptyCompletion => (6, CondemnationScope::Mage),
+            RotationKind::ResponseContract => (7, CondemnationScope::Mage),
+        }
+    }
+    const ALL_KINDS: [RotationKind; SCOPE_ROWS] = [
+        RotationKind::Transport,
+        RotationKind::Timeout,
+        RotationKind::AccountRefused,
+        RotationKind::Schema,
+        RotationKind::OversizedResponse,
+        RotationKind::ExternalFailure,
+        RotationKind::EmptyCompletion,
+        RotationKind::ResponseContract,
+    ];
+
+    #[test]
+    fn every_rotation_kind_names_its_condemnation_scope() {
+        let rows: std::collections::BTreeSet<usize> =
+            ALL_KINDS.iter().map(|k| expected_scope(k).0).collect();
+        assert_eq!(
+            rows,
+            (0..SCOPE_ROWS).collect(),
+            "ALL_KINDS must list every variant exactly once"
+        );
+        for kind in ALL_KINDS {
+            let (_, scope) = expected_scope(&kind);
+            assert_eq!(
+                kind.scope(),
+                scope,
+                "{kind} must condemn at {scope:?} scope"
+            );
+        }
+    }
+
+    #[test]
+    fn is_mage_local_is_exactly_the_mage_scope() {
+        for kind in ALL_KINDS {
+            assert_eq!(
+                kind.is_mage_local(),
+                kind.scope() == CondemnationScope::Mage,
+                "{kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_account_refusal_is_not_read_as_a_lost_lineage() {
+        assert_ne!(
+            RotationKind::AccountRefused.scope(),
+            CondemnationScope::Lineage
+        );
+        assert_ne!(RotationKind::Transport.scope(), CondemnationScope::Endpoint);
     }
 
     #[test]

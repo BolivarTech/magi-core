@@ -52,8 +52,8 @@ pub use crate::orchestrator::{
 
 // Rotation (MS2): declare fallbacks/lineages and read rotation telemetry.
 pub use crate::rotation::{
-    AgentRotation, CandidateEligibility, FallbackPool, IneligibilityCause, Lineage, ProviderProbe,
-    RotationEvent, RotationKind,
+    AgentRotation, CandidateEligibility, CondemnationScope, FallbackPool, IneligibilityCause,
+    Lineage, ProviderProbe, RotationEvent, RotationKind,
 };
 
 // Feature-gated providers
