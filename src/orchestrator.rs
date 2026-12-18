@@ -4688,23 +4688,29 @@ mod tests {
 
     // ---- Task 3b: the arms are proved HERE, not seventeen tasks later ----
 
-    /// `is_mage_local()` must AGREE with what the classifier actually does, for every error
-    /// this crate can surface.
+    /// The cause a rotation reports has the scope of the condemnation the run applies, for
+    /// every outcome that rotates.
     ///
-    /// # Why an accessor needs binding at all
+    /// Each error this crate can surface is classified by `provider_err_outcome` (with an
+    /// endpoint for the account refusals, which need one) and sorted by `next_step`, the one
+    /// function the rotating dispatch uses to pick both the `RotationKind` it records and the
+    /// condemnation it applies. The two pre-attempt skips, which the dispatch builds without
+    /// calling the classifier, go through `next_step` too. For each hop the test asserts
+    /// `kind.scope() == condemned_scope(&condemns)`, and that the four scopes are all reached,
+    /// so no scope is checked vacuously.
     ///
-    /// It is a second source of truth for scope: the classifier decides `MageLocal` versus
-    /// `Transport` in one place, and this method answers the same question in another. Nothing
-    /// made the two agree, so they could drift — and the whole point of `4.0.0`'s telemetry is
-    /// that a consumer can trust the reported scope. A consumer branching on `is_mage_local()`
-    /// while the run condemns run-wide would be told the opposite of what happened.
+    /// # What it catches, and what it does not
     ///
-    /// This walks every variant rather than sampling, so a variant added later has to be added
-    /// here to compile — which is the same forcing function the exhaustive match provides.
+    /// It catches a kind whose scope disagrees with what is condemned: a context rejection
+    /// classified as `Transport` while keeping its own kind (lineage condemned, model reported),
+    /// or `next_step` recording another kind for a rejection than the one it condemns for. It
+    /// does not catch a change that moves the kind AND the condemnation together; the
+    /// characterization table and the integration tests pin which consequence each error has.
     #[test]
     fn the_scope_accessor_agrees_with_the_classifier_for_every_variant() {
         use crate::error::ResponseContractCause;
         use crate::provider::FinishReason;
+        use crate::rotation::CondemnationScope;
 
         let cases: Vec<ProviderError> = vec![
             ProviderError::Timeout {
@@ -4744,55 +4750,64 @@ mod tests {
             context_rejection(),
         ];
 
-        for err in cases {
-            let rendered = format!("{err:?}");
-            match provider_err_outcome(err, None) {
-                // The classifier says mage-local, so the accessor must too.
-                ModelOutcome::MageLocal { kind, .. } => assert!(
-                    kind.is_mage_local(),
-                    "{rendered} is classified mage-local but its kind denies it"
-                ),
-                // And run-wide is the direction that costs the other two seats a lineage, so
-                // an accessor claiming mage-local there is the more dangerous disagreement.
-                ModelOutcome::Transport { kind, .. } => assert!(
-                    !kind.is_mage_local(),
-                    "{rendered} condemns run-wide but its kind claims to be mage-local"
-                ),
-                // These two carry their scope in the OUTCOME rather than in a `kind`: both are
-                // mage-local, and `4.0.0` is what gave them their own `RotationKind` instead of
-                // the `mage-local:` string prefix they wore since `3.1.0`. Pinned here so the
-                // renaming cannot quietly put them back on a run-wide cause.
-                ModelOutcome::OversizedResponse { .. } => assert!(
-                    RotationKind::OversizedResponse.is_mage_local(),
-                    "an oversized body is a content failure: the server answered perfectly"
-                ),
-                ModelOutcome::ExternalFailure { .. } => assert!(
-                    RotationKind::ExternalFailure.is_mage_local(),
-                    "this crate cannot know what a third-party backend's failure implies for \
-                     the lineages the other seats are using"
-                ),
-                ModelOutcome::AccountRefused { .. } => assert!(
-                    !RotationKind::AccountRefused.is_mage_local(),
-                    "an account refusal condemns the endpoint for every seat"
-                ),
-                ModelOutcome::ModelRejected { .. } => assert_eq!(
-                    RotationKind::ContextLengthExceeded.scope(),
-                    crate::rotation::CondemnationScope::Model
-                ),
-                other => panic!("{rendered} produced no scoped outcome: {other:?}"),
+        let mut outcomes: Vec<(String, ModelOutcome)> = cases
+            .into_iter()
+            .map(|err| (format!("{err:?}"), provider_err_outcome(err, None)))
+            .collect();
+        // The account refusal is only reachable with an endpoint.
+        for err in [auth(401), http(402)] {
+            outcomes.push((format!("{err:?}"), provider_err_outcome(err, Some(&ep()))));
+        }
+        // The pre-attempt skips, built the way the rotating dispatch builds them.
+        outcomes.push((
+            "account-refusal skip".into(),
+            ModelOutcome::AccountRefused {
+                detail: ACCOUNT_REFUSED_NOT_ATTEMPTED.into(),
+                endpoint: ep(),
+            },
+        ));
+        outcomes.push((
+            "model-rejection skip".into(),
+            ModelOutcome::ModelRejected {
+                detail: MODEL_REJECTED_NOT_ATTEMPTED.into(),
+            },
+        ));
+
+        let mut reached = std::collections::BTreeSet::new();
+        for (rendered, outcome) in outcomes {
+            match next_step(outcome) {
+                NextStep::Rotate(hop) => {
+                    let applied = condemned_scope(&hop.condemns);
+                    assert_eq!(
+                        hop.kind.scope(),
+                        applied,
+                        "{rendered} reports {:?} but condemns {:?}",
+                        hop.kind,
+                        hop.condemns
+                    );
+                    assert_eq!(hop.kind.is_mage_local(), applied == CondemnationScope::Mage);
+                    reached.insert(format!("{applied:?}"));
+                }
+                other => panic!("{rendered} produced no rotation hop: {other:?}"),
             }
         }
+        assert_eq!(
+            reached,
+            std::collections::BTreeSet::from(
+                ["Mage", "Lineage", "Endpoint", "Model"].map(String::from)
+            ),
+            "every scope is checked at least once"
+        );
+    }
 
-        // The account refusal is only reachable with an endpoint, so it gets its own loop.
-        for err in [auth(401), http(402)] {
-            let rendered = format!("{err:?}");
-            match provider_err_outcome(err, Some(&ep())) {
-                ModelOutcome::AccountRefused { .. } => assert!(
-                    !RotationKind::AccountRefused.is_mage_local(),
-                    "an account refusal condemns the endpoint for every seat"
-                ),
-                other => panic!("{rendered} produced no scoped outcome: {other:?}"),
-            }
+    /// The scope of what a hop condemns, in the terms `RotationKind::scope` reports.
+    fn condemned_scope(condemns: &Condemned) -> crate::rotation::CondemnationScope {
+        use crate::rotation::CondemnationScope;
+        match condemns {
+            Condemned::SeatLineage => CondemnationScope::Mage,
+            Condemned::Lineage { .. } => CondemnationScope::Lineage,
+            Condemned::Endpoint(_) => CondemnationScope::Endpoint,
+            Condemned::Model => CondemnationScope::Model,
         }
     }
 
