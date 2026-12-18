@@ -1890,7 +1890,23 @@ fn abandon(orig: Option<ProviderError>, reason: AbandonReason, attempts: u32) ->
     let orig_was_some = orig.is_some();
     match orig {
         Some(e) if is_mage_local(&e) => e,
-        Some(_) => ProviderError::RetryAbandoned { reason, attempts },
+        // Every variant is listed, because the guard above does not count towards
+        // exhaustiveness: a new `ProviderError` variant stops the build here and has to decide
+        // how an abandoned chain that ended on it is reported.
+        Some(
+            ProviderError::Http { .. }
+            | ProviderError::Network { .. }
+            | ProviderError::Timeout { .. }
+            | ProviderError::Auth { .. }
+            | ProviderError::Process { .. }
+            | ProviderError::NestedSession
+            | ProviderError::ResponseTooLarge { .. }
+            | ProviderError::RetryAbandoned { .. }
+            | ProviderError::External { .. }
+            | ProviderError::ResponseContract { .. }
+            | ProviderError::EmptyCompletion { .. }
+            | ProviderError::NoGeneration { .. },
+        ) => ProviderError::RetryAbandoned { reason, attempts },
         None => {
             debug_assert!(
                 orig_was_some,
@@ -2061,7 +2077,20 @@ impl LlmProvider for RetryProvider {
                         ));
                     }
                 },
-                _ => None,
+                // Only an HTTP response can carry a `Retry-After`. The variants are listed
+                // instead of matched with `_` so that a new one has to decide here whether it
+                // carries a delay the server asked for.
+                ProviderError::Network { .. }
+                | ProviderError::Timeout { .. }
+                | ProviderError::Auth { .. }
+                | ProviderError::Process { .. }
+                | ProviderError::NestedSession
+                | ProviderError::ResponseTooLarge { .. }
+                | ProviderError::RetryAbandoned { .. }
+                | ProviderError::External { .. }
+                | ProviderError::ResponseContract { .. }
+                | ProviderError::EmptyCompletion { .. }
+                | ProviderError::NoGeneration { .. } => None,
             };
 
             // The effective attempt cap depends on the class of the error that JUST happened,

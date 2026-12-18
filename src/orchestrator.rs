@@ -145,7 +145,7 @@ impl DispatchMode {
     pub(crate) fn preflight_concurrency(&self) -> usize {
         match self {
             DispatchMode::Serial(_) => SERIAL_PREFLIGHT_CONCURRENCY,
-            _ => MAX_PREFLIGHT_CONCURRENCY,
+            DispatchMode::Parallel => MAX_PREFLIGHT_CONCURRENCY,
         }
     }
 
@@ -160,7 +160,9 @@ impl DispatchMode {
     pub(crate) fn primary_probe_order(&self) -> [AgentName; 3] {
         match self {
             DispatchMode::Serial(order) => order.seats(),
-            _ => [AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior],
+            DispatchMode::Parallel => {
+                [AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior]
+            }
         }
     }
 }
@@ -1914,10 +1916,23 @@ fn record_attempt(
             CompletionRecord::from_telemetry(model.to_string(), cap, telemetry)
                 .with_control(control),
         ),
-        // Every other failure, and a timeout: the attempt happened and nothing was measured.
-        Ok(Err(_)) | Err(_) => {
-            records.push(CompletionRecord::new(model.to_string(), cap).with_control(control))
-        }
+        // Every other failure: the attempt happened and nothing was measured. The variants are
+        // listed instead of matched with `_` so that a new `ProviderError` variant stops the
+        // build here and has to decide whether it carries telemetry worth recording.
+        Ok(Err(
+            ProviderError::Http { .. }
+            | ProviderError::Network { .. }
+            | ProviderError::Timeout { .. }
+            | ProviderError::Auth { .. }
+            | ProviderError::Process { .. }
+            | ProviderError::NestedSession
+            | ProviderError::ResponseTooLarge { .. }
+            | ProviderError::RetryAbandoned { .. }
+            | ProviderError::External { .. }
+            | ProviderError::ResponseContract { .. },
+        )) => records.push(CompletionRecord::new(model.to_string(), cap).with_control(control)),
+        // A timeout: the attempt happened and nothing was measured.
+        Err(_) => records.push(CompletionRecord::new(model.to_string(), cap).with_control(control)),
     }
 }
 
@@ -1981,7 +1996,15 @@ fn crate_defect_of(err: ProviderError, agent: AgentName, model: &str) -> Option<
             agent,
             model: model.to_string(),
         }),
-        _ => None,
+        // Listed instead of matched with `_`: a new outcome must decide here whether it is a
+        // defect of this crate.
+        ModelOutcome::Success(..)
+        | ModelOutcome::Schema(..)
+        | ModelOutcome::Transport { .. }
+        | ModelOutcome::MageLocal { .. }
+        | ModelOutcome::OversizedResponse { .. }
+        | ModelOutcome::ExternalFailure { .. }
+        | ModelOutcome::Unexpected(..) => None,
     }
 }
 
