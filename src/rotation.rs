@@ -595,6 +595,7 @@ struct RegistryInner {
     endpoint_down_signalled: bool,
     crate_defect: Option<CrateDefectRecord>,
     condemned_endpoints: BTreeSet<EndpointId>,
+    refused_by_seat: BTreeMap<AgentName, BTreeSet<EndpointId>>,
 }
 
 /// What the registry keeps about a defect of THIS crate, so the run can be aborted from the
@@ -641,6 +642,7 @@ impl LineageRegistry {
                 endpoint_down_signalled: false,
                 crate_defect: None,
                 condemned_endpoints: BTreeSet::new(),
+                refused_by_seat: BTreeMap::new(),
             }),
         }
     }
@@ -725,6 +727,34 @@ impl LineageRegistry {
             .await
             .condemned_endpoints
             .contains(endpoint)
+    }
+
+    /// Records that `seat` saw `endpoint` refuse the account during this run.
+    pub(crate) async fn note_seat_refusal(&self, seat: AgentName, endpoint: EndpointId) {
+        self.lock
+            .lock()
+            .await
+            .refused_by_seat
+            .entry(seat)
+            .or_default()
+            .insert(endpoint);
+    }
+
+    /// The endpoints that refused the account to a seat NOT in `with_verdict`.
+    ///
+    /// O(seats · log E).
+    pub(crate) async fn refused_by_seats_without_verdict(
+        &self,
+        with_verdict: &BTreeSet<AgentName>,
+    ) -> BTreeSet<EndpointId> {
+        self.lock
+            .lock()
+            .await
+            .refused_by_seat
+            .iter()
+            .filter(|(seat, _)| !with_verdict.contains(seat))
+            .flat_map(|(_, endpoints)| endpoints.iter().cloned())
+            .collect()
     }
 
     /// Releases a mage's active slot. Idempotent — releasing an absent agent is a
@@ -2145,6 +2175,37 @@ mod tests {
             ))
             .await
         );
+    }
+
+    // The per-seat record answers "which refusals did a seat WITHOUT a
+    // verdict see" at any moment, whatever order the seats are absorbed in. A seat leaves the answer only once it
+    // produces a verdict.
+    #[tokio::test]
+    async fn a_refusal_counts_until_its_seat_produces_a_verdict() {
+        let a = EndpointId::new("https", "a.example", 443, None);
+        let b = EndpointId::new("https", "b.example", 443, None);
+        let r = LineageRegistry::new(BTreeMap::new());
+        r.note_seat_refusal(AgentName::Caspar, a.clone()).await;
+        r.note_seat_refusal(AgentName::Melchior, b.clone()).await;
+        assert_eq!(
+            r.refused_by_seats_without_verdict(&BTreeSet::new()).await,
+            BTreeSet::from([a.clone(), b.clone()])
+        );
+        assert_eq!(
+            r.refused_by_seats_without_verdict(&BTreeSet::from([AgentName::Caspar]))
+                .await,
+            BTreeSet::from([b])
+        );
+        assert!(
+            r.refused_by_seats_without_verdict(&BTreeSet::from([
+                AgentName::Caspar,
+                AgentName::Melchior
+            ]))
+            .await
+            .is_empty()
+        );
+        // Noting a refusal never condemns a lineage nor the endpoint by itself: that is `register_account_refusal`.
+        assert!(!r.is_endpoint_refused(&a).await);
     }
 
     // ---- Task 3: LineageRegistry (state, in_play, latch, release) ----

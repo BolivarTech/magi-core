@@ -10,7 +10,12 @@
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::sync::Semaphore;
 
 use magi_core::error::ProviderError;
 use magi_core::prelude::*;
@@ -161,14 +166,12 @@ fn all_on_a(beh: Beh) -> (Magi, Arc<ScriptProvider>, [Arc<ScriptProvider>; 3]) {
     (magi, pool_a, [m, b, c])
 }
 
-// The three tests that name the error variant are written here in
-// their first form: `let _err = ...unwrap_err();` plus counts and rotations. The `MagiError::AccountRefused`
-// assertion is added later, where each spot carries the marker
-// comment below.
+// The three tests that name the error variant check the counts and rotations and then the
+// `MagiError::AccountRefused` the run ends with.
 #[tokio::test]
 async fn a_402_everywhere_never_tries_a_candidate_on_the_same_endpoint() {
     let (magi, pool_a, primaries) = all_on_a(Beh::PaymentRequired);
-    let _err = magi
+    let err = magi
         .analyze(&Mode::CodeReview, "content")
         .await
         .unwrap_err();
@@ -183,18 +186,23 @@ async fn a_402_everywhere_never_tries_a_candidate_on_the_same_endpoint() {
     // test pins is `pool_a.calls() == 0` above.
     assert!(primaries.iter().all(|p| p.calls() <= 1));
     assert!(primaries.iter().any(|p| p.calls() == 1));
-    // T5: AccountRefused assertion (Task 5a, Step 1)
+    match err {
+        MagiError::AccountRefused { endpoints, .. } => {
+            assert_eq!(endpoints, vec!["https://a.example:443".to_string()])
+        }
+        other => panic!("expected AccountRefused, got {other:?}"),
+    }
 }
 
 #[tokio::test]
 async fn a_401_everywhere_behaves_like_a_402() {
     let (magi, pool_a, _) = all_on_a(Beh::Unauthorized);
-    let _err = magi
+    let err = magi
         .analyze(&Mode::CodeReview, "content")
         .await
         .unwrap_err();
     assert_eq!(pool_a.calls(), 0);
-    // T5: AccountRefused assertion (Task 5a, Step 1)
+    assert!(matches!(err, MagiError::AccountRefused { .. }), "{err:?}");
 }
 
 #[tokio::test]
@@ -589,9 +597,332 @@ async fn a_real_openai_compatible_402_is_reported_as_account_refused() {
         .with_fallback_pool(FallbackPool::builder().build())
         .build()
         .unwrap();
-    let _err = magi
+    let err = magi
         .analyze(&Mode::CodeReview, "content")
         .await
         .unwrap_err();
-    // T5: AccountRefused assertion (Task 5a, Step 1)
+    assert!(matches!(err, MagiError::AccountRefused { .. }), "{err:?}");
+}
+
+/// Delays every completion of `inner` until `gate` hands it a permit.
+struct Gated {
+    inner: Arc<ScriptProvider>,
+    gate: Arc<Semaphore>,
+}
+
+#[async_trait]
+impl LlmProvider for Gated {
+    async fn complete(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        config: &CompletionConfig,
+    ) -> Result<Completion, ProviderError> {
+        let _p = self.gate.acquire().await;
+        self.inner
+            .complete(system_prompt, user_prompt, config)
+            .await
+    }
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn model(&self) -> &str {
+        self.inner.model()
+    }
+    fn endpoint(&self) -> Option<EndpointId> {
+        self.inner.endpoint()
+    }
+}
+
+/// Opens `gate` with `permits` permits before every completion of `inner`.
+struct OpensGate {
+    inner: Arc<ScriptProvider>,
+    gate: Arc<Semaphore>,
+    permits: usize,
+}
+
+#[async_trait]
+impl LlmProvider for OpensGate {
+    async fn complete(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        config: &CompletionConfig,
+    ) -> Result<Completion, ProviderError> {
+        self.gate.add_permits(self.permits);
+        self.inner
+            .complete(system_prompt, user_prompt, config)
+            .await
+    }
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn model(&self) -> &str {
+        self.inner.model()
+    }
+    fn endpoint(&self) -> Option<EndpointId> {
+        self.inner.endpoint()
+    }
+}
+
+/// PARALLEL, and deterministic without timing: the
+/// two seats that lose the connection on B wait on a gate that only the refused seat's fallback opens, and that
+/// fallback is reached only AFTER the 402 on A was noted for that seat. So the endpoint-down latch can only trip
+/// once the refusal is already recorded, whatever the join order. The refused seat then fails on content too
+/// (its only candidate answers bad JSON), so it ends without a verdict and its refusal decides the error.
+/// The test runs twice: once with the refused seat FIRST in the parallel join order (Melchior) and once LAST
+/// (Caspar). Reading the per-seat refusal only at absorb time made the Caspar case return EndpointDown.
+#[allow(clippy::field_reassign_with_default)]
+#[tokio::test]
+async fn parallel_closing_error_does_not_depend_on_which_seat_saw_the_refusal() {
+    for refused_seat in [AgentName::Melchior, AgentName::Caspar] {
+        let gate = Arc::new(Semaphore::new(0));
+        let gated = |model: &str| {
+            Arc::new(Gated {
+                inner: on(B, model, vec![Beh::Network]),
+                gate: gate.clone(),
+            }) as Arc<dyn LlmProvider>
+        };
+        let refused = on(A, "r-a", vec![Beh::PaymentRequired]) as Arc<dyn LlmProvider>;
+        let opener = Arc::new(OpensGate {
+            inner: ScriptProvider::new("pool-opens", vec![Beh::BadJson]),
+            gate: gate.clone(),
+            permits: 2,
+        }) as Arc<dyn LlmProvider>;
+        let mut cc = ConsensusConfig::default();
+        cc.min_agents = 2;
+        let (first_other, second_other) = match refused_seat {
+            AgentName::Melchior => (AgentName::Balthasar, AgentName::Caspar),
+            _ => (AgentName::Melchior, AgentName::Balthasar),
+        };
+        let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+            .with_agent(refused_seat, refused, Lineage::new("deepseek"))
+            .with_agent(first_other, gated("g1-b"), Lineage::new("alibaba"))
+            .with_agent(second_other, gated("g2-b"), Lineage::new("moonshot"))
+            .with_fallback_pool(
+                FallbackPool::builder()
+                    .push(opener, Lineage::new("zhipu"))
+                    .max_rotations(1)
+                    .build(),
+            )
+            .with_consensus_config(cc)
+            .with_dispatch_mode(DispatchMode::Parallel)
+            .build()
+            .unwrap();
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            magi.analyze(&Mode::CodeReview, "content"),
+        )
+        .await
+        .expect("the gate opens once the refused seat reaches its fallback")
+        .unwrap_err();
+        match err {
+            MagiError::AccountRefused {
+                endpoints,
+                lineages,
+                succeeded,
+                required,
+                partial,
+                ..
+            } => {
+                assert_eq!(
+                    endpoints,
+                    vec!["https://a.example:443".to_string()],
+                    "{refused_seat:?}"
+                );
+                assert_eq!(
+                    lineages,
+                    vec![Lineage::new("alibaba"), Lineage::new("moonshot")],
+                    "{refused_seat:?}"
+                );
+                assert_eq!((succeeded, required), (0, 2), "{refused_seat:?}");
+                assert!(
+                    partial.not_dispatched.is_empty(),
+                    "parallel dispatches every seat"
+                );
+            }
+            other => panic!("{refused_seat:?}: expected AccountRefused, got {other:?}"),
+        }
+    }
+}
+
+/// Serial and ordered on purpose: Caspar and Balthasar trip the endpoint-down latch first, Melchior's
+/// refusal arrives last, and `min_agents = 1` keeps the early quorum cut from firing before it. In parallel the
+/// moment the latch is read would depend on task scheduling, and a test that may race is not a test.
+#[allow(clippy::field_reassign_with_default)]
+#[tokio::test]
+async fn account_refused_outranks_endpoint_down() {
+    // Review Focus 5
+    let mut cc = ConsensusConfig::default();
+    cc.min_agents = 1;
+    let order =
+        SerialOrder::new([AgentName::Caspar, AgentName::Balthasar, AgentName::Melchior]).unwrap();
+    let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            on(A, "m-a", vec![Beh::PaymentRequired]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            on(B, "b-b", vec![Beh::Network]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            on(B, "c-b", vec![Beh::Network]),
+            Lineage::new("deepseek"),
+        )
+        .with_fallback_pool(FallbackPool::builder().build())
+        .with_consensus_config(cc)
+        .with_dispatch_mode(DispatchMode::Serial(order))
+        .build()
+        .unwrap();
+    let err = magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MagiError::AccountRefused { .. }), "{err:?}");
+}
+
+/// Pins the MID-RUN suppression, not only the closing classification.
+/// Serial, default order, `min_agents = 2`. Caspar is refused on A and rotates to `pool-b` (B, Network): one
+/// connection lineage. Melchior fails Network on B: the second one, so the endpoint-down latch fires, and with
+/// Balthasar still pending the quorum is already unreachable (0 + 1 < 2). That is the moment the mid-run
+/// endpoint-down abort would fire; with a refusal recorded it must not, and the closure reports the refusal.
+/// Both exits name Balthasar as not dispatched, so the variant is what tells them apart.
+#[allow(clippy::field_reassign_with_default)]
+#[tokio::test]
+async fn serial_refusal_suppresses_a_mid_run_endpoint_down() {
+    let mut cc = ConsensusConfig::default();
+    cc.min_agents = 2;
+    let c = on(A, "c-a", vec![Beh::PaymentRequired]);
+    let m = on(B, "m-b", vec![Beh::Network]);
+    let b = on(B, "b-b", vec![Beh::Ok]);
+    let pool_b = on(B, "pool-b", vec![Beh::Network]);
+    let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(AgentName::Caspar, c.clone(), Lineage::new("deepseek"))
+        .with_agent(AgentName::Melchior, m.clone(), Lineage::new("alibaba"))
+        .with_agent(AgentName::Balthasar, b.clone(), Lineage::new("moonshot"))
+        .with_fallback_pool(
+            FallbackPool::builder()
+                .push(pool_b.clone(), Lineage::new("zhipu"))
+                .max_rotations(2)
+                .build(),
+        )
+        .with_consensus_config(cc)
+        .with_dispatch_mode(DispatchMode::Serial(SerialOrder::default()))
+        .build()
+        .unwrap();
+    let result = magi.analyze(&Mode::CodeReview, "content").await;
+    // `pool_b` is called once: Caspar's
+    // `Network` on it condemns lineage `zhipu` run-wide (filter condition 3), so Melchior,
+    // after its own `Network` on B, finds no candidate and never calls it. A per-seat rule would give
+    // (1, 2, 1, 0).
+    assert_eq!(
+        (c.calls(), pool_b.calls(), m.calls(), b.calls()),
+        (1, 1, 1, 0)
+    );
+    match result.unwrap_err() {
+        // the outranked endpoint-down
+        // lineages travel in the error (sorted, as `EndpointDown::lineages`), with the quorum progress.
+        MagiError::AccountRefused {
+            endpoints,
+            lineages,
+            succeeded,
+            required,
+            partial,
+            ..
+        } => {
+            assert_eq!(endpoints, vec!["https://a.example:443".to_string()]);
+            assert_eq!(
+                lineages,
+                vec![Lineage::new("alibaba"), Lineage::new("zhipu")]
+            );
+            assert_eq!((succeeded, required), (0, 2));
+            assert_eq!(
+                partial.not_dispatched,
+                BTreeSet::from([AgentName::Balthasar])
+            );
+        }
+        other => panic!("expected AccountRefused, got {other:?}"),
+    }
+}
+
+/// Serial, default order, `min_agents = 2`. Caspar is
+/// refused on A and recovers on `pool-b` (B), which answers its first call with a verdict and every later call with
+/// bad JSON, so whichever seat rotates into it afterwards still fails on content. Melchior and Balthasar fail on
+/// content on B and never see A. The quorum falls (1 + 0 < 2) for content reasons only: the error must be
+/// `InsufficientAgents`, not an account refusal that would send the operator to top up credits.
+#[allow(clippy::field_reassign_with_default)]
+#[tokio::test]
+async fn a_recovered_refusal_does_not_name_the_account_when_the_quorum_fails_for_other_reasons() {
+    let mut cc = ConsensusConfig::default();
+    cc.min_agents = 2;
+    let c = on(A, "c-a", vec![Beh::PaymentRequired]);
+    let m = on(B, "m-b", vec![Beh::BadJson]);
+    let b = on(B, "b-b", vec![Beh::BadJson]);
+    let pool_b = on(B, "pool-b", vec![Beh::Ok, Beh::BadJson]);
+    let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(AgentName::Caspar, c.clone(), Lineage::new("deepseek"))
+        .with_agent(AgentName::Melchior, m.clone(), Lineage::new("alibaba"))
+        .with_agent(AgentName::Balthasar, b.clone(), Lineage::new("moonshot"))
+        .with_fallback_pool(
+            FallbackPool::builder()
+                .push(pool_b.clone(), Lineage::new("zhipu"))
+                .max_rotations(1)
+                .build(),
+        )
+        .with_consensus_config(cc)
+        .with_dispatch_mode(DispatchMode::Serial(SerialOrder::default()))
+        .build()
+        .unwrap();
+    let result = magi.analyze(&Mode::CodeReview, "content").await;
+    assert_eq!(c.calls(), 1, "Caspar's primary is refused once");
+    assert!(pool_b.calls() >= 1, "Caspar recovered on B");
+    match result.unwrap_err() {
+        MagiError::InsufficientAgents {
+            succeeded,
+            required,
+            partial,
+            ..
+        } => {
+            assert_eq!(
+                (succeeded, required),
+                (1, 2),
+                "Caspar's recovered verdict is the one success"
+            );
+            assert!(partial.not_dispatched.is_empty(), "{partial:?}");
+        }
+        other => panic!("expected InsufficientAgents, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn crate_defect_outranks_account_refused() {
+    // Review Focus 5
+    let magi = MagiBuilder::new(on(A, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            on(A, "m-a", vec![Beh::NoGeneration]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            on(A, "b-a", vec![Beh::PaymentRequired]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            on(A, "c-a", vec![Beh::PaymentRequired]),
+            Lineage::new("deepseek"),
+        )
+        .with_fallback_pool(FallbackPool::builder().build())
+        .build()
+        .unwrap();
+    let err = magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MagiError::CrateDefect { .. }), "{err:?}");
 }

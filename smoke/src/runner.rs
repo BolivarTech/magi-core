@@ -2254,6 +2254,39 @@ mod tests {
         assert_eq!(classify_error(&err), ErrorClass::Environment);
     }
 
+    /// A backend that refuses the account (HTTP 402 out of credits) is the world, not the
+    /// crate: built against a local stub that answers `402` to everything, with an empty pool
+    /// so the run takes the rotating path that reports the refusal.
+    #[tokio::test]
+    async fn an_account_refusal_is_an_environment_failure() {
+        let stub = crate::testkit::stub_that_answers_status(402).await;
+        let mk = |model: &str| -> Arc<dyn LlmProvider> {
+            Arc::new(
+                OpenAiCompatibleProvider::with_dialect(
+                    stub.url(),
+                    model,
+                    None,
+                    Dialect::MaxTokens,
+                    DEFAULT_CLIENT_TIMEOUT,
+                )
+                .expect("the stub URL is valid"),
+            )
+        };
+        let magi = MagiBuilder::new(mk("d"))
+            .with_agent(AgentName::Melchior, mk("m"), Lineage::new("alibaba"))
+            .with_agent(AgentName::Balthasar, mk("b"), Lineage::new("moonshot"))
+            .with_agent(AgentName::Caspar, mk("c"), Lineage::new("deepseek"))
+            .with_fallback_pool(FallbackPool::builder().build())
+            .build()
+            .unwrap();
+        let err = magi
+            .analyze(&Mode::CodeReview, "fn main() {}")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MagiError::AccountRefused { .. }), "{err:?}");
+        assert_eq!(classify_error(&err), ErrorClass::Environment);
+    }
+
     #[test]
     fn everything_else_is_the_crate_s_own_failure() {
         // The other side of the same split, and the DEFAULT for a variant added

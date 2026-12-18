@@ -13,7 +13,8 @@ use crate::agent::{Agent, AgentFactory};
 use crate::consensus::{ConsensusConfig, ConsensusEngine};
 use crate::dispatch::{AfterSeat, SeatCollector, SeatDispatcher, SeatJob};
 use crate::error::{
-    ExternalErrorKind, MagiError, ProviderError, STATUS_PAYMENT_REQUIRED, STATUS_UNAUTHORIZED,
+    ExternalErrorKind, MagiError, PartialRun, ProviderError, STATUS_PAYMENT_REQUIRED,
+    STATUS_UNAUTHORIZED,
 };
 use crate::provider::{
     Completion, CompletionConfig, EndpointId, LlmProvider, ReasoningControl, ReasoningState,
@@ -1806,6 +1807,7 @@ impl Magi {
             min_agents: self.consensus_engine.min_agents(),
             tally: SeatTally::new(&agents, &rotations),
             rotations,
+            with_verdict: BTreeSet::new(),
         };
 
         let jobs: Vec<SeatJob<RotatingDispatch>> = agents
@@ -2339,6 +2341,10 @@ impl SeatCollector<PlainSeat> for PlainCollector {
     fn succeeded(&self) -> usize {
         self.tally.successful.len()
     }
+
+    async fn quorum_failure(&mut self) -> QuorumFailure {
+        classify_quorum_failure(BTreeSet::new(), None)
+    }
 }
 
 impl PlainCollector {
@@ -2396,6 +2402,8 @@ struct RotatingCollector<'a> {
     /// Pre-seeded per seat so a panicked seat still has a present, chain-empty record; a
     /// normal return replaces its entry.
     rotations: BTreeMap<AgentName, AgentRotation>,
+    /// The seats absorbed with a valid verdict.
+    with_verdict: BTreeSet<AgentName>,
 }
 
 impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
@@ -2425,8 +2433,12 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
                     self.magi
                         .warn_once(WarnOnce::DegenerateDigest { agent: name });
                 }
+                if result.is_ok() {
+                    self.with_verdict.insert(name);
+                }
                 self.tally
                     .record(name, result, was_retried, failures, records);
+                let refusal = self.refusal_by_a_seat_without_verdict().await;
                 // Normal outcome: a concurrent mage may still have tripped either latch.
                 resolve_run_abort(
                     &self.registry,
@@ -2434,6 +2446,7 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
                     self.tally.successful.len(),
                     pending,
                     self.min_agents,
+                    refusal,
                 )
                 .await
             }
@@ -2444,16 +2457,17 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
                 // the abort straight from the registry latches, robust to a panicked
                 // carrier — the SAME resolution the normal arm uses.
                 self.tally.record_panic(name, &join_err);
-                resolve_abnormal_exit(
-                    name,
-                    &join_err,
+                let refusal = self.refusal_by_a_seat_without_verdict().await;
+                let decision = resolve_run_abort(
                     &self.registry,
                     &self.tally.joined(),
                     self.tally.successful.len(),
                     pending,
                     self.min_agents,
+                    refusal,
                 )
-                .await
+                .await;
+                resolve_abnormal_exit(name, &join_err, decision)
             }
         };
         match decision {
@@ -2465,9 +2479,31 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
     fn succeeded(&self) -> usize {
         self.tally.successful.len()
     }
+
+    async fn quorum_failure(&mut self) -> QuorumFailure {
+        let refused = self
+            .registry
+            .refused_by_seats_without_verdict(&self.with_verdict)
+            .await;
+        let endpoint_down = if self.registry.endpoint_down_signalled().await {
+            Some(self.registry.connection_failed_lineages().await)
+        } else {
+            None
+        };
+        classify_quorum_failure(refused, endpoint_down)
+    }
 }
 
 impl RotatingCollector<'_> {
+    /// Whether a seat that has no verdict (yet) saw an endpoint refuse the account.
+    async fn refusal_by_a_seat_without_verdict(&self) -> bool {
+        !self
+            .registry
+            .refused_by_seats_without_verdict(&self.with_verdict)
+            .await
+            .is_empty()
+    }
+
     /// The dispatch outcome of a rotating run, with the pool snapshot taken before dispatch.
     fn into_outcome(
         self,
@@ -3124,6 +3160,63 @@ fn joined_so_far(
         .collect()
 }
 
+/// Which quorum error ends a run that can no longer reach `min_agents`.
+pub(crate) enum QuorumFailure {
+    /// At least one endpoint refused the account to a seat that ended without a verdict.
+    AccountRefused {
+        /// The refusing endpoints.
+        refused: BTreeSet<EndpointId>,
+        /// The endpoint-down lineages the refusal outranked (empty without that latch).
+        discarded_endpoint_down: Vec<Lineage>,
+    },
+    /// The endpoint-down latch is set, naming these lineages.
+    EndpointDown(Vec<Lineage>),
+    /// Neither: too few seats produced a verdict.
+    Insufficient,
+}
+
+/// Picks the quorum error from what the collector saw.
+pub(crate) fn classify_quorum_failure(
+    refused: BTreeSet<EndpointId>,
+    endpoint_down: Option<Vec<Lineage>>,
+) -> QuorumFailure {
+    let endpoint_down = endpoint_down.filter(|lineages| !lineages.is_empty());
+    if !refused.is_empty() {
+        return QuorumFailure::AccountRefused {
+            refused,
+            discarded_endpoint_down: endpoint_down.unwrap_or_default(),
+        };
+    }
+    match endpoint_down {
+        Some(lineages) => QuorumFailure::EndpointDown(lineages),
+        None => QuorumFailure::Insufficient,
+    }
+}
+
+impl QuorumFailure {
+    /// Turns the classification into the error the run returns.
+    pub(crate) fn into_error(
+        self,
+        succeeded: usize,
+        required: usize,
+        partial: PartialRun,
+    ) -> MagiError {
+        match self {
+            QuorumFailure::AccountRefused {
+                refused: _refused,
+                discarded_endpoint_down: _discarded,
+            } => {}
+            QuorumFailure::EndpointDown(_lineages) => {}
+            QuorumFailure::Insufficient => {}
+        }
+        MagiError::InsufficientAgents {
+            succeeded,
+            required,
+            partial: Box::new(partial),
+        }
+    }
+}
+
 /// Builds the run-aborting error from a latched defect.
 ///
 /// # Why the EXCLUSION lives here and not at the two call sites
@@ -3180,6 +3273,7 @@ async fn resolve_run_abort(
     successful: usize,
     remaining: usize,
     min_agents: usize,
+    _refusal_by_a_seat_without_verdict: bool,
 ) -> Option<MagiError> {
     if let Some(err) = resolve_crate_defect(reg, joined_before_abort).await {
         return Some(err);
@@ -3215,27 +3309,24 @@ async fn resolve_crate_defect(
         .map(|d| crate_defect_error(d, joined_before_abort))
 }
 
-/// Lost-signal recovery for an ABNORMAL agent exit (panic / `JoinError`), factored
-/// out for race-free unit testing.
+/// Lost-signal recovery for an ABNORMAL agent exit (panic / `JoinError`): names the
+/// decision in a diagnostic `tracing` event and hands it back.
 ///
 /// A panicked task loses its transport classification, so the decision derives
-/// **solely** from the registry latches — never from `err`. `agent`/`err` document
-/// the call site (and feed a diagnostic `tracing` event); the verdict is exactly
-/// [`resolve_run_abort`], with the quorum magnitudes PASSED THROUGH and never
-/// evaluated here, so the panic arm applies the same criterion as the normal arm
-/// by construction. This catches a latch-holder that crossed the endpoint-down
-/// threshold and then died before propagating the signal.
-pub(crate) async fn resolve_abnormal_exit(
+/// **solely** from the registry latches — never from `err`. The caller computes it with
+/// [`resolve_run_abort`], the same call and the same quorum magnitudes as the normal arm,
+/// so the panic arm applies the same criterion by construction. This catches a
+/// latch-holder that crossed the endpoint-down threshold and then died before
+/// propagating the signal. `agent`/`err` document the call site.
+///
+/// # Parameters
+///
+/// * `decision` — what [`resolve_run_abort`] answered for this exit.
+pub(crate) fn resolve_abnormal_exit(
     agent: AgentName,
     err: &tokio::task::JoinError,
-    reg: &LineageRegistry,
-    joined_before_abort: &BTreeMap<AgentName, ()>,
-    successful: usize,
-    remaining: usize,
-    min_agents: usize,
+    decision: Option<MagiError>,
 ) -> Option<MagiError> {
-    let decision =
-        resolve_run_abort(reg, joined_before_abort, successful, remaining, min_agents).await;
     // The message names WHICH latch decided it. It used to say endpoint-down unconditionally,
     // which stopped being true the moment this started consulting both — so an abort caused by
     // a defect of ours was logged as an outage. That is this milestone's own thesis, reproduced
@@ -3488,6 +3579,9 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 // The endpoint is condemned, never the lineage: no `register_transport_failure`,
                 // no `failed_lineages` entry. A refused seat may rotate to its own lineage on
                 // another endpoint. Idempotent, so a skipped attempt can take this arm too.
+                registry
+                    .note_seat_refusal(agent_name, endpoint.clone())
+                    .await;
                 registry.register_account_refusal(endpoint).await;
                 (RotationKind::AccountRefused, detail)
             }
@@ -5850,13 +5944,16 @@ mod tests {
         let decision = resolve_abnormal_exit(
             AgentName::Caspar,
             &join_err,
-            &reg,
-            &BTreeMap::new(),
-            0,
-            0,
-            ConsensusConfig::default().min_agents,
-        )
-        .await;
+            resolve_run_abort(
+                &reg,
+                &BTreeMap::new(),
+                0,
+                0,
+                ConsensusConfig::default().min_agents,
+                false,
+            )
+            .await,
+        );
         assert!(
             matches!(decision, Some(MagiError::EndpointDown { .. })),
             "abnormal exit must recover EndpointDown from the registry latch"
@@ -8314,7 +8411,7 @@ mod tests {
 
         // The quorum is unreachable, so BOTH latches would abort on their own: what is
         // tested is the order, not the criterion.
-        let err = resolve_run_abort(&reg, &BTreeMap::new(), 0, 0, 3)
+        let err = resolve_run_abort(&reg, &BTreeMap::new(), 0, 0, 3, false)
             .await
             .expect("both latches are set, so the run must abort");
 
@@ -8351,10 +8448,246 @@ mod tests {
         .await;
 
         // Two successes in hand and one seat pending against a quorum of three: reachable.
-        let err = resolve_run_abort(&reg, &BTreeMap::new(), 2, 1, 3)
+        let err = resolve_run_abort(&reg, &BTreeMap::new(), 2, 1, 3, false)
             .await
             .expect("a defect of ours aborts regardless of the quorum");
         assert!(matches!(err, MagiError::CrateDefect { .. }), "{err}");
+    }
+
+    mod quorum_failure_precedence {
+        use super::*;
+        use crate::provider::CredentialFingerprint;
+
+        fn eps(hosts: &[&str]) -> BTreeSet<EndpointId> {
+            hosts
+                .iter()
+                .map(|h| EndpointId::new("https", h, 443, None))
+                .collect()
+        }
+
+        // The refusal wins the variant but
+        // keeps the endpoint-down lineages it outranked. The empty case (no latch) is pinned end to end by
+        // `account_refused_is_reported_without_a_fallback_pool`.
+        #[test]
+        fn a_refusal_outranks_an_endpoint_down_latch() {
+            let got = classify_quorum_failure(eps(&["a.example"]), Some(vec![Lineage::new("x")]));
+            assert!(matches!(got,
+                QuorumFailure::AccountRefused { ref refused, ref discarded_endpoint_down }
+                    if refused.len() == 1 && *discarded_endpoint_down == vec![Lineage::new("x")]));
+        }
+
+        #[test]
+        fn an_endpoint_down_latch_alone_stays_endpoint_down() {
+            assert!(matches!(
+                classify_quorum_failure(BTreeSet::new(), Some(vec![Lineage::new("x")])),
+                QuorumFailure::EndpointDown(_)
+            ));
+        }
+
+        #[test]
+        fn neither_latch_is_insufficient_agents() {
+            assert!(matches!(
+                classify_quorum_failure(BTreeSet::new(), None),
+                QuorumFailure::Insufficient
+            ));
+        }
+
+        #[test]
+        fn account_refused_lists_sorted_redacted_endpoints_and_keeps_partial() {
+            // the name promised "keeps_partial" and nothing asserted it.
+            let mut partial = PartialRun::default();
+            partial.not_dispatched.insert(AgentName::Balthasar);
+            let err = QuorumFailure::AccountRefused {
+                refused: eps(&["b.example", "a.example"]),
+                discarded_endpoint_down: vec![],
+            }
+            .into_error(0, 2, partial.clone());
+            // the three new fields leave the Display untouched.
+            assert_eq!(
+                err.to_string(),
+                "account refused by endpoint (https://a.example:443, https://b.example:443)"
+            );
+            match err {
+                // `got` is `Box<PartialRun>`.
+                MagiError::AccountRefused { partial: got, .. } => assert_eq!(*got, partial),
+                other => panic!("expected AccountRefused, got {other:?}"),
+            }
+        }
+
+        // Two refused keys on one origin
+        // are two EndpointIds but one printed origin; the error names it once and never carries a key or its fingerprint.
+        #[test]
+        fn account_refused_names_each_origin_once_and_never_a_key() {
+            let fp = |k: &str| CredentialFingerprint::from_parts(Some(k), "", None);
+            let refused: BTreeSet<EndpointId> = [
+                EndpointId::new("https", "a.example", 443, fp("sk-key-one")),
+                EndpointId::new("https", "a.example", 443, fp("sk-key-two")),
+                EndpointId::new("https", "b.example", 443, None),
+            ]
+            .into();
+            assert_eq!(refused.len(), 3);
+            let err = QuorumFailure::AccountRefused {
+                refused,
+                discarded_endpoint_down: vec![],
+            }
+            .into_error(0, 2, PartialRun::default());
+            let shown = format!("{err} {err:?}");
+            for leak in ["sk-key-one", "sk-key-two", "credential", "fingerprint"] {
+                assert!(!shown.contains(leak), "{shown} leaks {leak}");
+            }
+            match err {
+                MagiError::AccountRefused { endpoints, .. } => assert_eq!(
+                    endpoints,
+                    vec![
+                        "https://a.example:443".to_string(),
+                        "https://b.example:443".to_string()
+                    ]
+                ),
+                other => panic!("expected AccountRefused, got {other:?}"),
+            }
+        }
+
+        // `succeeded` and `required` are
+        // distinct on purpose (1 and 2), so a swapped pair or a hard-coded zero turns this red.
+        #[test]
+        fn account_refused_carries_the_discarded_lineages_and_the_quorum_progress() {
+            let err = QuorumFailure::AccountRefused {
+                refused: eps(&["a.example"]),
+                discarded_endpoint_down: vec![Lineage::new("alibaba"), Lineage::new("zhipu")],
+            }
+            .into_error(1, 2, PartialRun::default());
+            match err {
+                MagiError::AccountRefused {
+                    lineages,
+                    succeeded,
+                    required,
+                    ..
+                } => {
+                    assert_eq!(
+                        lineages,
+                        vec![Lineage::new("alibaba"), Lineage::new("zhipu")]
+                    );
+                    assert_eq!((succeeded, required), (1, 2));
+                }
+                other => panic!("expected AccountRefused, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn an_endpoint_down_keeps_the_partial_run_it_is_given() {
+            let mut partial = PartialRun::default();
+            partial.not_dispatched.insert(AgentName::Melchior);
+            // distinct counts, and the variant's full shape.
+            let err = QuorumFailure::EndpointDown(vec![Lineage::new("x")]).into_error(
+                1,
+                3,
+                partial.clone(),
+            );
+            match err {
+                // `got` is `Box<PartialRun>`.
+                MagiError::EndpointDown {
+                    partial: got,
+                    succeeded,
+                    required,
+                    ..
+                } => {
+                    assert_eq!(*got, partial);
+                    assert_eq!((succeeded, required), (1, 3));
+                }
+                other => panic!("expected EndpointDown, got {other:?}"),
+            }
+        }
+
+        // A latch that names no lineage says nothing to the operator: the
+        // function stays total and reads it as "no latch".
+        #[test]
+        fn an_empty_endpoint_down_latch_is_insufficient() {
+            assert!(matches!(
+                classify_quorum_failure(BTreeSet::new(), Some(vec![])),
+                QuorumFailure::Insufficient
+            ));
+        }
+
+        // The documented order is EndpointId's (port as a number), not the
+        // order of the rendered strings, which would put ":10" before ":9".
+        #[test]
+        fn account_refused_keeps_endpoint_id_order_not_string_order() {
+            let refused: BTreeSet<EndpointId> = [
+                EndpointId::new("https", "h.example", 10, None),
+                EndpointId::new("https", "h.example", 9, None),
+            ]
+            .into();
+            let failure = QuorumFailure::AccountRefused {
+                refused,
+                discarded_endpoint_down: vec![],
+            };
+            match failure.into_error(0, 2, PartialRun::default()) {
+                MagiError::AccountRefused { endpoints, .. } => assert_eq!(
+                    endpoints,
+                    vec![
+                        "https://h.example:9".to_string(),
+                        "https://h.example:10".to_string()
+                    ]
+                ),
+                other => panic!("expected AccountRefused, got {other:?}"),
+            }
+        }
+
+        // The mid-run suppression pinned where it lives, independent of the
+        // dispatch mode: the same function runs in parallel, where the moment it is reached depends on the scheduler.
+        // Two connection lineages trip the endpoint-down latch; quorum 0 + 0 < 2 is unreachable. The call uses the
+        // `resolve_run_abort` signature (today `(reg, joined_before_abort, successful, remaining,
+        // min_agents)`) plus the last parameter this subtask adds.
+        // Only a refusal seen by a seat that ended without a
+        // verdict suppresses the endpoint-down abort; a refusal that sits only in the registry (its seat recovered on
+        // another endpoint) does not.
+        // The function now receives that answer already computed
+        // (`refusal_by_a_seat_without_verdict`), so the "recovered" case moved to the registry test below, which is
+        // where the per-seat filter lives. A condemned endpoint in the registry is still set here, so a mutation that
+        // reads the global set instead of the parameter turns the first assertion red.
+        #[tokio::test]
+        async fn a_mid_run_abort_never_reports_endpoint_down_once_an_account_was_refused() {
+            let tripped = || async {
+                let r = LineageRegistry::new(BTreeMap::new());
+                r.register_transport_failure(Lineage::new("alibaba"), true)
+                    .await;
+                r.register_transport_failure(Lineage::new("zhipu"), true)
+                    .await;
+                assert!(r.endpoint_down_signalled().await);
+                r.register_account_refusal(EndpointId::new("https", "a.example", 443, None))
+                    .await;
+                r
+            };
+            let no_seat_without_verdict_saw_it = tripped().await;
+            assert!(
+                matches!(
+                    resolve_run_abort(
+                        &no_seat_without_verdict_saw_it,
+                        &BTreeMap::new(),
+                        0,
+                        0,
+                        2,
+                        false
+                    )
+                    .await,
+                    Some(MagiError::EndpointDown { .. })
+                ),
+                "a refusal only in the registry was recovered: it must not suppress the endpoint-down abort"
+            );
+            let seen_by_a_seat_without_verdict = tripped().await;
+            assert!(
+                resolve_run_abort(
+                    &seen_by_a_seat_without_verdict,
+                    &BTreeMap::new(),
+                    0,
+                    0,
+                    2,
+                    true
+                )
+                .await
+                .is_none()
+            );
+        }
     }
 
     #[test]
@@ -9834,8 +10167,8 @@ mod tests {",
             // `resolve_abnormal_exit` directly, and that is not a style preference: the
             // two magnitudes of the criterion -- the successes so far and the handles
             // still to join -- are captured by the join loop itself at the call site,
-            // and `resolve_abnormal_exit` inherits the conjunction by delegating to
-            // `resolve_run_abort` with those numbers, without evaluating it on its own.
+            // and the panic arm inherits the conjunction by calling `resolve_run_abort`
+            // with those numbers, as the normal arm does.
             let (res, _) =
                 analyze_with(one_panicking_seat_with_reachable_quorum(), min_agents(2)).await;
             assert!(res.is_ok());

@@ -18,7 +18,7 @@ use std::pin::Pin;
 use tokio::task::{AbortHandle, JoinError};
 
 use crate::error::{MagiError, PartialRun};
-use crate::orchestrator::{DispatchMode, SerialOrder, quorum_reachable};
+use crate::orchestrator::{DispatchMode, QuorumFailure, SerialOrder, quorum_reachable};
 use crate::schema::AgentName;
 
 #[cfg(test)]
@@ -68,6 +68,9 @@ pub(crate) trait SeatCollector<T> {
 
     /// Seats that produced a valid verdict so far.
     fn succeeded(&self) -> usize;
+
+    /// What the collector saw that decides WHICH quorum error ends the run.
+    fn quorum_failure(&mut self) -> impl Future<Output = QuorumFailure> + Send;
 }
 
 /// Why a run stopped with an error instead of returning its verdicts.
@@ -195,16 +198,16 @@ impl<'a> SeatDispatcher<'a> {
             },
             None => return Ok(()),
         };
+        let failure = match cut.stop {
+            Stop::Abort(err) => Err(err),
+            Stop::QuorumUnreachable => Ok(collector.quorum_failure().await),
+        };
         let partial = PartialRun {
             not_dispatched: cut.not_dispatched,
         };
-        Err(match cut.stop {
-            Stop::Abort(err) => err.with_partial(partial),
-            Stop::QuorumUnreachable => MagiError::InsufficientAgents {
-                succeeded: collector.succeeded(),
-                required: self.min_agents,
-                partial: Box::new(partial),
-            },
+        Err(match failure {
+            Err(err) => err.with_partial(partial),
+            Ok(failure) => failure.into_error(collector.succeeded(), self.min_agents, partial),
         })
     }
 

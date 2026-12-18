@@ -13,7 +13,7 @@ use async_trait::async_trait;
 
 use super::{AfterSeat, SeatCollector, SeatDispatcher, SeatJob};
 use crate::error::{MagiError, PartialRun, ProviderError};
-use crate::orchestrator::{DispatchMode, Magi, MagiBuilder, SerialOrder};
+use crate::orchestrator::{DispatchMode, Magi, MagiBuilder, QuorumFailure, SerialOrder};
 use crate::provider::{Completion, CompletionConfig, LlmProvider};
 use crate::rotation::{FallbackPool, Lineage, ProviderProbe};
 use crate::schema::{AgentName, Mode};
@@ -1496,6 +1496,9 @@ impl SeatCollector<bool> for AbortFirst {
     }
     fn succeeded(&self) -> usize {
         0
+    }
+    async fn quorum_failure(&mut self) -> QuorumFailure {
+        QuorumFailure::Insufficient
     }
 }
 

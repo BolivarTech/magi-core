@@ -981,6 +981,65 @@ pub async fn stub_that_holds_no_model() -> NotFoundStub {
     NotFoundStub { addr }
 }
 
+/// A stub that answers one fixed HTTP status to everything; see [`stub_that_answers_status`].
+pub struct StatusStub {
+    addr: std::net::SocketAddr,
+}
+
+impl StatusStub {
+    /// The base URL a client should send requests to.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+/// Binds on an ephemeral port and answers `status` to everything, with the JSON body
+/// `{"error":"stub"}`.
+///
+/// It is the shape of a backend that refuses every request the same way, such as an account
+/// out of credits (`402`).
+///
+/// # Panics
+///
+/// Panics if the ephemeral port cannot be bound, or if `status` is not a valid HTTP status.
+/// Acceptable here: this is `#[cfg(test)]`-only fixture setup, and a setup failure should
+/// stop the test immediately.
+pub async fn stub_that_answers_status(status: u16) -> StatusStub {
+    let code = hyper::StatusCode::from_u16(status).expect("a valid HTTP status");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind status stub");
+    let addr = listener.local_addr().expect("status stub local address");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            tokio::spawn(async move {
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let svc = hyper::service::service_fn(
+                    move |req: hyper::Request<hyper::body::Incoming>| async move {
+                        let _ = http_body_util::BodyExt::collect(req.into_body()).await;
+                        let mut resp = hyper::Response::new(http_body_util::Full::new(
+                            hyper::body::Bytes::from_static(b"{\"error\":\"stub\"}"),
+                        ));
+                        *resp.status_mut() = code;
+                        resp.headers_mut().insert(
+                            hyper::header::CONTENT_TYPE,
+                            hyper::header::HeaderValue::from_static("application/json"),
+                        );
+                        Ok::<_, std::convert::Infallible>(resp)
+                    },
+                );
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, svc)
+                    .await;
+            });
+        }
+    });
+    StatusStub { addr }
+}
+
 /// Runs the REAL preflight, end to end, with `break_proxy = true` — proves
 /// `S20`: a broken proxy is reported as "cannot test", never as a scenario
 /// failure.

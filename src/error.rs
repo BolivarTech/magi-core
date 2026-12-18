@@ -1221,6 +1221,29 @@ pub enum MagiError {
         partial: Box<PartialRun>,
     },
 
+    /// The quorum became unreachable and at least one endpoint refused the account (HTTP 401/402).
+    #[error("account refused by endpoint ({})", .endpoints.join(", "))]
+    #[non_exhaustive]
+    AccountRefused {
+        /// Every refusing endpoint, as `EndpointId`'s redacted display, in `EndpointId` order:
+        /// scheme, then host, then port as a number (so `:9` comes before `:10`). Each origin once: two
+        /// refused keys on one origin print the same text and are listed once. Never a key or its fingerprint.
+        endpoints: Vec<String>,
+        /// The lineages whose connection failures had also tripped the endpoint-down condition, which the
+        /// account refusal outranked. Same type and order as `EndpointDown::lineages`. Empty when no
+        /// endpoint-down condition was set. Read it before acting on the refusal: a non-empty list is a
+        /// second, independent cause (lost connections) that topping up the account will not clear.
+        lineages: Vec<crate::rotation::Lineage>,
+        /// Seats that produced a valid verdict before the run stopped (as in `InsufficientAgents`).
+        succeeded: usize,
+        /// The effective `min_agents` the run needed (as in `InsufficientAgents`).
+        required: usize,
+        /// What each seat had done when the run stopped. A hint, not a census (see `PartialRun`).
+        // boxed like the other three variants: the four maps would
+        // push `MagiError` past clippy's `result_large_err` threshold if `PartialRun` sat inline.
+        partial: Box<PartialRun>,
+    },
+
     /// A defect in **this crate**, detected at run time. Aborts the run.
     ///
     /// # Why this is not a `failed_agents` entry
@@ -1367,6 +1390,7 @@ impl MagiError {
             | MagiError::InvalidInput { .. }
             | MagiError::SkippedByComplexityGate { .. }
             | MagiError::Io(_)
+            | MagiError::AccountRefused { .. }
             | MagiError::PromptContract { .. } => {}
         }
         self
@@ -2733,6 +2757,22 @@ mod tests {
             matches!(other, MagiError::InvalidInput { .. }),
             "any other variant comes back untouched"
         );
+    }
+
+    #[test]
+    fn with_partial_also_fills_account_refused() {
+        let mut partial = PartialRun::default();
+        partial.not_dispatched.insert(AgentName::Caspar);
+        // the literal names the five fields of the final shape.
+        let err = MagiError::AccountRefused {
+            endpoints: vec!["https://a.example:443".to_string()],
+            lineages: vec![],
+            succeeded: 0,
+            required: 2,
+            partial: Box::default(),
+        }
+        .with_partial(partial.clone());
+        assert!(matches!(err, MagiError::AccountRefused { partial: ref p, .. } if **p == partial));
     }
 
     #[test]
