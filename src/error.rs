@@ -663,7 +663,7 @@ pub enum ProviderError {
     /// The server said, in a field meant for machines, that the prompt does not fit the model's
     /// context window.
     ///
-    /// Only [`OpenAiCompatibleProvider`](crate::providers::openai_compat::OpenAiCompatibleProvider)
+    /// Only `OpenAiCompatibleProvider` (feature `openai-compat`)
     /// produces it, for a `400` whose body carries the OpenAI `error.code`
     /// `"context_length_exceeded"`. Other backends do not say it in a field a machine can read,
     /// so their rejection keeps the [`ProviderError::Http`] route:
