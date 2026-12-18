@@ -218,8 +218,9 @@ impl ModelKey {
 /// first eligible fallback [`Candidate`] in declared order, or `None`.
 ///
 /// It performs no I/O, never `await`s, never panics, and never returns `Err`.
-/// The window/digest conditions (5–6) and their `capabilities` are added in a
-/// later task; the [`RotationPolicy::next_model`] signature is stable from here.
+/// Every condition, including the window and digest ones (5 and 6), reads either the
+/// arguments of [`RotationPolicy::next_model`] or the capabilities and window settings fixed
+/// when the policy is built.
 pub(crate) struct RotationPolicy {
     fallback: Vec<Candidate>,
     max_rotations: u32,

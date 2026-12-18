@@ -1506,7 +1506,8 @@ pub struct PartialRun {
     /// Per failed seat, the cause [`MagiReport::failed_agents`](crate::reporting::MagiReport::failed_agents)
     /// would have carried: the same strings, built by the same code, so they never carry an
     /// HTTP body. A seat the dispatcher skipped before sending anything (its endpoint had
-    /// already refused the account) is here, with a `not attempted` cause.
+    /// already refused the account, or its model had already rejected the request size) is
+    /// here, with a `not attempted` cause.
     pub causes: BTreeMap<AgentName, String>,
     /// Per seat, the rotation record [`MagiReport::rotations`](crate::reporting::MagiReport::rotations)
     /// would have carried. Empty on the non-rotating path, which records no rotation. On the
@@ -1527,8 +1528,9 @@ pub struct PartialRun {
     /// launched up front.
     ///
     /// "Dispatched" means the seat entered the dispatch. A seat the dispatcher stopped before
-    /// it sent a request, because its endpoint had already refused the account, did enter it:
-    /// it is listed in [`PartialRun::causes`], not here.
+    /// it sent a request, because its endpoint had already refused the account or its model had
+    /// already rejected the request size, did enter it: it is listed in [`PartialRun::causes`],
+    /// not here. The field holds only seats whose turn never came.
     pub not_dispatched: BTreeSet<AgentName>,
 }
 

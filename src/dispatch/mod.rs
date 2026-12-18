@@ -109,6 +109,11 @@ pub(crate) trait SeatCollector<T> {
     /// [`SeatCollector::absorb`], and only then does the early quorum check run. A skipped seat
     /// counts as failed, never as [`PartialRun::not_dispatched`].
     ///
+    /// Despite its name this is not a pure query: answering `true` without having recorded the
+    /// seat's failure leaves the seat in neither count, and the run's error would name no cause
+    /// for it. The collector that skips (the non-rotating one) pins both of its folds with tests that
+    /// read the skipped seat's cause in the run's error.
+    ///
     /// Never asked in parallel: every seat is already in flight before the first one is
     /// joined, so there is no later launch to save.
     ///
@@ -124,8 +129,14 @@ pub(crate) trait SeatCollector<T> {
     /// cut, the end-of-run quorum check) and never on a run that reached its quorum. The check
     /// before the first dispatch belongs to `SeatDispatcher::refuse_unreachable_quorum`, which
     /// runs before any collector exists. An implementation may drain its state, so a second
-    /// call would hand over an empty value: that is why `run` has a single call site.
+    /// call would hand over an empty value: that is why `run` has a single call site. `run`
+    /// reads [`SeatCollector::succeeded`] before this call, so a drain may empty the state that
+    /// count comes from.
     /// No default: a collector that tracked nothing returns `PartialRun::default()` explicitly.
+    ///
+    /// The dispatcher owns [`PartialRun::not_dispatched`]: only it knows which jobs it never
+    /// spawned, and `run` overwrites that field with its own set after this call. A collector
+    /// leaves it empty; anything it puts there is discarded.
     ///
     /// The "once per error exit" count is pinned by a test, not by the type: a new error exit
     /// of `run` adds its case to the counting test in the same change. Without it, the new
