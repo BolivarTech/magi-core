@@ -15,6 +15,15 @@
 //!   attribute is reported, so the count goes back to one);
 //! - names a group that contains them, anywhere (`NET_COVERING_GROUPS`).
 //!
+//! The old names clippy still honours through `renamed_and_removed_lints`
+//! (`clippy::disallowed_method`, `clippy::disallowed_type`) count as the lints they were renamed to.
+//!
+//! A `cfg_attr` whose predicate mentions `dylint_lib` under a `not` is reported wherever it is, and
+//! whatever it carries: it applies in the stable clippy run and vanishes from the Dylint run, so an
+//! `allow` inside it would switch the net off where this lint cannot see it. After expansion the
+//! compiler keeps only the predicate of a `cfg_attr`, not the attributes it carried, so the rule
+//! reads the predicate. No attribute of the crate has a reason to hide from its own lints.
+//!
 //! Zero attributes is not reported: without its `allow`, `build_client` fails the clippy gate.
 //!
 //! Every form counts the same: an outer attribute, and an inner one (`#![allow(..)]`) at the head
@@ -34,18 +43,22 @@
 //! attributes that name the net, which are a handful.
 
 use clippy_utils::diagnostics::span_lint;
-use rustc_ast::{AttrId, AttrStyle, Attribute, Crate, Item, ItemKind};
+use rustc_ast::attr::data_structures::CfgEntry;
+use rustc_ast::{AttrId, AttrKind, AttrStyle, Attribute, Crate, Item, ItemKind, SyntheticAttr};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_lint::{EarlyContext, EarlyLintPass};
 use rustc_span::{Span, sym};
 
 use crate::{PROVIDER_URL_MODULE, report_span, segments, starts_with};
 
-/// The lint of the net that forbids the client constructors.
-const NET_METHODS: &str = "clippy::disallowed_methods";
+/// The lint of the net that forbids the client constructors, and its name before clippy renamed it.
+const NET_METHODS: &[&str] = &["clippy::disallowed_methods", "clippy::disallowed_method"];
 
-/// The lint of the net that forbids `reqwest::Error`.
-const NET_TYPES: &str = "clippy::disallowed_types";
+/// The lint of the net that forbids `reqwest::Error`, and its name before clippy renamed it.
+const NET_TYPES: &[&str] = &["clippy::disallowed_types", "clippy::disallowed_type"];
+
+/// The `cfg` name Dylint sets in its own run, and only there.
+const DYLINT_CFG: &str = "dylint_lib";
 
 /// Lint groups that contain both net lints, so an `allow` of one switches the net off without
 /// naming it: `clippy::style` is the group of both, `clippy::all` contains `style`, and
@@ -82,6 +95,8 @@ struct Site {
     types: bool,
     /// True when it names one of `NET_COVERING_GROUPS`.
     group: bool,
+    /// True when it is a `cfg_attr` that applies only outside the Dylint run.
+    hidden: bool,
 }
 
 impl Site {
@@ -89,6 +104,7 @@ impl Site {
     /// each net lint.
     fn is_reported(&self, methods_count: usize, types_count: usize) -> bool {
         self.group
+            || self.hidden
             || ((self.methods || self.types) && !self.inside)
             || (self.methods && methods_count > 1)
             || (self.types && types_count > 1)
@@ -128,6 +144,20 @@ impl EarlyLintPass for SingleAllowSite {
     }
 
     fn check_attribute(&mut self, _: &EarlyContext<'_>, attr: &Attribute) {
+        if let AttrKind::Synthetic(synthetic) = &attr.kind
+            && let SyntheticAttr::CfgAttrTrace(predicate) = &**synthetic
+            && negates_dylint(predicate, false)
+        {
+            self.sites.push(Site {
+                span: report_span(attr.span),
+                inside: false,
+                methods: false,
+                types: false,
+                group: false,
+                hidden: true,
+            });
+            return;
+        }
         if !(attr.has_name(sym::allow) || attr.has_name(sym::expect)) {
             return;
         }
@@ -146,8 +176,8 @@ impl EarlyLintPass for SingleAllowSite {
             })
             .collect();
         let names_any = |wanted: &[&str]| names.iter().any(|n| wanted.contains(&n.as_str()));
-        let site_methods = names_any(&[NET_METHODS]);
-        let site_types = names_any(&[NET_TYPES]);
+        let site_methods = names_any(NET_METHODS);
+        let site_types = names_any(NET_TYPES);
         let site_group = names_any(NET_COVERING_GROUPS);
         if !(site_methods || site_types || site_group) {
             return;
@@ -159,6 +189,7 @@ impl EarlyLintPass for SingleAllowSite {
             methods: site_methods,
             types: site_types,
             group: site_group,
+            hidden: false,
         });
     }
 
@@ -178,5 +209,20 @@ impl EarlyLintPass for SingleAllowSite {
         self.module.clear();
         self.declared_in.clear();
         self.sites.clear();
+    }
+}
+
+/// True when `entry` mentions `DYLINT_CFG` under an odd number of `not`s, so it can hold outside
+/// the Dylint run. `negated` says whether `entry` itself sits under an odd number of them.
+///
+/// Complexity: linear in the size of the predicate.
+fn negates_dylint(entry: &CfgEntry, negated: bool) -> bool {
+    match entry {
+        CfgEntry::All(subs, _) | CfgEntry::Any(subs, _) => {
+            subs.iter().any(|sub| negates_dylint(sub, negated))
+        }
+        CfgEntry::Not(sub, _) => negates_dylint(sub, !negated),
+        CfgEntry::NameValue { name, .. } => negated && name.as_str() == DYLINT_CFG,
+        CfgEntry::Bool(..) | CfgEntry::Version(..) => false,
     }
 }
