@@ -31,11 +31,11 @@ SRC="${SRC:-src}"
 PROVIDERS="${PROVIDERS:-$SRC/providers}"
 # Excluded from every provider-scoped pattern (1, 1d, 6) via `provider_files`. It is the module
 # that legitimately interpolates ONE error — a URL parse error, whose variants carry no payload and
-# therefore cannot echo the input — and it is held to the stricter rules 2/2b/3/4 instead.
+# therefore cannot echo the input — and it is held to the stricter rules 2/2b/3 instead.
 ALLOW="provider_url.rs"
 
 # Floor on the fixture count, so an emptied or mis-pathed directory cannot pass as a clean run.
-MIN_FIXTURE_PAIRS=20
+MIN_FIXTURE_PAIRS=42
 
 fail() { echo "check_redaction: $1" >&2; exit 1; }
 
@@ -360,12 +360,10 @@ if [ -f "$PROVIDERS/$ALLOW" ]; then
         | grep -vE 'fn (redacted|read_diagnostic_body)\('; then
         fail "only redacted() may return a string from $ALLOW"
     fi
-    # 3 / 4 — one definition of the redaction; no derived Debug or Serialize on the wrappers.
+    # 3 — one definition of the redaction. (No derived `Debug` or `Serialize` on the wrappers is
+    #     pinned by the probe tests in `provider_url.rs`, which see a hand-written impl too.)
     if [ "$(grep -c 'fn redacted(' "$PROVIDERS/$ALLOW")" -ne 1 ]; then
         fail "redacted() must be defined exactly once"
-    fi
-    if grep -nE '#\[derive\([^)]*(Debug|Serialize)' "$PROVIDERS/$ALLOW"; then
-        fail "a derived Debug or Serialize on a URL wrapper would print or persist the secret"
     fi
 fi
 
@@ -493,21 +491,17 @@ done
 # 8 — the asymmetry this release opens: `External` is CONSTRUCTIBLE from another crate, every
 #     other variant is not.
 #
-# Only the POSITIVE half is testable: `examples/external_provider.rs` compiles, which proves the
-# door exists. The negative half cannot be — a test asserting that `ProviderError::Http { .. }`
-# fails to compile from outside would be testing `rustc`, not this crate. So it is enforced through
-# its two causes, both of which are greppable.
+# The positive half: `examples/external_provider.rs` compiles, which proves the door exists. The
+# negative half has two causes: the attribute on each variant, pinned by the `compile_fail`
+# doctests in `error.rs` (8a), and what `error.rs` builds publicly, which is greppable (8b).
 #
 # It lives in this file rather than its own because `Http.status` is what drives lineage
 # condemnation: letting a third party build one would hand it a run-wide consequence, which is the
 # same ownership question the rest of these checks defend.
 if [ -f "$SRC/error.rs" ] && [ "${SKIP_EXISTENCE:-0}" != "1" ]; then
-    # 8a — no variant may quietly lose the attribute. Listed by name so that DELETING a variant
-    #      breaks this check too, instead of silently shrinking what is verified.
-    for v in Http Network Timeout Auth Process ResponseTooLarge RetryAbandoned External; do
-        grep -B1 "^    $v {" "$SRC/error.rs" | grep -q 'non_exhaustive' \
-            || fail "variant $v lost #[non_exhaustive] — it would become constructible from any crate"
-    done
+    # 8a — that no variant quietly loses the attribute is pinned by the `compile_fail,E0639`
+    #      doctests on `ProviderError`, one per struct-like variant, and by the test in `error.rs`
+    #      that requires one for every such variant.
     # 8b — exactly ONE door. `error.rs` holds the only public constructor, so whatever it builds is
     #      what the outside world can build.
     #
