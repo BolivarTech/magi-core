@@ -100,3 +100,57 @@ defect, which is named on its own in `agent`. `not_dispatched` lists the seats n
 which only happens in serial mode. A third group appears in neither list: in parallel mode, seats
 that were dispatched and then aborted before they were joined. So "every seat except these" is not
 the set of seats that ran.
+
+## Changed: the default request dialect of `OpenAiCompatibleProvider`
+
+`Dialect::default()` is now `Dialect::MaxCompletionTokens`. A provider built with the default
+dialect sends its output cap as `max_completion_tokens`, the field OpenAI documents for its current
+models, instead of `max_tokens`. Nothing else in the request changes: same keys, same order, the
+cap in the same position.
+
+Before (4.2.0 and earlier, default dialect):
+
+```json
+{"model":"m","messages":[...],"max_tokens":32768,"temperature":0.0}
+```
+
+After (5.0.0, default dialect):
+
+```json
+{"model":"m","messages":[...],"max_completion_tokens":32768,"temperature":0.0}
+```
+
+Code that passes `Dialect::MaxTokens` or `Dialect::MaxCompletionTokens` explicitly is not
+affected, and neither are the deprecated `new` and `with_timeout`, which always pass
+`Dialect::MaxTokens`.
+
+What has been measured, and when:
+
+- Ollama's `/v1` endpoint discarded `max_completion_tokens` without an error in 2026-09. It
+  honours the field as of a measurement on 2026-12-17.
+- OpenRouter honours both fields (2026-12-17: with a cap of 16, `finish_reason: length` and 16
+  completion tokens under either one).
+- OpenAI documents `max_completion_tokens` for its current models.
+- vLLM, llama.cpp-server, LM Studio and LocalAI have **not** been measured.
+
+The risk is a server that ignores `max_completion_tokens`. It still answers `200`, but nothing
+caps the generation, and no error tells you so. If your server is one of the unmeasured ones, or
+an Ollama older than the one measured, check that a low cap actually cuts the answer. If it does
+not, go back to the classic field:
+
+```rust
+use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
+use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
+
+let provider = OpenAiCompatibleProvider::with_dialect(
+    "http://localhost:8000/v1",
+    "my-model",
+    None,
+    Dialect::MaxTokens,
+    DEFAULT_CLIENT_TIMEOUT,
+)?;
+# let _ = provider;
+# Ok::<(), magi_core::error::ProviderError>(())
+```
+
+With `Dialect::MaxTokens` the request body is byte for byte the one 4.2.0 sent by default.

@@ -31,8 +31,9 @@ use std::time::{Duration, Instant};
 /// `pub(crate)` — internal HTTP plumbing, not part of the public contract.
 ///
 /// Field order is load-bearing: serde emits in declaration order, and the test
-/// `the_default_cannot_change_the_wire` pins the default body byte-for-byte against the one
-/// `4.0.0` produced. The cap sits where `max_tokens` used to, `temperature` stays last.
+/// `the_default_body_carries_max_completion_tokens_byte_for_byte` pins the default body
+/// byte-for-byte, and `the_max_tokens_dialect_keeps_the_4_2_0_body_byte_for_byte` pins the
+/// classic one. The cap sits after `messages`, `temperature` stays last.
 #[derive(Debug, Serialize)]
 pub(crate) struct OpenAiRequest {
     pub(crate) model: String,
@@ -251,27 +252,37 @@ const COMPAT_BACKEND_NAME: &str = "openai-compatible";
 /// The name of the request field that caps generation — the one thing that varies between
 /// backends speaking this same wire format.
 ///
-/// OpenAI documents `max_completion_tokens` as the field its current models take; Ollama's
-/// `/v1` endpoint accepts `max_tokens` and **silently discards** `max_completion_tokens`
-/// (measured against `qwen2.5vl:7b` during the evidence campaign for this dialect: 692 tokens
-/// generated against 16 requested, `finish_reason: stop`, no error — the smoke harness's own
-/// seat, a different model, measures a different token count for the same discard).
 /// The two spellings cannot be sent together — strict backends reject unknown fields — so the
 /// caller declares which one its backend wants.
 ///
-/// The default is [`Dialect::MaxTokens`], and the reason is that measurement, not history: it is
-/// the only spelling no measured backend discards without an error. A default that Ollama ignores
-/// would leave the consumer's budget unenforced with nothing to say so.
+/// The default is [`Dialect::MaxCompletionTokens`], the field OpenAI documents for its current
+/// models. It became the default once measurement showed that Ollama's `/v1`, which used to
+/// discard it, honours it too:
+///
+/// | Backend | `max_completion_tokens` | `max_tokens` | Measured |
+/// |---|---|---|---|
+/// | Ollama `/v1` | discarded without an error (2026-09); honoured (2026-12-17) | honoured | smoke harness, cap 16 |
+/// | OpenRouter | honoured | honoured | 2026-12-17, cap 16: `finish_reason: length`, 16 completion tokens with either spelling |
+/// | OpenAI | documented for its current models | not measured | OpenAI API reference |
+/// | vLLM, llama.cpp-server, LM Studio, LocalAI | **not measured** | not measured | — |
+///
+/// The 2026-09 discard was measured against `qwen2.5vl:7b`: 692 tokens generated against 16
+/// requested, `finish_reason: stop`, no error. A backend that ignores the field leaves the
+/// consumer's budget unenforced with nothing to say so. If a server still does (an older Ollama,
+/// or one of the unmeasured servers above that turns out to), declare the classic field with
+/// [`OpenAiCompatibleProvider::with_dialect`] and [`Dialect::MaxTokens`]: it sends exactly the
+/// body every release up to `4.2.0` sent by default.
 ///
 /// `#[non_exhaustive]`: a third spelling is additive. Inside this crate the `match` over it is
 /// exhaustive on purpose, so adding a variant fails to compile until its wire field is decided.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Dialect {
-    /// Sends `max_tokens`. The default, and by measurement the only spelling every measured
-    /// backend honours (OpenRouter accepts both; Ollama's `/v1` accepts only this one).
+    /// Sends `max_tokens`, the classic field. The default up to `4.2.0`; declare it for a server
+    /// that ignores `max_completion_tokens`.
     MaxTokens,
-    /// Sends `max_completion_tokens`, the spelling OpenAI documents for its current models.
+    /// Sends `max_completion_tokens`, the spelling OpenAI documents for its current models. The
+    /// default.
     #[default]
     MaxCompletionTokens,
 }
@@ -415,7 +426,7 @@ pub(crate) fn reasoning_field(
 /// use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
 /// use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
 ///
-/// // Local Ollama (no API key): `max_tokens` is the spelling it honours.
+/// // A local server that ignores `max_completion_tokens`: declare the classic field.
 /// let local = OpenAiCompatibleProvider::with_dialect(
 ///     "http://localhost:11434/v1",
 ///     "phi4-mini",
@@ -472,7 +483,7 @@ impl OpenAiCompatibleProvider {
     /// `ProviderError::Network`. `api_key = None` omits the `Authorization`
     /// header (e.g., Ollama).
     ///
-    /// Speaks the default [`Dialect`] (`max_tokens`). Deprecated in favour of
+    /// Speaks [`Dialect::MaxTokens`], the default up to `4.2.0`. Deprecated in favour of
     /// [`Self::with_dialect`], which states the dialect and the timeout explicitly;
     /// it keeps working until the next major release removes it.
     //
@@ -504,7 +515,7 @@ impl OpenAiCompatibleProvider {
     /// generating. Pass `Duration::MAX` for "no timeout" (dangerous: a hung
     /// model would hang forever).
     ///
-    /// Speaks the default [`Dialect`] (`max_tokens`), like [`Self::new`]. Deprecated in
+    /// Speaks [`Dialect::MaxTokens`], like [`Self::new`]. Deprecated in
     /// favour of [`Self::with_dialect`], which takes the same timeout plus the dialect; it
     /// keeps working until the next major release removes it.
     #[deprecated(
@@ -528,8 +539,8 @@ impl OpenAiCompatibleProvider {
     /// This is the one constructor that states every choice: which field carries the
     /// generation cap and how long a request may take. The deprecated [`Self::new`] and
     /// [`Self::with_timeout`] are the same call with `Dialect::MaxTokens` passed explicitly —
-    /// not `Dialect::default()` — so their promise to keep speaking that dialect holds by
-    /// construction even if the type's default ever changed; `new` also fills in
+    /// not `Dialect::default()` — so their promise to keep speaking that dialect held by
+    /// construction when the type's default moved to `max_completion_tokens`; `new` also fills in
     /// [`DEFAULT_CLIENT_TIMEOUT`].
     ///
     /// # Parameters
@@ -538,9 +549,9 @@ impl OpenAiCompatibleProvider {
     /// - `model`: passed through verbatim; no alias resolution.
     /// - `api_key`: `None` omits the `Authorization` header (e.g., Ollama).
     /// - `dialect`: the name of the field that caps generation. Choose it for the backend,
-    ///   never from the model name: Ollama's `/v1` endpoint discards
-    ///   `max_completion_tokens` without an error, so the wrong choice there leaves the
-    ///   cap unenforced in silence.
+    ///   never from the model name. A backend that ignores the field it receives answers
+    ///   without an error and leaves the cap unenforced in silence; see [`Dialect`] for the
+    ///   dated measurements and the servers that are not measured.
     /// - `timeout`: the **total** request timeout, covering the whole exchange from send
     ///   to the last body byte ([`reqwest::ClientBuilder::timeout`]); pass
     ///   [`DEFAULT_CLIENT_TIMEOUT`] to keep the default.
@@ -565,7 +576,7 @@ impl OpenAiCompatibleProvider {
     /// )
     /// .expect("valid url");
     ///
-    /// // Local Ollama: `max_tokens` is the spelling it honours.
+    /// // A local server that ignores `max_completion_tokens`: declare the classic field.
     /// let local = OpenAiCompatibleProvider::with_dialect(
     ///     "http://localhost:11434/v1",
     ///     "phi4-mini",
@@ -1681,7 +1692,7 @@ mod tests {
     fn the_declared_spelling_puts_exactly_its_key_on_the_wire_and_default_puts_none() {
         use ReasoningControl::*;
         use ReasoningSpelling::*;
-        const BASE_KEYS: usize = 4; // model, messages, max_tokens, temperature
+        const BASE_KEYS: usize = 4; // model, messages, the cap field, temperature
 
         // E-9: Disabled under each spelling.
         let b = body_with(Some(EffortNone), Disabled);
