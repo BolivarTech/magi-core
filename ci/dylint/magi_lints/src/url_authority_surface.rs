@@ -2,8 +2,9 @@
 // Version: 5.0.0
 // Date: 2027-03-30
 
-//! `magi_url_authority_surface`: nothing printable that carries a provider URL leaves
-//! `provider_url`.
+//! `magi_url_authority_surface`: no `reqwest` value that can print a provider URL, and no bare
+//! text other than the redacted rendering and the diagnostic body, leaves `provider_url` through
+//! the signature of a function or the type of a field.
 //!
 //! Inside `providers::provider_url` (`crate::PROVIDER_URL_MODULE`, and any module nested in it), for every item visible
 //! outside that module (`pub(crate)`, `pub(super)`, or a `pub(in ..)` that names `providers` or a wider module):
@@ -18,9 +19,17 @@
 //! "Mentions" is semantic: the type read is the resolved one (type aliases already expanded),
 //! walked through generic arguments, references, tuples and slices, and, for an opaque type
 //! (`impl Trait`, or the future of an `async fn`), through the types its bounds project
-//! (`impl Future<Output = reqwest::Url>`). The fields of another struct are not entered. Text
-//! wrapped in another type (`Result<String, _>`, `Option<String>`, `Vec<String>`) is not text for
-//! this lint.
+//! (`impl Future<Output = reqwest::Url>`), and into the fields of every struct, enum or union of
+//! the crate declared outside the module (a struct declared inside it is not entered: the field
+//! clause watches its fields). Text wrapped in another type (`Result<String, _>`, `Option<String>`,
+//! `Vec<String>`) is not text for this lint.
+//!
+//! What the lint does not see, so that nobody reads it as a proof that nothing escapes: text
+//! wrapped in another type; a type-erased output (`Box<dyn Display>`); an output that is a generic
+//! parameter; a type alias or a `static` handed out by the module. Outside `provider_url` none of
+//! these can hold the URL unless the module hands it out, and inside it the URL is at hand: what
+//! the module returns is decided by reviewing the module itself, the one owner of the URL, not by
+//! this lint. The rule it replaced read exact text and named types, and no more.
 //!
 //! Complexity: linear in the items of the module and in the size of each signature; an opaque
 //! type is visited at most once per signature.

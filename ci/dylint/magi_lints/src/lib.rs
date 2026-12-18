@@ -24,6 +24,17 @@
 //! - `magi_closed_variant_door`: rule 8b (`error` builds no closed `ProviderError` variant in a
 //!   public function).
 //!
+//! The other rules went to other layers, which this library does not run:
+//!
+//! - rule 1 (no `reqwest::Error` text in a provider) and 1c (no `impl From<reqwest::Error>`, so `?`
+//!   cannot convert one): the stable clippy configuration forbids the type outside its single
+//!   `allow` in `providers::provider_url`, which `magi_single_allow_site` keeps single;
+//! - rule 1d (transport errors built from client text): the opaque client type, which hands no
+//!   `reqwest::Error` to a provider;
+//! - rules 3 and 4 (one `redacted`, no derived `Debug`/`Serialize` on the URL types): the compiler
+//!   and magi-core's own tests;
+//! - rule 8a (each `ProviderError` variant stays `#[non_exhaustive]`): `compile_fail` doctests.
+//!
 //! ## Pins, and how to move them
 //!
 //! The nightly lives in `ci/nightly-toolchain` and the `cargo-dylint`/`dylint-link` version in
