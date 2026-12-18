@@ -1313,8 +1313,8 @@ fn completions_for(cfg: &Config, run: RunId) -> usize {
 /// * `run` — the run being priced.
 fn output_cap_for(run: RunId) -> usize {
     match run {
-        RunId::DialectMaxTokens => DIALECT_PROBE_CAP as usize,
-        RunId::DialectMaxCompletionTokens
+        RunId::DialectMaxCompletionTokens => DIALECT_PROBE_CAP as usize,
+        RunId::DialectMaxTokens
         | RunId::HappySmall
         | RunId::Large62k
         | RunId::Rotation

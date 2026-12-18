@@ -260,13 +260,13 @@ pub fn r7_scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
             id: "S-R7a",
-            source: Source::Run(RunId::DialectMaxTokens),
+            source: Source::Run(RunId::DialectMaxCompletionTokens),
             backend_tag: BackendNeed::Required,
             assert_fn: s_r7a_default_dialect_is_cut_at_the_cap,
         },
         Scenario {
             id: "S-R7b",
-            source: Source::Run(RunId::DialectMaxCompletionTokens),
+            source: Source::Run(RunId::DialectMaxTokens),
             backend_tag: BackendNeed::Required,
             assert_fn: s_r7b_modern_dialect_is_recorded,
         },
