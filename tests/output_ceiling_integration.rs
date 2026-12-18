@@ -11,7 +11,7 @@ use std::sync::Arc;
 use magi_core::prelude::*;
 use magi_core::provider::{CompletionConfig, RetryProvider};
 use magi_core::rotation::FallbackPool;
-use magi_core::test_support::{Beh, ScriptProvider};
+use magi_core::test_support::{Beh, MockProbe, ScriptProvider};
 
 const MAX: u32 = 65_536;
 const CEILING: u32 = 16_384;
@@ -179,5 +179,89 @@ async fn without_a_ceiling_every_attempt_asks_for_max_tokens() {
         pool.seen_caps(),
         vec![MAX],
         "the rotation candidate asked for max_tokens too"
+    );
+}
+
+fn strict_run(strict: bool) -> Magi {
+    // Melchior fails and rotates. `tight` is declared FIRST: its measured window covers the input of this run
+    // but not input + 16 384. `roomy` covers both.
+    let tight = ScriptProvider::new("tight", vec![Beh::Ok]);
+    let roomy = ScriptProvider::new("roomy", vec![Beh::Ok]);
+    MagiBuilder::new(ScriptProvider::new("d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            ScriptProvider::new("m", vec![Beh::Http5xx]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            ScriptProvider::new("b", vec![Beh::Ok]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            ScriptProvider::new("c", vec![Beh::Ok]),
+            Lineage::new("deepseek"),
+        )
+        .with_fallback_pool(
+            FallbackPool::builder()
+                .push_with_probe(
+                    tight,
+                    Lineage::new("zhipu"),
+                    MockProbe::with_window("tight", Some(TIGHT_WINDOW)),
+                )
+                .push_with_probe(
+                    roomy,
+                    Lineage::new("minimax"),
+                    MockProbe::with_window("roomy", Some(200_000)),
+                )
+                .max_rotations(2)
+                .build(),
+        )
+        .with_strict_context_guard(strict)
+        .with_completion_config(config_at(CEILING))
+        .build()
+        .unwrap()
+}
+
+/// Must sit strictly between the `chars/4` estimate of the built "content" prompt (measured: 35) and
+/// estimate + CEILING: the input alone fits, input plus the output cap does not.
+const TIGHT_WINDOW: usize = 16_384;
+
+#[tokio::test]
+async fn the_strict_guard_counts_the_output_cap_end_to_end() {
+    let report = strict_run(true)
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap();
+    assert_eq!(report.rotations[&AgentName::Melchior].model_used, "roomy");
+    let tight = report.pool_eligibility[&AgentName::Melchior]
+        .iter()
+        .find(|r| r.model == "tight")
+        .unwrap();
+    assert!(
+        tight
+            .causes
+            .iter()
+            .any(|c| matches!(c, IneligibilityCause::WindowBelowInputPlusCap { .. })),
+        "{:?}",
+        tight.causes
+    );
+}
+
+#[tokio::test]
+async fn without_the_strict_guard_the_tight_window_still_admits() {
+    let report = strict_run(false)
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap();
+    assert_eq!(report.rotations[&AgentName::Melchior].model_used, "tight");
+    assert!(
+        report.pool_eligibility[&AgentName::Melchior]
+            .iter()
+            .all(|r| r
+                .causes
+                .iter()
+                .all(|c| !matches!(c, IneligibilityCause::WindowBelowInputPlusCap { .. })))
     );
 }

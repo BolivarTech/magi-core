@@ -154,6 +154,8 @@ pub(crate) struct Candidate {
     pub(crate) model: String,
     /// The endpoint the candidate's provider reports, read by filter condition 7.
     pub(crate) endpoint: Option<EndpointId>,
+    /// The output ceiling the candidate's provider declares, read by filter condition 6.
+    pub(crate) output_ceiling: Option<u32>,
 }
 
 /// The run-wide exclusions the candidate filter reads: lineages condemned by a transport
@@ -193,6 +195,8 @@ pub(crate) struct RotationPolicy {
     capabilities: BTreeMap<String, ModelCapability>,
     strict_context_guard: bool,
     min_window_tokens: usize,
+    /// The run's `max_tokens` when condition 6 counts the output, `None` when it does not.
+    output_cap: Option<u32>,
 }
 
 impl RotationPolicy {
@@ -207,6 +211,7 @@ impl RotationPolicy {
         capabilities: BTreeMap<String, ModelCapability>,
         strict_context_guard: bool,
         min_window_tokens: usize,
+        output_cap: Option<u32>,
     ) -> Self {
         Self {
             fallback,
@@ -214,6 +219,7 @@ impl RotationPolicy {
             capabilities,
             strict_context_guard,
             min_window_tokens,
+            output_cap,
         }
     }
 
@@ -222,7 +228,7 @@ impl RotationPolicy {
     /// probe-agnostic tests on ONE call so future arg growth touches only this shim.
     #[cfg(test)]
     pub(crate) fn for_tests_no_probe(fallback: Vec<Candidate>, max_rotations: u32) -> Self {
-        Self::new(fallback, max_rotations, BTreeMap::new(), false, 0)
+        Self::new(fallback, max_rotations, BTreeMap::new(), false, 0, None)
     }
 
     /// Returns the first eligible candidate in declared order, or `None`.
@@ -269,7 +275,7 @@ impl RotationPolicy {
                 && !run_wide.lineages.contains(&c.lineage) // 3: condemned run-wide (transport)
                 && !used.contains(&c.model)                 // 4: this mage already ran this model
                 && !digest_collisions.contains_key(&c.model) // 5: proven digest collision with an active mage
-                && self.window_admits(&c.model) // 6: context window large enough (or unknown)
+                && self.window_admits(c) // 6: context window large enough (or unknown)
                 && !c.endpoint.as_ref().is_some_and(|e| run_wide.endpoints.contains(e)) // 7: endpoint refused the account
         })
     }
@@ -278,9 +284,10 @@ impl RotationPolicy {
     /// or (unmeasured) is admitted unless `strict_context_guard`. A model with no
     /// capability entry (non-probing provider) has `window: None` → admitted
     /// (non-strict), preserving no-probe behavior.
-    fn window_admits(&self, model: &str) -> bool {
-        let window = self.capabilities.get(model).and_then(|c| c.window);
-        window_ok(window, self.min_window_tokens, self.strict_context_guard)
+    fn window_admits(&self, c: &Candidate) -> bool {
+        let window = self.capabilities.get(&c.model).and_then(|cap| cap.window);
+        let need = window_need(self.min_window_tokens, self.output_cap, c.output_ceiling);
+        window_ok(window, need, self.strict_context_guard)
     }
 
     /// The digest cached for `model` by the preflight, or `None` when unresolved
@@ -397,6 +404,17 @@ pub enum IneligibilityCause {
     /// Distinct from [`WindowBelowCoarseEstimate`](Self::WindowBelowCoarseEstimate)
     /// on purpose: nothing here was compared, so there is no size to report.
     WindowUnmeasuredUnderStrictGuard,
+    /// Condition #6c: the candidate's measured window covers the estimated input but not the
+    /// input plus the candidate's effective output cap.
+    #[non_exhaustive]
+    WindowBelowInputPlusCap {
+        /// The window the probe measured for this candidate, in tokens.
+        measured_window: usize,
+        /// The coarse input estimate, in `chars/4` units.
+        estimated_input: usize,
+        /// The candidate's effective output cap.
+        effective_cap: u32,
+    },
 }
 
 /// What one seat has already spent and ruled out, for a snapshot taken mid-run.
@@ -452,6 +470,8 @@ pub(crate) struct EligibilityInputs<'a> {
     pub min_window_tokens: usize,
     /// Whether a candidate whose window could not be measured is refused.
     pub strict_context_guard: bool,
+    /// The run's `max_tokens` when condition 6 counts the output, `None` when it does not.
+    pub output_cap: Option<u32>,
 }
 
 /// One candidate's eligibility for one seat, computed **before** dispatch.
@@ -546,8 +566,13 @@ pub(crate) fn pool_eligibility_snapshot(
                 if progress.digest_collisions.contains(&model) {
                     causes.push(IneligibilityCause::DigestCollision);
                 }
+                let need = window_need(
+                    inputs.min_window_tokens,
+                    inputs.output_cap,
+                    c.provider.output_ceiling(),
+                );
                 match inputs.capabilities.get(&model).and_then(|cap| cap.window) {
-                    Some(w) if w < inputs.min_window_tokens => {
+                    Some(w) if w < need => {
                         causes.push(IneligibilityCause::WindowBelowCoarseEstimate {
                             measured_window: w,
                             estimated_need: inputs.min_window_tokens,
@@ -1655,6 +1680,15 @@ pub(crate) fn digest_collision(digests: &[Option<String>]) -> Option<(usize, usi
     None
 }
 
+/// The window a candidate needs under condition 6 (stub).
+fn window_need(
+    min_window_tokens: usize,
+    _output_cap: Option<u32>,
+    _candidate_ceiling: Option<u32>,
+) -> usize {
+    min_window_tokens
+}
+
 /// Window pre-filter: a KNOWN window passes iff it is at least `min_window`;
 /// an UNKNOWN window (`None`) is eligible UNLESS `strict` (then rejected). Pure.
 fn window_ok(window: Option<usize>, min_window: usize, strict: bool) -> bool {
@@ -1764,6 +1798,7 @@ impl FallbackPool {
                 lineage: fc.lineage.clone(),
                 model: fc.provider.model().to_string(),
                 endpoint: fc.provider.endpoint(),
+                output_ceiling: fc.provider.output_ceiling(),
             })
             .collect()
     }
@@ -1998,9 +2033,129 @@ mod tests {
                 lineage: Lineage::from(*lin),
                 model: m.to_string(),
                 endpoint: None,
+                output_ceiling: None,
             })
             .collect()
     }
+    fn out_cand(model: &str, lineage: &str, ceiling: Option<u32>) -> Candidate {
+        Candidate {
+            provider_ix: 0,
+            lineage: Lineage::new(lineage.to_string()),
+            model: model.into(),
+            endpoint: None,
+            output_ceiling: ceiling,
+        }
+    }
+    fn out_caps(model: &str, window: Option<usize>) -> BTreeMap<String, ModelCapability> {
+        BTreeMap::from([(
+            model.to_string(),
+            ModelCapability {
+                window,
+                digest: None,
+                supports_completion: true,
+            },
+        )])
+    }
+    fn out_policy(
+        c: Candidate,
+        window: Option<usize>,
+        strict: bool,
+        min: usize,
+        out: Option<u32>,
+    ) -> RotationPolicy {
+        let model = c.model.clone();
+        RotationPolicy::new(vec![c], 2, out_caps(&model, window), strict, min, out)
+    }
+    fn out_pick(p: &RotationPolicy) -> Option<String> {
+        let none = BTreeSet::new();
+        p.next_model(
+            &none,
+            &RunWideExclusions::new(&none, &BTreeSet::new()),
+            &none,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            0,
+        )
+        .map(|c| c.model.clone())
+    }
+
+    #[test]
+    fn counting_output_refuses_a_window_that_fits_the_input_but_not_input_plus_cap() {
+        let p = out_policy(
+            out_cand("x", "l", None),
+            Some(20_000),
+            true,
+            5_000,
+            Some(16_384),
+        );
+        assert_eq!(out_pick(&p), None);
+    }
+
+    #[test]
+    fn counting_output_admits_a_window_exactly_equal_to_input_plus_cap() {
+        let p = out_policy(
+            out_cand("x", "l", None),
+            Some(21_384),
+            true,
+            5_000,
+            Some(16_384),
+        );
+        assert_eq!(out_pick(&p).as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn the_effective_cap_uses_the_candidate_ceiling_not_max_tokens() {
+        // max_tokens 65 536 would need 70 536; the ceiling of 8 192 makes the need 13 192.
+        let p = out_policy(
+            out_cand("x", "l", Some(8_192)),
+            Some(13_192),
+            true,
+            5_000,
+            Some(65_536),
+        );
+        assert_eq!(out_pick(&p).as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn without_counting_output_the_window_condition_is_the_4_2_0_one() {
+        for (window, strict, admitted) in [
+            (Some(5_000), false, true),
+            (Some(4_999), false, false),
+            (None, false, true),
+            (None, true, false),
+            (Some(20_000), true, true),
+        ] {
+            let p = out_policy(out_cand("x", "l", None), window, strict, 5_000, None);
+            assert_eq!(
+                out_pick(&p).is_some(),
+                admitted,
+                "window {window:?} strict {strict}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_window_under_counting_keeps_the_strict_rule() {
+        assert_eq!(
+            out_pick(&out_policy(
+                out_cand("x", "l", None),
+                None,
+                true,
+                5_000,
+                Some(16_384)
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn a_huge_cap_does_not_overflow_the_need() {
+        assert_eq!(
+            window_need(usize::MAX - 1, Some(u32::MAX), None),
+            usize::MAX
+        );
+    }
+
     fn empty() -> BTreeSet<Lineage> {
         BTreeSet::new()
     }
@@ -3558,7 +3713,7 @@ mod tests {
         strict: bool,
         min_window: usize,
     ) -> RotationPolicy {
-        RotationPolicy::new(pool(cand), 3, caps, strict, min_window)
+        RotationPolicy::new(pool(cand), 3, caps, strict, min_window, None)
     }
     fn caps_map(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, ModelCapability> {
         pairs
@@ -3585,7 +3740,7 @@ mod tests {
         .into();
         let mut cm = caps_map(&caps);
         cm.insert(active_model.to_string(), cap(active_digest));
-        let policy = RotationPolicy::new(pool(cand), 3, cm, false, 0);
+        let policy = RotationPolicy::new(pool(cand), 3, cm, false, 0, None);
         (Arc::new(LineageRegistry::new(init)), policy, state("cas"))
     }
 
@@ -3619,7 +3774,7 @@ mod tests {
         let mut cm = caps_map(&caps);
         cm.insert(mel.to_string(), cap(mel_d));
         cm.insert(bal.to_string(), cap(bal_d));
-        let policy = RotationPolicy::new(pool(cand), 3, cm, false, 0);
+        let policy = RotationPolicy::new(pool(cand), 3, cm, false, 0, None);
         (Arc::new(LineageRegistry::new(init)), policy, state("cas"))
     }
 
@@ -3641,7 +3796,7 @@ mod tests {
         .into();
         let mut cm = caps_map(&caps);
         cm.insert(self_model.to_string(), cap(Some(self_digest)));
-        let policy = RotationPolicy::new(pool(cand), 3, cm, false, 0);
+        let policy = RotationPolicy::new(pool(cand), 3, cm, false, 0, None);
         (
             Arc::new(LineageRegistry::new(init)),
             policy,
@@ -3783,6 +3938,7 @@ mod tests {
             max_rotations: 2,
             min_window_tokens,
             strict_context_guard,
+            output_cap: None,
         }
     }
 
@@ -3805,6 +3961,112 @@ mod tests {
             provider: Arc::new(MockProvider::new("p", model, "r")),
             lineage: Lineage::new(lineage.to_string()),
             probe: None,
+        }
+    }
+
+    /// One seat (Melchior, lineage `"seat"`, model `"seat-model"`) against one candidate
+    /// (model `"x"`, lineage `"l"`, the given ceiling) with the given measured window; returns
+    /// the causes of the only row.
+    fn snapshot_one_candidate(
+        window: Option<usize>,
+        strict: bool,
+        min: usize,
+        output_cap: Option<u32>,
+        ceiling: Option<u32>,
+    ) -> Vec<IneligibilityCause> {
+        let seats: BTreeMap<AgentName, ActiveEntry> =
+            [seat(AgentName::Melchior, "seat", "seat-model")].into();
+        let provider = match ceiling {
+            Some(c) => crate::test_support::ScriptProvider::with_ceiling("x", vec![], c),
+            None => crate::test_support::ScriptProvider::new("x", vec![]),
+        };
+        let candidates = [FallbackCandidate {
+            provider,
+            lineage: Lineage::new("l"),
+            probe: None,
+        }];
+        let caps = out_caps("x", window);
+        let snap = pool_eligibility_snapshot(&EligibilityInputs {
+            seats: &seats,
+            progress: &BTreeMap::new(),
+            run_failed_lineages: &BTreeSet::new(),
+            capabilities: &caps,
+            candidates: &candidates,
+            max_rotations: 2,
+            min_window_tokens: min,
+            strict_context_guard: strict,
+            output_cap,
+        });
+        snap[&AgentName::Melchior][0].causes.clone()
+    }
+
+    #[test]
+    fn the_snapshot_names_window_below_input_plus_cap_with_its_three_numbers() {
+        let rows = snapshot_one_candidate(Some(20_000), true, 5_000, Some(16_384), None);
+        assert_eq!(
+            rows,
+            vec![IneligibilityCause::WindowBelowInputPlusCap {
+                measured_window: 20_000,
+                estimated_input: 5_000,
+                effective_cap: 16_384,
+            }]
+        );
+    }
+
+    // The variant's `effective_cap` is the candidate's effective cap, which differs from the
+    // run's `max_tokens` only when the candidate declares a smaller ceiling; the test above uses
+    // no ceiling, so it cannot tell the two values apart.
+    #[test]
+    fn the_snapshot_reports_the_candidate_effective_cap_not_the_run_cap() {
+        let rows = snapshot_one_candidate(Some(10_000), true, 5_000, Some(16_384), Some(8_192));
+        assert_eq!(
+            rows,
+            vec![IneligibilityCause::WindowBelowInputPlusCap {
+                measured_window: 10_000,
+                estimated_input: 5_000,
+                effective_cap: 8_192,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_window_below_the_input_alone_keeps_its_own_cause_under_counting() {
+        let rows = snapshot_one_candidate(Some(4_000), true, 5_000, Some(16_384), None);
+        assert_eq!(
+            rows,
+            vec![IneligibilityCause::WindowBelowCoarseEstimate {
+                measured_window: 4_000,
+                estimated_need: 5_000,
+            }]
+        );
+    }
+
+    /// Filter and snapshot are two readings of one rule: over a table of inputs, a candidate is
+    /// eligible to the filter exactly when the snapshot reports no cause for it. Every cause this
+    /// table can produce is a window cause (one seat, one candidate, no digest, no lineage in
+    /// play), so "no cause" and "no window cause" coincide here; a non-window cause showing up
+    /// would flag a change outside this test's subject.
+    #[test]
+    fn the_snapshot_and_the_filter_agree_on_the_output_condition() {
+        for window in [None, Some(4_000), Some(20_000), Some(21_384), Some(200_000)] {
+            for ceiling in [None, Some(8_192)] {
+                for out in [None, Some(16_384)] {
+                    let filter = out_pick(&out_policy(
+                        out_cand("x", "l", ceiling),
+                        window,
+                        true,
+                        5_000,
+                        out,
+                    ))
+                    .is_some();
+                    let causes = snapshot_one_candidate(window, true, 5_000, out, ceiling);
+                    assert_eq!(
+                        filter,
+                        causes.is_empty(),
+                        "w {window:?} ceil {ceiling:?} out {out:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -3933,6 +4195,7 @@ mod tests {
             max_rotations: 2,
             min_window_tokens: 0,
             strict_context_guard: false,
+            output_cap: None,
         });
         assert_eq!(
             snap[&AgentName::Caspar][0].causes,
@@ -3964,6 +4227,7 @@ mod tests {
             max_rotations: 0,
             min_window_tokens: 0,
             strict_context_guard: false,
+            output_cap: None,
         });
         assert_eq!(
             snap[&AgentName::Caspar][0].causes,
@@ -4058,11 +4322,20 @@ mod tests {
             serde_json::to_string(&window).unwrap(),
             r#"{"window_below_coarse_estimate":{"measured_window":8192,"estimated_need":16000}}"#
         );
+        let plus_cap = IneligibilityCause::WindowBelowInputPlusCap {
+            measured_window: 20_000,
+            estimated_input: 5_000,
+            effective_cap: 16_384,
+        };
+        assert_eq!(
+            serde_json::to_string(&plus_cap).unwrap(),
+            r#"{"window_below_input_plus_cap":{"measured_window":20000,"estimated_input":5000,"effective_cap":16384}}"#
+        );
 
         // And back, so a report this crate wrote still reads as what it wrote. The
         // struct variants are the ones that can drift asymmetrically, since
         // `rename_all` does not reach their fields.
-        for cause in [budget.clone(), window.clone()] {
+        for cause in [budget.clone(), window.clone(), plus_cap.clone()] {
             let json = serde_json::to_string(&cause).unwrap();
             assert_eq!(
                 serde_json::from_str::<IneligibilityCause>(&json).unwrap(),
@@ -4094,8 +4367,13 @@ mod tests {
                 estimated_need: 0,
             },
             IneligibilityCause::WindowUnmeasuredUnderStrictGuard,
+            IneligibilityCause::WindowBelowInputPlusCap {
+                measured_window: 0,
+                estimated_input: 0,
+                effective_cap: 0,
+            },
         ];
-        assert_eq!(all.len(), 8, "the count the enum's own header states");
+        assert_eq!(all.len(), 9, "the count the enum's own header states");
         for cause in all {
             match cause {
                 IneligibilityCause::RotationBudgetExhausted { .. }
@@ -4105,7 +4383,8 @@ mod tests {
                 | IneligibilityCause::ModelAlreadyUsedByThisMage
                 | IneligibilityCause::DigestCollision
                 | IneligibilityCause::WindowBelowCoarseEstimate { .. }
-                | IneligibilityCause::WindowUnmeasuredUnderStrictGuard => {}
+                | IneligibilityCause::WindowUnmeasuredUnderStrictGuard
+                | IneligibilityCause::WindowBelowInputPlusCap { .. } => {}
             }
         }
     }

@@ -1756,6 +1756,7 @@ impl Magi {
         // the standard rough token estimate — a pre-filter, not precise budgeting.
         let min_window_tokens = user_prompt.chars().count().div_ceil(CHARS_PER_TOKEN_EST);
         let strict_context_guard = rotation.strict_context_guard;
+        let output_cap = strict_context_guard.then_some(completion.max_tokens);
 
         // MS3 — computed ONCE per run, here: the prompt exists (so `min_window_tokens`
         // does) and no seat has been dispatched yet, which is exactly what the field
@@ -1772,6 +1773,7 @@ impl Magi {
                 max_rotations: rotation.pool.max_rotations(),
                 min_window_tokens,
                 strict_context_guard,
+                output_cap,
             });
 
         // A strict guard rejects every UNMEASURED candidate, so with nothing measured the pool
@@ -3674,6 +3676,7 @@ pub(crate) async fn dispatch_one_agent_rotating(
         (*capabilities).clone(),
         strict_context_guard,
         min_window_tokens,
+        strict_context_guard.then_some(config.max_tokens),
     );
 
     let mut state = AgentRotationState::new(model_configured);
@@ -9603,6 +9606,7 @@ x
                 max_rotations: 2,
                 min_window_tokens: 0,
                 strict_context_guard: false,
+                output_cap: None,
             })[&AgentName::Melchior][0]
                 .causes
                 .clone()
