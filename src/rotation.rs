@@ -1265,8 +1265,8 @@ pub async fn run_preflight(
 /// declared lineage is trusted; the preflight logs a warning naming the model. The half that
 /// answered inside the deadline is kept either way.
 ///
-/// Serial probes run inline in the caller's future and spawn nothing, so dropping that future
-/// drops the probe in flight.
+/// Serial probes run one spawned task at a time: a probe that panics leaves its model
+/// unmeasured, as in parallel, and dropping the caller's future aborts the probe in flight.
 pub(crate) async fn run_preflight_within(
     probes: Vec<(String, Arc<dyn ProviderProbe>)>,
     budget: Duration,
@@ -1371,39 +1371,61 @@ fn deadline_after(budget: Duration) -> tokio::time::Instant {
 /// when the other does not. When the window uses up the whole deadline the digest never gets
 /// its turn, and [`DIGEST_STARVED_WARNING`] says so once for that model.
 ///
-/// The probes run inline in the caller's future, spawning nothing, so dropping that future
-/// drops the probe in flight.
+/// Each probe runs in its own spawned task, one task at a time, held by a [`JoinSet`] of one.
+/// That gives the serial preflight the same two properties the parallel one has: a probe that
+/// panics stays inside its task and leaves its model unmeasured (no entry, as in parallel)
+/// instead of unwinding out of `Magi::analyze`, and dropping this future drops the set, which
+/// aborts the probe in flight.
 ///
-/// Complexity: O(probes) sequential calls, at most `2 * budget * probes` of wall clock.
+/// Complexity: O(probes) sequential calls, at most `budget * probes` of wall clock.
+///
+/// [`JoinSet`]: tokio::task::JoinSet
 async fn run_preflight_in_series(
     probes: Vec<(String, Arc<dyn ProviderProbe>)>,
     budget: Duration,
 ) -> BTreeMap<String, ModelCapability> {
     let mut capabilities = BTreeMap::new();
     for (model_id, probe) in probes {
-        let deadline = deadline_after(budget);
-        let window = tokio::time::timeout_at(deadline, probe.window()).await;
-        let digest = match &window {
-            Ok(_) => tokio::time::timeout_at(deadline, probe.digest())
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten(),
-            Err(_) => {
-                tracing::warn!(model = %model_id, "{}", DIGEST_STARVED_WARNING);
-                None
-            }
-        };
-        capabilities.insert(
-            model_id,
-            ModelCapability {
-                window: window.ok().and_then(|r| r.ok()).flatten(),
-                digest,
-                supports_completion: true,
-            },
-        );
+        let mut one = tokio::task::JoinSet::new();
+        let id = model_id.clone();
+        one.spawn(async move { probe_in_series(&id, probe.as_ref(), budget).await });
+        // `Err` is a panicked (or aborted) probe: left unmeasured, exactly as in parallel.
+        if let Some(Ok(cap)) = one.join_next().await {
+            capabilities.insert(model_id, cap);
+        }
     }
     capabilities
+}
+
+/// Measures one model with its `window` then its `digest`, both under one deadline of `budget`
+/// taken when the probe starts.
+///
+/// The half that answered inside the deadline is kept; an error or an expired half is `None`.
+/// When the `window` uses the whole deadline the `digest` is not attempted and
+/// [`DIGEST_STARVED_WARNING`] is logged for `model_id`.
+async fn probe_in_series(
+    model_id: &str,
+    probe: &dyn ProviderProbe,
+    budget: Duration,
+) -> ModelCapability {
+    let deadline = deadline_after(budget);
+    let window = tokio::time::timeout_at(deadline, probe.window()).await;
+    let digest = match &window {
+        Ok(_) => tokio::time::timeout_at(deadline, probe.digest())
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .flatten(),
+        Err(_) => {
+            tracing::warn!(model = %model_id, "{}", DIGEST_STARVED_WARNING);
+            None
+        }
+    };
+    ModelCapability {
+        window: window.ok().and_then(|r| r.ok()).flatten(),
+        digest,
+        supports_completion: true,
+    }
 }
 
 /// Returns the first index pair `(i, j)` with `i < j` whose digests are BOTH
