@@ -3,6 +3,146 @@
 // Date: 2027-03-30
 
 //! Seat dispatch shared by both `analyze()` paths.
+//!
+//! The run with and without a fallback pool used to carry its own spawn loop, its own join
+//! loop and its own quorum check. This module owns those three steps once: each path hands
+//! [`SeatDispatcher::run`] the futures that run its seats ([`SeatJob`]) and a
+//! [`SeatCollector`] that folds each finished seat into that path's outcome. What differs
+//! between the paths (rotation telemetry, the endpoint-down and crate-defect latches) lives
+//! in the collector; how seats are launched, awaited, cancelled and counted lives here.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use tokio::task::{AbortHandle, JoinError};
+
+use crate::error::MagiError;
+use crate::orchestrator::quorum_reachable;
+use crate::schema::AgentName;
 
 #[cfg(test)]
 mod tests;
+
+/// One seat ready to run: its name and the future that runs it, owning its inputs.
+///
+/// Building a job has no side effects: everything a seat reserves or records (its lineage
+/// slot, registry writes, telemetry) happens inside `run`, on its first poll. A job that is
+/// never launched is dropped without having touched anything.
+pub(crate) struct SeatJob<T> {
+    /// The seat this job runs.
+    pub(crate) name: AgentName,
+    /// The seat's whole dispatch, boxed so both paths' futures share one type.
+    pub(crate) run: Pin<Box<dyn Future<Output = T> + Send + 'static>>,
+}
+
+/// What a collector decides after folding in one seat.
+pub(crate) enum AfterSeat {
+    /// Keep going: the next seat is joined (or launched).
+    Continue,
+    /// Abandon the run with this error; every seat still in flight is cancelled.
+    Abort(MagiError),
+}
+
+/// The per-path half of a dispatch: how a finished seat is folded into the run.
+pub(crate) trait SeatCollector<T> {
+    /// Folds one joined seat in.
+    ///
+    /// # Parameters
+    /// - `name`: the seat that finished.
+    /// - `joined`: its output, or `Err` when the seat's task panicked or was aborted.
+    /// - `pending`: the seats that can still add a verdict after this one, never counting
+    ///   this one. In parallel, the seats not yet joined (all already spawned); in serial,
+    ///   the seats not yet spawned (their jobs are already built, none of them is in
+    ///   flight). The quorum rule reads `succeeded() + pending`, so the same number means
+    ///   "how many more verdicts are possible" in both modes.
+    ///
+    /// # Returns
+    /// [`AfterSeat::Abort`] to end the run with an error, [`AfterSeat::Continue`] otherwise.
+    fn absorb(
+        &mut self,
+        name: AgentName,
+        joined: Result<T, JoinError>,
+        pending: usize,
+    ) -> impl Future<Output = AfterSeat> + Send;
+
+    /// Seats that produced a valid verdict so far.
+    fn succeeded(&self) -> usize;
+}
+
+/// Aborts every task it holds when dropped, so a cancelled run leaves no seat behind.
+struct AbortGuard(Vec<AbortHandle>);
+
+impl Drop for AbortGuard {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
+        }
+    }
+}
+
+/// Launches a run's seats, joins them, and enforces the quorum at the end of the run.
+pub(crate) struct SeatDispatcher {
+    /// The effective quorum: the consensus engine's `min_agents`, already at least 1.
+    min_agents: usize,
+}
+
+impl SeatDispatcher {
+    /// Creates a dispatcher for a run whose quorum is `min_agents`.
+    ///
+    /// # Parameters
+    /// - `min_agents`: the consensus engine's effective minimum (never 0).
+    pub(crate) fn new(min_agents: usize) -> Self {
+        Self { min_agents }
+    }
+
+    /// Runs `jobs` (given in creation order), folding each into `collector`.
+    ///
+    /// Every job is spawned up front and joined in the order given, so all seats are in
+    /// flight at once. Dropping the returned future aborts every seat still running.
+    ///
+    /// Cost: O(seats) spawns and joins; the collector decides what each join costs.
+    ///
+    /// # Errors
+    /// - the collector's [`AfterSeat::Abort`] error, the moment it is returned;
+    /// - [`MagiError::InsufficientAgents`] `{ succeeded, required: min_agents }` when the
+    ///   run ends with `collector.succeeded() < min_agents`: the only construction site of
+    ///   that error on the dispatch path. The test is `!quorum_reachable(succeeded, 0,
+    ///   min_agents)`, the crate's single statement of the quorum rule.
+    ///
+    /// # Precondition
+    /// `jobs` holds exactly one job per seat, in creation order (Melchior, Balthasar,
+    /// Caspar): both call sites build them from `AgentFactory`, which always yields the
+    /// three.
+    pub(crate) async fn run<T, C>(
+        &self,
+        jobs: Vec<SeatJob<T>>,
+        collector: &mut C,
+    ) -> Result<(), MagiError>
+    where
+        T: Send + 'static,
+        C: SeatCollector<T> + Send,
+    {
+        let handles: Vec<_> = jobs
+            .into_iter()
+            .map(|job| (job.name, tokio::spawn(job.run)))
+            .collect();
+        let _guard = AbortGuard(handles.iter().map(|(_, h)| h.abort_handle()).collect());
+
+        let total = handles.len();
+        for (index, (name, handle)) in handles.into_iter().enumerate() {
+            let pending = total - index - 1;
+            if let AfterSeat::Abort(err) = collector.absorb(name, handle.await, pending).await {
+                return Err(err);
+            }
+        }
+
+        let succeeded = collector.succeeded();
+        if !quorum_reachable(succeeded, 0, self.min_agents) {
+            return Err(MagiError::InsufficientAgents {
+                succeeded,
+                required: self.min_agents,
+            });
+        }
+        Ok(())
+    }
+}

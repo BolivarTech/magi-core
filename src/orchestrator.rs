@@ -11,6 +11,7 @@ use std::sync::Mutex;
 
 use crate::agent::{Agent, AgentFactory};
 use crate::consensus::{ConsensusConfig, ConsensusEngine};
+use crate::dispatch::{AfterSeat, SeatCollector, SeatDispatcher, SeatJob};
 use crate::error::{ExternalErrorKind, MagiError, ProviderError};
 use crate::provider::{
     Completion, CompletionConfig, LlmProvider, ReasoningControl, ReasoningState,
@@ -29,7 +30,6 @@ use crate::schema::{AgentName, AgentOutput, Mode};
 use crate::user_prompt::{FastrandSource, RngLike, build_retry_prompt, build_user_prompt};
 use crate::validate::{ValidationLimits, Validator};
 use crate::verdict_markers::ExtractionFailureCause;
-use tokio::task::AbortHandle;
 
 /// Default value for [`MagiConfig::max_input_len`] — 4 MB.
 ///
@@ -1016,16 +1016,6 @@ type DispatchOutcome = (
     BTreeMap<AgentName, Vec<CandidateEligibility>>,
 );
 
-struct AbortGuard(Vec<AbortHandle>);
-
-impl Drop for AbortGuard {
-    fn drop(&mut self) {
-        for handle in &self.0 {
-            handle.abort();
-        }
-    }
-}
-
 /// Main entry point for the MAGI multi-perspective analysis system.
 ///
 /// Composes agents, validation, consensus, and reporting into a single
@@ -1500,7 +1490,7 @@ impl Magi {
         })
     }
 
-    /// Dispatches all agents in parallel via `tokio::spawn`, with each agent
+    /// Dispatches all agents through [`SeatDispatcher`], with each agent
     /// independently running the single-shot retry FSM via [`dispatch_one_agent`].
     ///
     /// Returns the trio `(successful, failed_agents, retried_agents)`:
@@ -1512,8 +1502,8 @@ impl Magi {
     /// - `retried_agents`: names of agents whose first attempt triggered the
     ///   retry path, regardless of whether the retry succeeded.
     ///
-    /// An [`AbortGuard`] holds abort handles for all spawned tasks. If this
-    /// future is cancelled (caller drops or times out), the guard aborts
+    /// The dispatcher's abort guard holds abort handles for all spawned tasks. If
+    /// this future is cancelled (caller drops or times out), the guard aborts
     /// every running task to prevent wasted LLM API quota.
     ///
     /// Returns `MagiError::InsufficientAgents` if fewer than the consensus
@@ -1545,10 +1535,11 @@ impl Magi {
         }
     }
 
-    /// The 2.0.x dispatch path (no rotation): one `tokio::spawn` per agent running
-    /// the original single-shot retry FSM ([`dispatch_one_agent`]). Preserves every
-    /// observable behavior of 2.0.x — this is what a consumer that declares no
-    /// fallbacks gets. `rotations` is filled with default (chain-empty) records.
+    /// The 2.0.x dispatch path (no rotation): one job per agent running the original
+    /// single-shot retry FSM ([`dispatch_one_agent`]), launched and joined by
+    /// [`SeatDispatcher`] and folded by [`PlainCollector`]. Preserves every observable
+    /// behavior of 2.0.x — this is what a consumer that declares no fallbacks gets.
+    /// `rotations` is filled with default (chain-empty) records.
     async fn dispatch_no_rotation(
         &self,
         agents: Vec<Agent>,
@@ -1560,118 +1551,28 @@ impl Magi {
         let retry_enabled = self.config.retry_on_schema_error;
         let validator: Arc<Validator> = Arc::clone(&self.validator);
 
-        let mut handles = Vec::new();
-        let mut abort_handles = Vec::new();
-
-        for agent in agents {
-            let name = agent.name();
-            let user_prompt_cloned = user_prompt.to_string();
-            let config = completion.clone();
-            let validator = Arc::clone(&validator);
-            let handle = tokio::spawn(async move {
-                dispatch_one_agent(
+        let mut collector = PlainCollector {
+            tally: SeatTally::new(&agents, &agent_models),
+        };
+        let jobs: Vec<SeatJob<PlainSeat>> = agents
+            .into_iter()
+            .map(|agent| SeatJob {
+                name: agent.name(),
+                run: Box::pin(dispatch_one_agent(
                     agent,
-                    user_prompt_cloned,
-                    config,
-                    validator,
+                    user_prompt.to_string(),
+                    completion.clone(),
+                    Arc::clone(&validator),
                     timeout,
                     retry_enabled,
-                )
-                .await
-            });
-            abort_handles.push(handle.abort_handle());
-            handles.push((name, handle));
-        }
-
-        let _guard = AbortGuard(abort_handles);
-
-        let mut successful = Vec::new();
-        let mut failed = BTreeMap::new();
-        let mut retried = std::collections::BTreeSet::new();
-        // SEEDED for every dispatched agent, so a clean seat says so with an empty Vec
-        // instead of vanishing from the report. See `MagiReport::extraction_failures`.
-        // `completions` is NOT seeded: unlike the extraction certificate, an absent entry
-        // here means the seat produced no attempt at all, which is a different claim from
-        // an empty one and worth being able to tell apart.
-        let mut completions: BTreeMap<AgentName, Vec<CompletionRecord>> = BTreeMap::new();
-        // A defect of OURS invalidates the run on this path too. It needs no registry here:
-        // there is no rotation to coordinate, and the join loop below is the same point at
-        // which the rotating path consults its latch.
-        let mut crate_defect: Option<CrateDefectRecord> = None;
-        let mut extraction_failures: BTreeMap<AgentName, Vec<ExtractionFailure>> = agent_models
-            .keys()
-            .map(|name| (*name, Vec::new()))
+                )),
+            })
             .collect();
-        for (name, handle) in handles {
-            match handle.await {
-                Ok((Ok(output), was_retried, failures, records, defect)) => {
-                    successful.push(output);
-                    if was_retried {
-                        retried.insert(name);
-                    }
-                    extraction_failures.insert(name, failures);
-                    completions.insert(name, records);
-                    crate_defect = crate_defect.or(defect);
-                }
-                Ok((Err(reason), was_retried, failures, records, defect)) => {
-                    failed.insert(name, reason);
-                    if was_retried {
-                        retried.insert(name);
-                    }
-                    extraction_failures.insert(name, failures);
-                    completions.insert(name, records);
-                    // SET-ONCE, exactly like the registry latch the rotating path uses: if two
-                    // seats hit it the result is the same abort, and no state depends on which
-                    // one was joined first.
-                    crate_defect = crate_defect.or(defect);
-                }
-                Err(join_err) => {
-                    // A panicked task loses its in-flight records. `extraction_failures` is
-                    // pre-seeded so its empty Vec stands; `completions` deliberately is NOT, so
-                    // this seat gets no entry — and by that field's own definition an absent
-                    // entry means "made no attempt", which is not what happened. It is left
-                    // absent anyway: seeding an empty Vec would claim a seat that attempted
-                    // twice attempted nothing, and the panic is the headline either way.
-                    failed.insert(name, format!("panic: {join_err}"));
-                }
-            }
-            // Checked INSIDE the loop, on the same beat as the rotating path consults its
-            // latch. Draining every handle first made `AbortGuard` inert here — nothing was left
-            // in flight to cancel — and made the error's own documentation false, since
-            // `joined_before_abort` would then always list every seat.
-            if let Some(d) = crate_defect.take() {
-                // The SAME two functions the rotating path uses. Written out inline here once,
-                // and the copies diverged in ORDER while a comment claimed they were symmetric.
-                return Err(crate_defect_error(d, &joined_so_far(&successful, &failed)));
-            }
-        }
 
-        let min_agents = self.consensus_engine.min_agents();
-        if successful.len() < min_agents {
-            return Err(MagiError::InsufficientAgents {
-                succeeded: successful.len(),
-                required: min_agents,
-            });
-        }
-
-        // No pool on this path, so no candidate can be rejected. Seeded per seat rather
-        // than left empty: absent means "not computed", which is a different claim.
-        //
-        // From `agent_models` — the same source its sibling `extraction_failures` uses,
-        // and taken before `default_rotations` consumes it. Deriving it from `successful`
-        // plus `failed` reaches the same set, but only because every handle lands in
-        // exactly one of them: a proof the reader has to redo, where this states it.
-        let pool_eligibility = agent_models.keys().map(|a| (*a, Vec::new())).collect();
-        let rotations = default_rotations(agent_models);
-        Ok((
-            successful,
-            failed,
-            retried,
-            rotations,
-            extraction_failures,
-            completions,
-            pool_eligibility,
-        ))
+        SeatDispatcher::new(self.consensus_engine.min_agents())
+            .run(jobs, &mut collector)
+            .await?;
+        Ok(collector.into_outcome(agent_models))
     }
 
     /// The rotation dispatch path. Seeds a per-run [`LineageRegistry`] from the
@@ -1801,184 +1702,53 @@ impl Magi {
 
         // Pre-seed telemetry OUTSIDE any task stack so a panicked agent still has a
         // present, chain-empty record (W1). A normal return replaces its entry.
-        let mut rotations = default_rotations(agent_models);
-        // Seeded per agent: an empty Vec is the positive certificate that the seat was
-        // clean, and it keeps this map joinable with the rotations map on the same key.
-        let mut extraction_failures: BTreeMap<AgentName, Vec<ExtractionFailure>> =
-            rotations.keys().map(|name| (*name, Vec::new())).collect();
-        // Not seeded, unlike the certificate above: an absent entry here means the seat made
-        // no attempt at all, which is a different claim from an empty one.
-        let mut completions: BTreeMap<AgentName, Vec<CompletionRecord>> = BTreeMap::new();
-
-        let mut handles = Vec::new();
-        let mut abort_handles = Vec::new();
-        for agent in agents {
-            let name = agent.name();
-            let model_configured = rotations
-                .get(&name)
-                .map(|r| r.model_configured.clone())
-                .unwrap_or_default();
-            let primary_lineage = primary_lineages
-                .get(&name)
-                .cloned()
-                .unwrap_or_else(|| Lineage::new("__primary::unknown"));
-            let user_prompt_cloned = user_prompt.to_string();
-            let config = completion.clone();
-            let validator = Arc::clone(&validator);
-            let registry = Arc::clone(&registry);
-            let rotation = Arc::clone(&rotation);
-            let capabilities = Arc::clone(&capabilities);
-            let handle = tokio::spawn(async move {
-                dispatch_one_agent_rotating(
-                    agent,
-                    user_prompt_cloned,
-                    config,
-                    validator,
-                    timeout,
-                    retry_enabled,
-                    registry,
-                    rotation,
-                    primary_lineage,
-                    model_configured,
-                    capabilities,
-                    strict_context_guard,
-                    min_window_tokens,
-                )
-                .await
-            });
-            abort_handles.push(handle.abort_handle());
-            handles.push((name, handle));
-        }
-
-        let _guard = AbortGuard(abort_handles);
-
-        // The two magnitudes of the abort criterion, taken BEFORE the loop: `min_agents`
-        // was computed after it, and the `for` below consumes `handles` by value, so the
-        // count of seats still to join has to be captured here and derived per iteration.
-        let min_agents = self.consensus_engine.min_agents();
-        let total_handles = handles.len();
-
-        let mut successful = Vec::new();
-        let mut failed = BTreeMap::new();
-        let mut retried = std::collections::BTreeSet::new();
-        // ABNORMAL EXIT: the endpoint-down latch — NOT the per-agent error payload —
-        // is the single source of truth, so it MUST be consulted after EVERY outcome
-        // (success, normal failure, OR panic) before ANY return/continue. Do not drop
-        // this check in a refactor; a panicked latch-holder that never propagated the
-        // signal is recovered here (R8/W11).
-        //
-        // CONSULTED every time, ACTED ON only when the run can no longer reach its quorum:
-        // the latch turns on at the second condemned lineage, but the seats that condemned
-        // them may rotate and succeed before the loop reaches their join. The conjunction
-        // lives in `resolve_endpoint_down`; this loop only supplies the numbers, fresh on
-        // every iteration.
-        //
-        // ABORT LATENCY (documented, not a bug): handles are awaited in a fixed order,
-        // so the latch is only OBSERVED once the currently-awaited agent's task
-        // resolves. For the endpoint-down TARGET — a shared destination (one Ollama
-        // daemon, R7/G1) — a dead endpoint yields FAST connection-refused failures on
-        // ALL mages simultaneously, so the abort fires promptly. In a multi-host
-        // deployment (already a documented caveat, README (a)), one mage could sit on
-        // a slow-but-alive host while two others connection-fail, delaying the abort
-        // by that mage's timeout. The run stays CORRECT — it still aborts (and the
-        // `AbortGuard` cancels the stragglers) — only the fast-fail *latency* grows.
-        // With the quorum condition the abort can also land on the FINAL join, when the
-        // seats joined earlier kept the quorum reachable until the last one failed: no
-        // stragglers to cancel then, and the latency is the whole run. That is the
-        // price of never abandoning a run that could still have recovered.
-        // Optimizing that out-of-scope multi-host case is deliberately not done here.
-        for (name, handle) in handles {
-            match handle.await {
-                Ok(dispatch) => {
-                    let RotatingDispatch {
-                        output: result,
-                        rotation: agent_rotation,
-                        was_retried,
-                        extraction_failures: failures,
-                        completions: records,
-                        degenerate_pool,
-                    } = dispatch;
-                    rotations.insert(name, agent_rotation);
-                    extraction_failures.insert(name, failures);
-                    completions.insert(name, records);
-                    if was_retried {
-                        retried.insert(name);
-                    }
-                    // R-15, through the same gate as the builder warnings and for the same
-                    // reason: the digests come from the preflight, so a second seat or a
-                    // second call naming the same backend adds nothing. Checked on both
-                    // outcomes rather than only the failed one, so this arm does not have to
-                    // know that a seat which found its pool degenerate cannot have succeeded.
-                    if degenerate_pool {
-                        self.warn_once(WarnOnce::DegenerateDigest { agent: name });
-                    }
-                    match result {
-                        Ok(output) => successful.push(output),
-                        Err(reason) => {
-                            failed.insert(name, reason);
-                        }
-                    }
-                }
-                Err(join_err) => {
-                    // Panic/abnormal: keep the pre-seed (empty chain — panic never
-                    // rotates, R6). The lineage is already freed by the task's
-                    // `AgentSlotGuard::drop` during unwind (never `mark_succeeded`).
-                    // Lost-signal recovery (W11/W18): recover endpoint-down straight
-                    // from the registry latch, robust to a panicked carrier.
-                    failed.insert(name, format!("panic: {join_err}"));
-                    // The SAME resolution the normal arm uses. It used to consult only the
-                    // endpoint-down latch and then `continue`, so a crate defect latched by a
-                    // concurrent seat was skipped on every panicked join.
-                    let joined = joined_so_far(&successful, &failed);
-                    if let Some(err) = resolve_abnormal_exit(
-                        name,
-                        &join_err,
-                        &registry,
-                        &joined,
-                        successful.len(),
-                        remaining_seats(total_handles, &joined),
-                        min_agents,
-                    )
-                    .await
-                    {
-                        return Err(err);
-                    }
-                    continue;
-                }
-            }
-            // Normal outcome: a concurrent mage may still have tripped either latch.
-            // `AbortGuard` cancels whatever is still in flight when this returns — the existing
-            // mechanism doing its job, not a new one.
-            let joined = joined_so_far(&successful, &failed);
-            if let Some(err) = resolve_run_abort(
-                &registry,
-                &joined,
-                successful.len(),
-                remaining_seats(total_handles, &joined),
-                min_agents,
-            )
-            .await
-            {
-                return Err(err);
-            }
-        }
-
-        if successful.len() < min_agents {
-            return Err(MagiError::InsufficientAgents {
-                succeeded: successful.len(),
-                required: min_agents,
-            });
-        }
-
-        Ok((
-            successful,
-            failed,
-            retried,
+        let rotations = default_rotations(agent_models);
+        let mut collector = RotatingCollector {
+            magi: self,
+            registry: Arc::clone(&registry),
+            min_agents: self.consensus_engine.min_agents(),
+            tally: SeatTally::new(&agents, &rotations),
             rotations,
-            extraction_failures,
-            completions,
-            pool_eligibility,
-        ))
+        };
+
+        let jobs: Vec<SeatJob<RotatingDispatch>> = agents
+            .into_iter()
+            .map(|agent| {
+                let name = agent.name();
+                let model_configured = collector
+                    .rotations
+                    .get(&name)
+                    .map(|r| r.model_configured.clone())
+                    .unwrap_or_default();
+                let primary_lineage = primary_lineages
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_else(|| Lineage::new("__primary::unknown"));
+                SeatJob {
+                    name,
+                    run: Box::pin(dispatch_one_agent_rotating(
+                        agent,
+                        user_prompt.to_string(),
+                        completion.clone(),
+                        Arc::clone(&validator),
+                        timeout,
+                        retry_enabled,
+                        Arc::clone(&registry),
+                        Arc::clone(&rotation),
+                        primary_lineage,
+                        model_configured,
+                        Arc::clone(&capabilities),
+                        strict_context_guard,
+                        min_window_tokens,
+                    )),
+                }
+            })
+            .collect();
+
+        SeatDispatcher::new(collector.min_agents)
+            .run(jobs, &mut collector)
+            .await?;
+        Ok(collector.into_outcome(pool_eligibility))
     }
 
     /// Returns the custom prompt overrides map for inspection in tests.
@@ -2301,6 +2071,289 @@ pub(crate) async fn dispatch_one_agent(
                 None,
             )
         }
+    }
+}
+
+/// What one seat of the non-rotating path returns: its output, whether the corrective retry
+/// ran, its extraction failures, its completion records, and a crate defect it latched.
+type PlainSeat = (
+    Result<AgentOutput, String>,
+    bool,
+    Vec<ExtractionFailure>,
+    Vec<CompletionRecord>,
+    Option<CrateDefectRecord>,
+);
+
+/// The per-seat results both dispatch paths gather, in one place so they cannot drift.
+///
+/// `successful` grows in the order seats are absorbed; [`SeatTally::into_outcome`] puts it
+/// back in creation order, which is the order `MagiReport.agents` promises whatever order
+/// the seats finished in.
+struct SeatTally {
+    /// The seats in creation order (Melchior, Balthasar, Caspar), as `AgentFactory` built
+    /// them. Sized by the run's agents, so a `Vec`.
+    creation_order: Vec<AgentName>,
+    successful: Vec<AgentOutput>,
+    failed: BTreeMap<AgentName, String>,
+    retried: BTreeSet<AgentName>,
+    /// SEEDED for every dispatched agent, so a clean seat says so with an empty Vec instead
+    /// of vanishing from the report. See `MagiReport::extraction_failures`.
+    extraction_failures: BTreeMap<AgentName, Vec<ExtractionFailure>>,
+    /// NOT seeded: unlike the extraction certificate, an absent entry here means the seat
+    /// produced no attempt at all, which is a different claim from an empty one and worth
+    /// being able to tell apart.
+    completions: BTreeMap<AgentName, Vec<CompletionRecord>>,
+}
+
+impl SeatTally {
+    /// Starts an empty tally for `agents`, seeding `extraction_failures` for every key of
+    /// `seats` (the run's per-seat map, one entry per dispatched agent).
+    fn new<V>(agents: &[Agent], seats: &BTreeMap<AgentName, V>) -> Self {
+        Self {
+            creation_order: agents.iter().map(Agent::name).collect(),
+            successful: Vec::new(),
+            failed: BTreeMap::new(),
+            retried: BTreeSet::new(),
+            extraction_failures: seats.keys().map(|name| (*name, Vec::new())).collect(),
+            completions: BTreeMap::new(),
+        }
+    }
+
+    /// Records a seat that returned normally, with its output or its failure reason.
+    fn record(
+        &mut self,
+        name: AgentName,
+        result: Result<AgentOutput, String>,
+        was_retried: bool,
+        failures: Vec<ExtractionFailure>,
+        records: Vec<CompletionRecord>,
+    ) {
+        match result {
+            Ok(output) => self.successful.push(output),
+            Err(reason) => {
+                self.failed.insert(name, reason);
+            }
+        }
+        if was_retried {
+            self.retried.insert(name);
+        }
+        self.extraction_failures.insert(name, failures);
+        self.completions.insert(name, records);
+    }
+
+    /// Records a seat whose task panicked or was aborted.
+    ///
+    /// A panicked task loses its in-flight records. `extraction_failures` is pre-seeded so
+    /// its empty Vec stands; `completions` deliberately is NOT, so this seat gets no entry —
+    /// and by that field's own definition an absent entry means "made no attempt", which is
+    /// not what happened. It is left absent anyway: seeding an empty Vec would claim a seat
+    /// that attempted twice attempted nothing, and the panic is the headline either way.
+    fn record_panic(&mut self, name: AgentName, join_err: &tokio::task::JoinError) {
+        self.failed.insert(name, format!("panic: {join_err}"));
+    }
+
+    /// The seats joined so far, see [`joined_so_far`].
+    fn joined(&self) -> BTreeMap<AgentName, ()> {
+        joined_so_far(&self.successful, &self.failed)
+    }
+
+    /// Assembles the dispatch outcome, with `successful` in creation order.
+    ///
+    /// Cost: O(n²) over the run's seats (three) to restore the order.
+    fn into_outcome(
+        mut self,
+        rotations: BTreeMap<AgentName, AgentRotation>,
+        pool_eligibility: BTreeMap<AgentName, Vec<CandidateEligibility>>,
+    ) -> DispatchOutcome {
+        let order = &self.creation_order;
+        self.successful
+            .sort_by_key(|o| order.iter().position(|n| *n == o.agent));
+        (
+            self.successful,
+            self.failed,
+            self.retried,
+            rotations,
+            self.extraction_failures,
+            self.completions,
+            pool_eligibility,
+        )
+    }
+}
+
+/// Folds the seats of the non-rotating path.
+///
+/// A defect of OURS invalidates the run on this path too. It needs no registry here: there
+/// is no rotation to coordinate, and the seat that latched it is the one being absorbed.
+struct PlainCollector {
+    tally: SeatTally,
+}
+
+impl SeatCollector<PlainSeat> for PlainCollector {
+    async fn absorb(
+        &mut self,
+        name: AgentName,
+        joined: Result<PlainSeat, tokio::task::JoinError>,
+        _pending: usize,
+    ) -> AfterSeat {
+        match joined {
+            Ok((result, was_retried, failures, records, defect)) => {
+                self.tally
+                    .record(name, result, was_retried, failures, records);
+                // Checked on every absorbed seat, on the same beat as the rotating path
+                // consults its latch. Draining every seat first made the abort guard inert
+                // here — nothing was left in flight to cancel — and made the error's own
+                // documentation false, since `joined_before_abort` would then always list
+                // every seat.
+                if let Some(d) = defect {
+                    // The SAME two functions the rotating path uses. Written out inline here
+                    // once, and the copies diverged in ORDER while a comment claimed they were
+                    // symmetric.
+                    return AfterSeat::Abort(crate_defect_error(d, &self.tally.joined()));
+                }
+            }
+            Err(join_err) => self.tally.record_panic(name, &join_err),
+        }
+        AfterSeat::Continue
+    }
+
+    fn succeeded(&self) -> usize {
+        self.tally.successful.len()
+    }
+}
+
+impl PlainCollector {
+    /// The dispatch outcome of a non-rotating run.
+    ///
+    /// # Parameters
+    /// - `agent_models`: each seat's configured model, which becomes its chain-empty
+    ///   rotation record.
+    fn into_outcome(self, agent_models: BTreeMap<AgentName, String>) -> DispatchOutcome {
+        // No pool on this path, so no candidate can be rejected. Seeded per seat rather
+        // than left empty: absent means "not computed", which is a different claim.
+        //
+        // From `agent_models` — the same source its sibling `extraction_failures` uses,
+        // and taken before `default_rotations` consumes it. Deriving it from `successful`
+        // plus `failed` reaches the same set, but only because every seat lands in
+        // exactly one of them: a proof the reader has to redo, where this states it.
+        let pool_eligibility = agent_models.keys().map(|a| (*a, Vec::new())).collect();
+        let rotations = default_rotations(agent_models);
+        self.tally.into_outcome(rotations, pool_eligibility)
+    }
+}
+
+/// Folds the seats of the rotating path and enforces its two run-wide aborts.
+///
+/// ABNORMAL EXIT: the endpoint-down latch — NOT the per-agent error payload — is the single
+/// source of truth, so it MUST be consulted after EVERY outcome (success, normal failure, OR
+/// panic) before the next seat. Do not drop this check in a refactor; a panicked
+/// latch-holder that never propagated the signal is recovered here (R8/W11).
+///
+/// CONSULTED every time, ACTED ON only when the run can no longer reach its quorum: the
+/// latch turns on at the second condemned lineage, but the seats that condemned them may
+/// rotate and succeed before their join. The conjunction lives in `resolve_endpoint_down`;
+/// this collector only supplies the numbers, fresh on every seat.
+///
+/// ABORT LATENCY (documented, not a bug): seats are joined in a fixed order, so the latch is
+/// only OBSERVED once the currently-awaited seat resolves. For the endpoint-down TARGET — a
+/// shared destination (one Ollama daemon, R7/G1) — a dead endpoint yields FAST
+/// connection-refused failures on ALL mages simultaneously, so the abort fires promptly. In
+/// a multi-host deployment (already a documented caveat, README (a)), one mage could sit on
+/// a slow-but-alive host while two others connection-fail, delaying the abort by that mage's
+/// timeout. The run stays CORRECT — it still aborts (and the dispatcher's abort guard
+/// cancels the stragglers) — only the fast-fail *latency* grows. With the quorum condition
+/// the abort can also land on the FINAL join, when the seats joined earlier kept the quorum
+/// reachable until the last one failed: no stragglers to cancel then, and the latency is
+/// the whole run. That is the price of never abandoning a run that could still have
+/// recovered. Optimizing that out-of-scope multi-host case is deliberately not done here.
+struct RotatingCollector<'a> {
+    /// The orchestrator, for its warn-once latch.
+    magi: &'a Magi,
+    /// The run's registry, holding the endpoint-down and crate-defect latches.
+    registry: Arc<LineageRegistry>,
+    /// The effective quorum the abort criterion compares against.
+    min_agents: usize,
+    tally: SeatTally,
+    /// Pre-seeded per seat so a panicked seat still has a present, chain-empty record; a
+    /// normal return replaces its entry.
+    rotations: BTreeMap<AgentName, AgentRotation>,
+}
+
+impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
+    async fn absorb(
+        &mut self,
+        name: AgentName,
+        joined: Result<RotatingDispatch, tokio::task::JoinError>,
+        pending: usize,
+    ) -> AfterSeat {
+        let decision = match joined {
+            Ok(dispatch) => {
+                let RotatingDispatch {
+                    output: result,
+                    rotation: agent_rotation,
+                    was_retried,
+                    extraction_failures: failures,
+                    completions: records,
+                    degenerate_pool,
+                } = dispatch;
+                self.rotations.insert(name, agent_rotation);
+                // R-15, through the same gate as the builder warnings and for the same
+                // reason: the digests come from the preflight, so a second seat or a second
+                // call naming the same backend adds nothing. Checked on both outcomes rather
+                // than only the failed one, so this arm does not have to know that a seat
+                // which found its pool degenerate cannot have succeeded.
+                if degenerate_pool {
+                    self.magi
+                        .warn_once(WarnOnce::DegenerateDigest { agent: name });
+                }
+                self.tally
+                    .record(name, result, was_retried, failures, records);
+                // Normal outcome: a concurrent mage may still have tripped either latch.
+                resolve_run_abort(
+                    &self.registry,
+                    &self.tally.joined(),
+                    self.tally.successful.len(),
+                    pending,
+                    self.min_agents,
+                )
+                .await
+            }
+            Err(join_err) => {
+                // Panic/abnormal: keep the pre-seed (empty chain — panic never rotates, R6).
+                // The lineage is already freed by the task's `AgentSlotGuard::drop` during
+                // unwind (never `mark_succeeded`). Lost-signal recovery (W11/W18): recover
+                // the abort straight from the registry latches, robust to a panicked
+                // carrier — the SAME resolution the normal arm uses.
+                self.tally.record_panic(name, &join_err);
+                resolve_abnormal_exit(
+                    name,
+                    &join_err,
+                    &self.registry,
+                    &self.tally.joined(),
+                    self.tally.successful.len(),
+                    pending,
+                    self.min_agents,
+                )
+                .await
+            }
+        };
+        match decision {
+            Some(err) => AfterSeat::Abort(err),
+            None => AfterSeat::Continue,
+        }
+    }
+
+    fn succeeded(&self) -> usize {
+        self.tally.successful.len()
+    }
+}
+
+impl RotatingCollector<'_> {
+    /// The dispatch outcome of a rotating run, with the pool snapshot taken before dispatch.
+    fn into_outcome(
+        self,
+        pool_eligibility: BTreeMap<AgentName, Vec<CandidateEligibility>>,
+    ) -> DispatchOutcome {
+        self.tally.into_outcome(self.rotations, pool_eligibility)
     }
 }
 
@@ -2805,21 +2858,13 @@ async fn resolve_endpoint_down(
 /// verdict suffices, and cancelling a run that can still produce it would be the defect this
 /// criterion removes. With nothing done and nothing pending it still fires, because a quorum
 /// of one seat that is no longer reachable is exactly the case the abort exists to catch.
-fn quorum_reachable(successful: usize, remaining: usize, min_agents: usize) -> bool {
-    successful + remaining >= min_agents
-}
-
-/// Seats dispatched but not yet joined.
 ///
-/// DERIVED, never maintained: `joined` holds one entry per seat the loop has processed, so
-/// `total - joined.len()` is the count of handles still to await, and the subtraction cannot
-/// underflow because every joined seat was dispatched. Its failure direction is declared: if
-/// a seat ever resolved without entering `successful` or `failed`, `joined` would undercount
-/// and this would OVERcount, so the abort criterion would lean towards continuing and the
-/// run would fall through to `InsufficientAgents` at the end of the loop — never towards
-/// aborting a run that could still recover.
-fn remaining_seats(total: usize, joined: &BTreeMap<AgentName, ()>) -> usize {
-    total - joined.len()
+/// This is the crate's ONLY statement of the rule "valid + pending >= `min_agents`". Its
+/// readers: [`resolve_endpoint_down`] (the endpoint-down abort) and the end-of-run check of
+/// [`SeatDispatcher::run`] (with nothing pending). A comparison against `min_agents`
+/// written anywhere else is a second copy of the rule that can drift from this one.
+pub(crate) fn quorum_reachable(successful: usize, remaining: usize, min_agents: usize) -> bool {
+    successful + remaining >= min_agents
 }
 
 /// The seats already JOINED when an abort was reached.
