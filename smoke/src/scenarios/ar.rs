@@ -3,6 +3,41 @@
 // Date: 2027-03-30
 
 //! The invalid-key account refusal scenario, `S-AR1`.
+//!
+//! # The property
+//!
+//! A trio pointed at the real vendor with a key that cannot be valid
+//! ([`RunId::AccountRefusedInvalidKey`]) must end in `MagiError::AccountRefused` naming the
+//! endpoint it was configured with, after one request: with every seat required and the seats
+//! dispatched serially, the first refusal makes the quorum unreachable and the other two seats
+//! are never asked. The evidence is what `analyze()` returned and the per-seat causes the crate
+//! wrote, read by variant. It is never the wire: the run does not go through the proxy.
+//!
+//! # How the verdict row is classified
+//!
+//! The first case that applies wins.
+//!
+//! | Case | Row |
+//! |------|-----|
+//! | the credential-free probe got no answer, or a server error | both rows `OUT_OF_SCOPE`, the class in the verdict row's name |
+//! | neither a report nor a typed failure | `SKIP`, the run never happened |
+//! | a report | `OBSERVED`: the vendor accepted the key, its choice |
+//! | the crate classified its own failure as a crate failure | `FAIL` |
+//! | a refusal naming exactly the configured endpoint, two seats unasked | `PASS` |
+//! | any other refusal | `FAIL` |
+//! | no refusal, yet a cause carries a 401 or 402 | `FAIL`: the crate saw it and did not classify it |
+//! | no refusal, the first status in a cause is 5xx | `SKIP` naming the cause |
+//! | no refusal, the first status is anything else | `OBSERVED` with the status and cause |
+//! | no refusal, no status at all | `SKIP` naming the first cause |
+//!
+//! A vendor that answers an invalid key with a status other than 401 or 402 is a fact about
+//! the vendor, so it is recorded and never turns the gate red.
+//!
+//! # Why two rows
+//!
+//! The second row asserts that the key never appears in the rendered error, the causes, the
+//! endpoints or the serialised report. That is a property of the crate even when the vendor
+//! echoes the key in its own body, because the body never reaches the error text.
 
 use crate::config::RunId;
 use crate::runner::{
@@ -59,16 +94,12 @@ fn first_status_cause(reading: &RefusalReading) -> Option<(&str, u16)> {
 /// * `ctx` — what the run produced.
 fn verdict_row(ctx: &RunContext<'_>) -> Assertion {
     let name = NAME_INVALID_KEY_REFUSED;
-    let Some(reading) = ctx.account_refusal else {
-        return if ctx.report.is_some() {
-            observed_acceptance()
-        } else {
-            Assertion::skip(name, NEVER_HAPPENED_REASON)
-        };
-    };
     if ctx.report.is_some() {
         return observed_acceptance();
     }
+    let Some(reading) = ctx.account_refusal else {
+        return Assertion::skip(name, NEVER_HAPPENED_REASON);
+    };
     if ctx.error_class == Some(ErrorClass::CrateFailure) {
         return Assertion {
             name,

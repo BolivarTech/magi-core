@@ -40,13 +40,22 @@ are both still `SKIP`.
 There is a fifth row state, `OBSERVED`, and like `OUT_OF_SCOPE` it contributes to no exit
 code — for the opposite reason. The question was asked and answered; what was answered is a
 fact about the **backend**, not about the crate, so it is recorded with its numbers and is not
-a verdict. It exists for the two request-dialect runs (§6). The same sixteen-token cap sent to
+a verdict. It exists for the two request-dialect runs (§6), for `S-EE8`, and for `S-AR1`, where
+a vendor answers an invalid key with something other than 401 or 402. The same sixteen-token cap sent to
 Ollama under the default `max_completion_tokens` comes back cut, which is a pass about the
 crate. Sent under the classic `max_tokens`, what comes back is a fact about the backend: Ollama
 honours it, and a server that ignored it would let the model run past the cap. Reporting that
 second reading as `PASS` would certify a backend property as a property of the product;
 reporting it as `SKIP` would make every healthy run exit `2` over a reading that was made.
 The certificate counts observations on their own line item, apart from the passes.
+
+`S-AR1` can also end `OUT_OF_SCOPE`, which exits `0`. Before it sends the invalid key it sends
+the vendor a bare `GET` with no credential; if that probe gets no answer, or a server error, the
+question was never asked. Both rows are then out of scope, the class of the cause is in the
+name of the verdict row, and the detail is in the run's error. The probe shows that the **host**
+answers. It does not show that the completions route works: a vendor that answers the probe and
+then fails the real request lands in the `SKIP` and `OBSERVED` cases instead, which exit `2`
+and are settled by running again.
 
 ## 2. Two dependency modes
 
@@ -136,6 +145,15 @@ every green row above it meaningless, and skipping on it would hide exactly the 
 invalidates the run. The line between the two cases is whether the proxy KNOWS it failed: one it
 reports, and we skip; the other it cannot see, and only a comparison catches.
 
+**One run does not go through the proxy at all.** `account_refused_invalid_key` talks straight
+to `https://ollama.com/v1`, the second deliberate exception to the rule above (the first is the
+direct half of the transparency probe). The proxy forwards to a single upstream, the local
+Ollama daemon, which signs with its own session and never relays a bearer token. A second
+upstream for one request that costs nothing would be new code in the most delicate part of the
+harness, to observe something its scenario does not read: `S-AR1` judges what `analyze()`
+returned and the causes the crate wrote, never the wire. The run's `records` are empty, and so
+the transparency check does not cover it.
+
 ## 4. The contention probe, and its declared scope
 
 Before any run, the harness asks the backend for **one real completion of one token** — a `POST`
@@ -196,12 +214,12 @@ The order is enforced rather than conventional: the ledger refuses to produce a 
 estimate was announced first. Before the spend the number is a decision the operator can still
 make; after it, the same number is only a receipt.
 
-The default invocation runs **fifteen** backend runs: nine trio runs over a small payload —
+The default invocation runs **sixteen** backend runs: nine trio runs over a small payload —
 happy path, rotation, degradation, mixed trio, the crate-defect replay, the pool-eligibility
 one, the endpoint blip, the dead endpoint and the serial-dispatch one — plus **two** over the
 large one, plus the
 **two request-dialect runs** and the **two native-reasoning-control runs** (§6.1), none of
-which are trios, and one run with no backend.
+which are trios, the **invalid-key run** (below), and one run with no backend.
 
 **The two dialect runs are one direct completion each, and the cheapest thing here after the
 dead endpoint.** Both send the small payload through one `OpenAiCompatibleProvider` on the last
@@ -265,6 +283,30 @@ channel ON — one reads a completion that spent more than the old default would
 other reads a trace — while `S8b` needs it OFF, because what it certifies is that switching the
 channel off makes the payload converge. Both properties are about the same payload and cannot
 share a run. Naming the cost is better than quietly weakening one of them.
+
+### The invalid-key run (`S-AR1`, `account_refused_invalid_key`)
+
+`S-AR1` sends the real vendor a key that cannot be valid and checks what the crate does with the
+refusal. It covers R-10 and scenario S-MS3-02 (the 401 half). The key is the literal
+`magi-smoke-deliberately-invalid-key`: it is not a secret, it is never read from the
+environment or the configuration, and a vendor that accepted it would show up as an
+`OBSERVED` row, not be hidden. The trio is built against `https://ollama.com/v1`, serially, with
+`min_agents` equal to the number of seats, so that once the first seat gets no verdict the
+quorum is unreachable and the other two are never asked.
+
+**It costs one rejected request and nothing else.** The vendor refuses the key before it
+generates anything, so the run spends no credit and takes about a second. It does not read the
+model configuration, so the cheap profile and the certifying run run the same thing. The
+request count has a condition: it is one **while the vendor refuses the key**. If the vendor
+accepted it and answered (the `OBSERVED` case), the quorum would stay reachable and the run
+would send three requests, or up to six when a successful answer comes back malformed and
+triggers the corrective retry.
+
+**The expected answer is `PASS`, measured on 2026-12-18.** The vendor answered `401` with
+`{"error":{"message":"Unauthorized",...}}` and no `www-authenticate` header, and answered
+`404` to the credential-free probe. A `PASS` here counts as a verified property of the
+certificate; an `OBSERVED` counts as an observation. The second row of the scenario checks that
+the key never shows up in the rendered error, the per-seat causes or the serialised report.
 
 ### The serial-dispatch run (`S-D1`)
 
@@ -438,6 +480,20 @@ Anyone reading a certificate needs to know what was **not** verified.
 - **Serial dispatch is verified for overlap, not for its purpose.** `S-D1` shows that no two
   completions were in flight at once against the configured endpoint; the benefit against a
   single local GPU is out of scope and not measured (§6).
+- **`S-AR1` leaves four things unverified.** (a) The `402` path is never exercised against a
+  real backend: provoking it means emptying an account, so it is covered by the real-socket test
+  in the crate and by the `classify_error` test in this harness. (b) The run bypasses the proxy
+  (§3), so its `records` are empty and transparency is not checked on it. (c) The outcome
+  depends on what the vendor chooses to answer, measured on the day above; a vendor that changes
+  shows up as `OBSERVED`, never as a `FAIL`. (d) Every invocation sends one request carrying an
+  invalid key from the developer's IP address, preceded by the credential-free probe, and a gate
+  with several smoke rounds sends one per round. If the vendor started limiting or flagging
+  that traffic, the row would turn `OBSERVED` with a 429 and the user decides whether the
+  scenario stays. That row only sees what the vendor answers to the invalid key; an IP block
+  shows up in the **other** rows that use the same vendor. A real-key row that fails with
+  429 or 403 right after `S-AR1`, in a run where it passed before, should not be blamed on the
+  crate or the model. Report both rows and the time, and repeat from another network or later.
+  (The count in (d) is one while the vendor refuses the key; see the invalid-key section in §6.)
 - **The classic request dialect is recorded against Ollama, never verified.** `S-R7b` sends
   `max_tokens`, so the row can only say what the backend did with the field. The property the
   classic dialect exists for, a way back for a server that *ignores* `max_completion_tokens`,
