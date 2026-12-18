@@ -1165,3 +1165,51 @@ async fn serial_refusal_does_not_touch_a_later_seat_on_another_endpoint() {
     assert!(report.failed_agents.contains_key(&AgentName::Caspar));
     assert!(report.rotations[&AgentName::Caspar].chain.is_empty());
 }
+
+/// Two accounts on ONE host, both refused, end to end: the error names the origin once and no
+/// key reaches its text, its debug form or the serialized partial run. Parallel and without a
+/// pool, so every seat runs once and the refusals come from the primaries themselves.
+#[tokio::test]
+async fn two_refused_keys_on_one_host_name_the_origin_once_and_never_a_key() {
+    const KEYS: [&str; 2] = ["sk-first-account-key", "sk-second-account-key"];
+    let keyed = |model: &str, key: &str| {
+        ScriptProvider::with_keyed_endpoint(model, vec![Beh::PaymentRequired], A.0, A.1, A.2, key)
+    };
+    let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            keyed("m-a", KEYS[0]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            keyed("b-a", KEYS[1]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            on(B, "c-b", vec![Beh::Ok]),
+            Lineage::new("deepseek"),
+        )
+        .with_dispatch_mode(DispatchMode::Parallel)
+        .build()
+        .unwrap();
+    let err = magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    let shown = format!("{err} {err:?}");
+    match &err {
+        MagiError::AccountRefused {
+            endpoints, partial, ..
+        } => {
+            assert_eq!(endpoints, &vec!["https://a.example:443".to_string()]);
+            let serialized = serde_json::to_string(partial.as_ref()).unwrap();
+            for key in KEYS {
+                assert!(!shown.contains(key), "{shown} leaks {key}");
+                assert!(!serialized.contains(key), "{serialized} leaks {key}");
+            }
+        }
+        other => panic!("expected AccountRefused, got {other:?}"),
+    }
+}
