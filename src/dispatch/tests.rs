@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::error::ProviderError;
+use super::{AfterSeat, SeatCollector, SeatDispatcher, SeatJob};
+use crate::error::{MagiError, PartialRun, ProviderError};
 use crate::orchestrator::{DispatchMode, Magi, MagiBuilder, SerialOrder};
 use crate::provider::{Completion, CompletionConfig, LlmProvider};
 use crate::rotation::{FallbackPool, Lineage, ProviderProbe};
@@ -90,7 +91,9 @@ enum SeatBeh {
     Fail503,
     Hang,
     Panic,
+    NoGeneration,
     RetryAfter30,
+    Network,
 }
 
 /// Increments its counter when dropped while armed: proof that an in-flight future was torn down.
@@ -166,6 +169,10 @@ impl LlmProvider for GaugedSeat {
                 unreachable!()
             }
             SeatBeh::Panic => panic!("seat panic"),
+            SeatBeh::Network => Err(ProviderError::Network {
+                message: "connection refused".into(),
+            }),
+            SeatBeh::NoGeneration => Err(ProviderError::NoGeneration { done_reason: None }),
         };
         self.tl.completions.leave();
         self.tl.push(Event::CompletionEnd(self.model.clone()));
@@ -887,5 +894,596 @@ async fn serial_and_parallel_drop_during_the_preflight_tears_the_probe_down() {
             0,
             "{mode:?}"
         );
+    }
+}
+
+// ---- Task 6 ----
+
+// A literal with struct update: `default()` followed by `cfg.min_agents = ..` is
+// `clippy::field_reassign_with_default` under `-D warnings`.
+fn with_min_agents(builder: MagiBuilder, min_agents: usize) -> MagiBuilder {
+    builder.with_consensus_config(crate::consensus::ConsensusConfig {
+        min_agents,
+        ..Default::default()
+    })
+}
+
+// `*partial`: the field is a `Box<PartialRun>`.
+fn insufficient(
+    result: Result<crate::reporting::MagiReport, MagiError>,
+) -> (usize, usize, PartialRun) {
+    match result {
+        Err(MagiError::InsufficientAgents {
+            succeeded,
+            required,
+            partial,
+        }) => (succeeded, required, *partial),
+        other => panic!("expected InsufficientAgents, got {other:?}"),
+    }
+}
+
+// `PartialRun` carries only `not_dispatched` so far; the per-seat failure causes join it when the
+// collectors start reporting them.
+#[tokio::test(start_paused = true)]
+async fn serial_two_failures_with_min_two_never_dispatch_the_third() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Fail503, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+        let r = with_min_agents(trio(&m, &b, &c, path), 2)
+            .with_dispatch_mode(serial())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        let (succeeded, required, partial) = insufficient(r);
+        assert_eq!((succeeded, required), (0, 2), "{path:?}");
+        assert_eq!(
+            partial.not_dispatched.into_iter().collect::<Vec<_>>(),
+            [AgentName::Balthasar],
+            "{path:?}"
+        );
+        assert_eq!(b.calls(), 0, "{path:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_first_failure_with_min_three_stops_at_once() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+        let r = with_min_agents(trio(&m, &b, &c, path), 3)
+            .with_dispatch_mode(serial())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        let (_, _, partial) = insufficient(r);
+        assert_eq!(
+            partial.not_dispatched.into_iter().collect::<Vec<_>>(),
+            [AgentName::Balthasar, AgentName::Melchior],
+            "{path:?}"
+        );
+        assert_eq!(m.calls() + b.calls(), 0, "{path:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_one_failure_with_min_two_still_dispatches_the_rest() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+        let report = with_min_agents(trio(&m, &b, &c, path), 2)
+            .with_dispatch_mode(serial())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await
+            .unwrap();
+        assert_eq!(report.agents.len(), 2, "{path:?}");
+        assert_eq!((m.calls(), b.calls()), (1, 1), "{path:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_never_cuts_on_an_unreachable_quorum() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Fail503, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+        let r = with_min_agents(trio(&m, &b, &c, path), 2)
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        let (succeeded, _, partial) = insufficient(r);
+        assert_eq!(succeeded, 1, "{path:?}");
+        assert!(partial.not_dispatched.is_empty(), "{path:?}");
+        assert_eq!((m.calls(), b.calls(), c.calls()), (1, 1, 1), "{path:?}");
+    }
+}
+
+// The quorum cut with a seat that REALLY rotates. `trio`'s rotating path has an empty pool, so the
+// tests above never put a rotation between a failed primary and the quorum check. These two do: the
+// check must run after the seat's retries and rotations are spent, never on the primary's failure
+// alone.
+
+/// The trio on the rotating path with ONE candidate, `cand`, and one rotation allowed.
+fn trio_with_one_candidate(
+    m: &Arc<GaugedSeat>,
+    b: &Arc<GaugedSeat>,
+    c: &Arc<GaugedSeat>,
+    cand: &Arc<GaugedSeat>,
+) -> MagiBuilder {
+    MagiBuilder::new(Arc::clone(m) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            Arc::clone(m) as Arc<dyn LlmProvider>,
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            Arc::clone(b) as Arc<dyn LlmProvider>,
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            Arc::clone(c) as Arc<dyn LlmProvider>,
+            Lineage::new("deepseek"),
+        )
+        .with_fallback_pool(
+            FallbackPool::builder()
+                .push(
+                    Arc::clone(cand) as Arc<dyn LlmProvider>,
+                    Lineage::new("zhipu"),
+                )
+                .max_rotations(1)
+                .build(),
+        )
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_cut_waits_for_a_rotating_seat_to_spend_its_rotation() {
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+    let zhipu = GaugedSeat::new("p-zhipu", SeatBeh::Fail503, &tl);
+    let r = with_min_agents(trio_with_one_candidate(&m, &b, &c, &zhipu), 3)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    let (succeeded, required, partial) = insufficient(r);
+    assert_eq!((succeeded, required), (0, 3));
+    assert_eq!(
+        (c.calls(), zhipu.calls()),
+        (1, 1),
+        "the seat rotated before the cut"
+    );
+    assert_eq!(
+        m.calls() + b.calls(),
+        0,
+        "the quorum was unreachable once Caspar's rotation failed"
+    );
+    assert_eq!(
+        partial.not_dispatched.into_iter().collect::<Vec<_>>(),
+        [AgentName::Balthasar, AgentName::Melchior]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_does_not_cut_when_a_rotating_seat_recovers() {
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+    let zhipu = GaugedSeat::new("p-zhipu", SeatBeh::Ok, &tl);
+    let report = with_min_agents(trio_with_one_candidate(&m, &b, &c, &zhipu), 3)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await
+        .expect("Caspar's rotation answered, so the quorum of three is met");
+    assert_eq!(report.agents.len(), 3);
+    assert_eq!(report.rotations[&AgentName::Caspar].model_used, "p-zhipu");
+    assert_eq!((m.calls(), b.calls()), (1, 1));
+}
+
+// The quorum is checked once before the first dispatch, on both paths, and the refusal comes
+// BEFORE the rotating path's preflight: a run that cannot reach its quorum sends no probe either.
+// `trio`'s rotating path declares no probe, so the probe count is measured on `probing_builder`.
+#[tokio::test(start_paused = true)]
+async fn serial_min_agents_above_the_seat_count_dispatches_nothing() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let (m, b, c) = ok_trio(&tl);
+        let r = with_min_agents(trio(&m, &b, &c, path), 4)
+            .with_dispatch_mode(serial())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        let (succeeded, required, partial) = insufficient(r);
+        assert_eq!((succeeded, required), (0, 4), "{path:?}");
+        assert_eq!(
+            partial.not_dispatched.len(),
+            3,
+            "no seat can make an unreachable quorum reachable ({path:?})"
+        );
+        assert_eq!((c.calls(), m.calls(), b.calls()), (0, 0, 0), "{path:?}");
+    }
+    let tl = Timeline::new();
+    let r = with_min_agents(probing_builder(&tl, SeatBeh::Ok, serial()), 4)
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    let (succeeded, required, partial) = insufficient(r);
+    assert_eq!((succeeded, required), (0, 4));
+    assert_eq!(partial.not_dispatched.len(), 3);
+    assert!(
+        probe_starts(&tl).is_empty(),
+        "the refusal comes before the preflight: {:?}",
+        probe_starts(&tl)
+    );
+    assert!(tl.completion_starts().is_empty());
+}
+
+// The check before the first dispatch is serial only:
+// in parallel an unreachable quorum still dispatches every seat and fails at the end-of-run check, as in 4.2.0.
+// Both paths, and the parallel preflight still runs.
+#[tokio::test(start_paused = true)]
+async fn parallel_min_agents_above_the_seat_count_still_dispatches_every_seat() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let (m, b, c) = ok_trio(&tl);
+        let r = with_min_agents(trio(&m, &b, &c, path), 4)
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        let (succeeded, required, partial) = insufficient(r);
+        assert_eq!((succeeded, required), (3, 4), "{path:?}");
+        assert!(partial.not_dispatched.is_empty(), "{path:?}");
+        assert_eq!((m.calls(), b.calls(), c.calls()), (1, 1, 1), "{path:?}");
+    }
+    let tl = Timeline::new();
+    let r = with_min_agents(probing_builder(&tl, SeatBeh::Ok, DispatchMode::Parallel), 4)
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    let (succeeded, _, _) = insufficient(r);
+    assert_eq!(succeeded, 3);
+    assert_eq!(
+        probe_starts(&tl).len(),
+        10,
+        "parallel keeps the 4.2.0 preflight"
+    );
+}
+
+/// Same behaviour in both modes beyond the happy path: the collection the dispatcher rebuilt
+/// (failure causes, completions, extraction failures, the rotation chain) reads the same in parallel and in any
+/// serial order. Byte identity is valid here for the reason `serial_order_never_changes_the_serialized_report`
+/// gives (no time in the report, every map ordered by key, `agents` in creation order) and because a single seat
+/// fails or rotates; a divergence is a finding, never a reason to loosen the assertion.
+#[tokio::test(start_paused = true)]
+async fn serial_and_parallel_reports_match_for_a_failed_or_a_rotated_seat() {
+    let modes = [
+        DispatchMode::Parallel,
+        serial(),
+        DispatchMode::Serial(
+            SerialOrder::new([AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior])
+                .unwrap(),
+        ),
+    ];
+    for path in PATHS {
+        let mut rendered = Vec::new();
+        for mode in &modes {
+            let tl = Timeline::new();
+            let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+            let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+            let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+            let report = trio(&m, &b, &c, path)
+                .with_dispatch_mode(mode.clone())
+                .build()
+                .unwrap()
+                .analyze(&Mode::CodeReview, "x")
+                .await
+                .expect("two verdicts meet the default quorum of two");
+            assert!(
+                report.failed_agents.contains_key(&AgentName::Caspar),
+                "{mode:?} {path:?}"
+            );
+            rendered.push(serde_json::to_string(&report).unwrap());
+        }
+        assert!(
+            rendered.windows(2).all(|w| w[0] == w[1]),
+            "a failed seat reads differently by mode on {path:?}"
+        );
+    }
+    let mut rendered = Vec::new();
+    for mode in &modes {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+        let zhipu = GaugedSeat::new("p-zhipu", SeatBeh::Ok, &tl);
+        let report = trio_with_one_candidate(&m, &b, &c, &zhipu)
+            .with_dispatch_mode(mode.clone())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await
+            .expect("Caspar's rotation answered");
+        assert_eq!(
+            report.rotations[&AgentName::Caspar].model_used,
+            "p-zhipu",
+            "{mode:?}"
+        );
+        rendered.push(serde_json::to_string(&report).unwrap());
+    }
+    assert!(
+        rendered.windows(2).all(|w| w[0] == w[1]),
+        "a rotated seat reads differently by mode"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_min_agents_zero_is_one_and_dispatches_every_seat() {
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Fail503, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Fail503, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Fail503, &tl);
+    let r = with_min_agents(trio(&m, &b, &c, Path::Plain), 0)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    let (succeeded, required, partial) = insufficient(r);
+    assert_eq!((succeeded, required), (0, 1));
+    assert!(partial.not_dispatched.is_empty());
+    assert_eq!((c.calls(), m.calls(), b.calls()), (1, 1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_crate_defect_aborts_before_the_next_seat() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::NoGeneration, &tl);
+        let r = trio(&m, &b, &c, path)
+            .with_dispatch_mode(serial())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        assert!(
+            matches!(r, Err(MagiError::CrateDefect { .. })),
+            "{path:?}: {r:?}"
+        );
+        assert_eq!(m.calls() + b.calls(), 0, "{path:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_endpoint_down_takes_precedence_and_stops_dispatch() {
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Network, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Network, &tl);
+    let r = trio(&m, &b, &c, Path::Rotating)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    assert!(matches!(r, Err(MagiError::EndpointDown { .. })), "{r:?}");
+    assert_eq!(b.calls(), 0);
+}
+
+// ---- the two aborts name the seats they never dispatched ----
+
+// Returns `(succeeded, required, partial)`, the same shape as `insufficient`.
+fn endpoint_down(
+    result: Result<crate::reporting::MagiReport, MagiError>,
+) -> (usize, usize, PartialRun) {
+    match result {
+        Err(MagiError::EndpointDown {
+            succeeded,
+            required,
+            partial,
+            ..
+        }) => (succeeded, required, *partial),
+        other => panic!("expected EndpointDown, got {other:?}"),
+    }
+}
+
+fn crate_defect_partial(result: Result<crate::reporting::MagiReport, MagiError>) -> PartialRun {
+    match result {
+        Err(MagiError::CrateDefect { partial, .. }) => *partial,
+        other => panic!("expected CrateDefect, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_endpoint_down_names_the_undispatched_seats() {
+    // Serial order is Caspar, Melchior, Balthasar. The endpoint-down latch needs two distinct lineages
+    // failing at the connection level, so it trips after the SECOND seat; Balthasar is the one never sent.
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Network, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Network, &tl);
+    let r = trio(&m, &b, &c, Path::Rotating)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    let (succeeded, required, partial) = endpoint_down(r);
+    // no verdict yet, default quorum 2
+    assert_eq!((succeeded, required), (0, 2));
+    assert_eq!(
+        partial.not_dispatched.into_iter().collect::<Vec<_>>(),
+        [AgentName::Balthasar]
+    );
+    assert_eq!((c.calls(), m.calls(), b.calls()), (1, 1, 0));
+}
+
+// ---- EndpointDown counts ----
+
+#[tokio::test(start_paused = true)]
+async fn parallel_endpoint_down_reports_the_verdicts_already_joined() {
+    // Parallel joins in creation order (Melchior, Balthasar, Caspar). After Melchior 0 + 2 pending and after
+    // Balthasar 1 + 1 pending still reach 2; after Caspar 1 + 0 does not, with the latch set by the two
+    // Network lineages. So the error is cut holding ONE verdict: `succeeded` is 1, not 0.
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Network, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Network, &tl);
+    let r = trio(&m, &b, &c, Path::Rotating)
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    let (succeeded, required, partial) = endpoint_down(r);
+    assert_eq!((succeeded, required), (1, 2));
+    assert!(partial.not_dispatched.is_empty());
+    assert_eq!((m.calls(), b.calls(), c.calls()), (1, 1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_endpoint_down_reports_the_effective_min_agents() {
+    // A configured 0 is 1 (src/consensus.rs:229). Serial order Caspar, Melchior, Balthasar, all Network:
+    // the latch is set after Melchior, but 0 + 1 pending still reaches 1, so Balthasar is dispatched;
+    // after it 0 + 0 does not. `required` is the EFFECTIVE quorum, as in `InsufficientAgents`.
+    let tl = Timeline::new();
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Network, &tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Network, &tl);
+    let c = GaugedSeat::new("m-caspar", SeatBeh::Network, &tl);
+    let r = with_min_agents(trio(&m, &b, &c, Path::Rotating), 0)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "x")
+        .await;
+    let (succeeded, required, partial) = endpoint_down(r);
+    assert_eq!((succeeded, required), (0, 1));
+    assert!(partial.not_dispatched.is_empty());
+    assert_eq!((c.calls(), m.calls(), b.calls()), (1, 1, 1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_crate_defect_names_the_undispatched_seats() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::NoGeneration, &tl);
+        let r = trio(&m, &b, &c, path)
+            .with_dispatch_mode(serial())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        let partial = crate_defect_partial(r);
+        assert_eq!(
+            partial.not_dispatched.into_iter().collect::<Vec<_>>(),
+            [AgentName::Balthasar, AgentName::Melchior],
+            "{path:?}"
+        );
+        assert_eq!(m.calls() + b.calls(), 0, "{path:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_abort_leaves_not_dispatched_empty() {
+    for path in PATHS {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::NoGeneration, &tl);
+        let r = trio(&m, &b, &c, path)
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await;
+        assert!(
+            crate_defect_partial(r).not_dispatched.is_empty(),
+            "{path:?}"
+        );
+        assert_eq!((m.calls(), b.calls(), c.calls()), (1, 1, 1), "{path:?}");
+    }
+}
+
+// -- the dispatcher itself, with a collector that aborts on the first seat it folds in --
+
+/// Aborts on the first seat it folds in, like a collector whose endpoint-down latch trips at once.
+struct AbortFirst;
+
+impl SeatCollector<bool> for AbortFirst {
+    async fn absorb(
+        &mut self,
+        _name: AgentName,
+        _joined: Result<bool, tokio::task::JoinError>,
+        _pending: usize,
+    ) -> AfterSeat {
+        // `succeeded`/`required`
+        AfterSeat::Abort(MagiError::EndpointDown {
+            lineages: Vec::new(),
+            succeeded: 0,
+            required: 2,
+            partial: Box::default(),
+        })
+    }
+    fn succeeded(&self) -> usize {
+        0
+    }
+}
+
+fn creation_order_jobs() -> Vec<SeatJob<bool>> {
+    [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar]
+        .into_iter()
+        .map(|name| SeatJob {
+            name,
+            run: Box::pin(async { true }),
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_attaches_not_dispatched_to_a_collector_abort() {
+    // Serial default order is Caspar first, so the two seats left pending are Balthasar and Melchior
+    // (BTreeSet order). Parallel has already spawned all three: nothing is undispatched.
+    let cases: [(DispatchMode, Vec<AgentName>); 2] = [
+        (serial(), vec![AgentName::Balthasar, AgentName::Melchior]),
+        (DispatchMode::Parallel, vec![]),
+    ];
+    for (mode, expected) in cases {
+        let err = SeatDispatcher::new(&mode, 2)
+            .run(creation_order_jobs(), &mut AbortFirst)
+            .await
+            .unwrap_err();
+        match err {
+            MagiError::EndpointDown { partial, .. } => {
+                assert_eq!(
+                    partial.not_dispatched.into_iter().collect::<Vec<_>>(),
+                    expected,
+                    "{mode:?}"
+                );
+            }
+            other => panic!("expected EndpointDown, got {other:?}"),
+        }
     }
 }

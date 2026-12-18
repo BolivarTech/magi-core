@@ -12,8 +12,8 @@
 
 // Error types
 pub use crate::error::{
-    AbandonReason, ExternalErrorKind, MAX_EXTERNAL_MESSAGE_BYTES, MagiError, ProviderError,
-    ResponseContractCause,
+    AbandonReason, ExternalErrorKind, MAX_EXTERNAL_MESSAGE_BYTES, MagiError, PartialRun,
+    ProviderError, ResponseContractCause,
 };
 
 // Backoff / retry policy

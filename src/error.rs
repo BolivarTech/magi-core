@@ -2,9 +2,14 @@
 // Version: 4.2.0
 // Date: 2026-09-20
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::{Duration, Instant};
+
+use serde::Serialize;
 use thiserror::Error;
+
+use crate::schema::AgentName;
 
 /// The reason `RetryProvider` deliberately stopped retrying.
 ///
@@ -819,11 +824,14 @@ pub enum MagiError {
 
     /// Fewer agents completed successfully than the minimum threshold.
     #[error("insufficient agents: {succeeded} succeeded, {required} required")]
+    #[non_exhaustive]
     InsufficientAgents {
         /// Number of agents that completed successfully.
         succeeded: usize,
         /// Minimum number of agents required.
         required: usize,
+        /// What the run still knows per seat.
+        partial: Box<PartialRun>,
     },
 
     /// JSON deserialization failure.
@@ -883,9 +891,16 @@ pub enum MagiError {
     /// consensus rather than degrade; a run whose seats rotated and recovered is
     /// never abandoned on the latch alone. Additive (enabled by `#[non_exhaustive]`).
     #[error("endpoint down: no lineage reachable ({})", .lineages.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(", "))]
+    #[non_exhaustive]
     EndpointDown {
         /// The connection-failed lineages that tripped the fast-fail.
         lineages: Vec<crate::rotation::Lineage>,
+        /// Seats that had produced a valid verdict when the run was cut.
+        succeeded: usize,
+        /// The effective quorum (`min_agents`).
+        required: usize,
+        /// What the run still knows per seat.
+        partial: Box<PartialRun>,
     },
 
     /// A defect in **this crate**, detected at run time. Aborts the run.
@@ -927,6 +942,8 @@ pub enum MagiError {
         /// started". Empty is the common case, because the discriminant is that no generation
         /// happened, so the backend answers in fractions of a second.
         joined_before_abort: Vec<crate::schema::AgentName>,
+        /// What the run still knows per seat.
+        partial: Box<PartialRun>,
     },
 
     /// A resolvable system prompt violates the verdict-marker contract.
@@ -971,6 +988,22 @@ pub enum MagiError {
         /// Which rule was violated, and how to check it before deploying.
         reason: String,
     },
+}
+
+/// What a run that fell below `min_agents` still knows, per seat.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct PartialRun {
+    /// Seats never dispatched because the quorum was already unreachable (serial only).
+    pub not_dispatched: BTreeSet<AgentName>,
+}
+
+impl MagiError {
+    /// Attaches `partial` to the variants that carry one.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    pub(crate) fn with_partial(self, _partial: PartialRun) -> MagiError {
+        self
+    }
 }
 
 impl From<serde_json::Error> for MagiError {
@@ -1316,6 +1349,7 @@ mod tests {
             model: "glm-5.2:cloud".to_string(),
             // Empty is the honest value here: nothing had answered when a scripted defect fires.
             joined_before_abort: Vec::new(),
+            partial: Box::default(),
         };
         let rendered = e.to_string();
         assert!(rendered.contains("no generation - token counters absent"));
@@ -1337,6 +1371,9 @@ mod tests {
         use crate::rotation::Lineage;
         let e = MagiError::EndpointDown {
             lineages: vec![Lineage::from("a"), Lineage::from("b")],
+            succeeded: 0,
+            required: 2,
+            partial: Box::default(),
         };
         assert!(matches!(e, MagiError::EndpointDown { .. }));
         assert!(e.to_string().contains("endpoint")); // Display mentions endpoint-down
@@ -1508,6 +1545,7 @@ mod tests {
         let err = MagiError::InsufficientAgents {
             succeeded: 1,
             required: 2,
+            partial: Box::default(),
         };
         let display = format!("{err}");
         assert!(
@@ -1982,5 +2020,104 @@ mod tests {
         let err = ProviderError::external("", ExternalErrorKind::Other);
         assert_eq!(external_message(&err), "");
         assert!(!err.to_string().contains("truncated"));
+    }
+
+    // ---- the partial run carried by the errors that cut a run short ----
+
+    use crate::rotation::Lineage;
+    use crate::schema::AgentName;
+
+    #[test]
+    fn with_partial_fills_the_variants_that_carry_one_and_leaves_the_rest_alone() {
+        let mut partial = PartialRun::default();
+        partial.not_dispatched.insert(AgentName::Melchior);
+        // `with_partial` leaves the counts alone
+        let down = MagiError::EndpointDown {
+            lineages: Vec::new(),
+            succeeded: 1,
+            required: 3,
+            partial: Box::default(),
+        }
+        .with_partial(partial.clone());
+        assert!(matches!(
+            down,
+            MagiError::EndpointDown { succeeded: 1, required: 3, partial: ref p, .. } if **p == partial
+        ));
+        let defect = MagiError::CrateDefect {
+            observation: "o".into(),
+            hypothesis: "h",
+            agent: AgentName::Caspar,
+            model: "m".into(),
+            joined_before_abort: Vec::new(),
+            partial: Box::default(),
+        }
+        .with_partial(partial.clone());
+        assert!(matches!(defect, MagiError::CrateDefect { partial: ref p, .. } if **p == partial));
+        let short = MagiError::InsufficientAgents {
+            succeeded: 0,
+            required: 2,
+            partial: Box::default(),
+        }
+        .with_partial(partial.clone());
+        assert!(
+            matches!(short, MagiError::InsufficientAgents { partial: ref p, .. } if **p == partial)
+        );
+        let other = MagiError::InvalidInput { reason: "r".into() }.with_partial(partial);
+        assert!(
+            matches!(other, MagiError::InvalidInput { .. }),
+            "any other variant comes back untouched"
+        );
+    }
+
+    #[test]
+    fn endpoint_down_and_crate_defect_display_is_unchanged_by_the_partial_run() {
+        let mut partial = PartialRun::default();
+        partial.not_dispatched.insert(AgentName::Balthasar);
+        // the counts stay out of the text too
+        let down = MagiError::EndpointDown {
+            lineages: vec![Lineage::from("a")],
+            succeeded: 1,
+            required: 2,
+            partial: Box::new(partial.clone()),
+        };
+        assert_eq!(down.to_string(), "endpoint down: no lineage reachable (a)");
+        let defect = MagiError::CrateDefect {
+            observation: "obs".into(),
+            hypothesis: "hyp",
+            agent: AgentName::Caspar,
+            model: "m".into(),
+            joined_before_abort: Vec::new(),
+            partial: Box::new(partial),
+        };
+        assert_eq!(
+            defect.to_string(),
+            "defect in magi-core, run aborted: obs; hyp (agent Caspar, model m)"
+        );
+    }
+
+    #[test]
+    fn insufficient_agents_display_is_unchanged_by_the_partial_run() {
+        let mut partial = PartialRun::default();
+        partial.not_dispatched.insert(AgentName::Balthasar);
+        let err = MagiError::InsufficientAgents {
+            succeeded: 0,
+            required: 2,
+            partial: Box::new(partial),
+        };
+        assert_eq!(
+            err.to_string(),
+            "insufficient agents: 0 succeeded, 2 required"
+        );
+    }
+
+    #[test]
+    fn a_partial_run_serializes_its_undispatched_seats_in_lowercase() {
+        let mut partial = PartialRun::default();
+        partial.not_dispatched.insert(AgentName::Melchior);
+        partial.not_dispatched.insert(AgentName::Balthasar);
+        assert_eq!(
+            serde_json::to_string(&partial).unwrap(),
+            r#"{"not_dispatched":["balthasar","melchior"]}"#
+        );
     }
 }

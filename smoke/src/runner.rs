@@ -2163,25 +2163,22 @@ fn timings_of(magi: &Magi) -> Timings {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_two_failures_the_crate_reports_correctly_are_not_crate_failures() {
-        // Both are the crate telling the truth about the world around it: no
-        // reachable endpoint, or too few seats left to reach consensus. Neither
-        // is `analyze()` breaking, and reading them as such sends whoever runs
-        // this into the crate over a backend that died.
-        assert_eq!(
-            classify_error(&MagiError::EndpointDown {
-                lineages: vec![Lineage::new("alibaba")],
-            }),
-            ErrorClass::Environment
-        );
-        assert_eq!(
-            classify_error(&MagiError::InsufficientAgents {
-                succeeded: 0,
-                required: 2,
-            }),
-            ErrorClass::Environment
-        );
+    // Too few seats left to reach consensus is the crate telling the truth about the
+    // world around it, not `analyze()` breaking; reading it as a crate failure sends
+    // whoever runs this into the crate over a backend that died. The variant can no
+    // longer be built by literal outside the crate, so a real run produces it. Its
+    // sibling `EndpointDown` cannot be produced here without a dead endpoint and a
+    // pool; the live `S-R5b` scenario covers its classification.
+    #[tokio::test]
+    async fn a_real_insufficient_agents_is_an_environment_failure() {
+        let stub: Arc<dyn LlmProvider> = Arc::new(crate::external::AlwaysFailsExternally);
+        let magi = MagiBuilder::new(Arc::clone(&stub)).build().unwrap();
+        let err = magi
+            .analyze(&Mode::CodeReview, "fn main() {}")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, MagiError::InsufficientAgents { .. }));
+        assert_eq!(classify_error(&err), ErrorClass::Environment);
     }
 
     #[test]

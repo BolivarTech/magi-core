@@ -1625,6 +1625,10 @@ impl Magi {
         let retry_enabled = self.config.retry_on_schema_error;
         let validator: Arc<Validator> = Arc::clone(&self.validator);
 
+        let dispatcher =
+            SeatDispatcher::new(&self.config.dispatch, self.consensus_engine.min_agents());
+        dispatcher.refuse_unreachable_quorum()?;
+
         let mut collector = PlainCollector {
             tally: SeatTally::new(&agents, &agent_models),
         };
@@ -1643,9 +1647,7 @@ impl Magi {
             })
             .collect();
 
-        SeatDispatcher::new(&self.config.dispatch, self.consensus_engine.min_agents())
-            .run(jobs, &mut collector)
-            .await?;
+        dispatcher.run(jobs, &mut collector).await?;
         Ok(collector.into_outcome(agent_models))
     }
 
@@ -1669,6 +1671,9 @@ impl Magi {
         let completion = self.config.completion.clone();
         let retry_enabled = self.config.retry_on_schema_error;
         let validator: Arc<Validator> = Arc::clone(&self.validator);
+        let dispatcher =
+            SeatDispatcher::new(&self.config.dispatch, self.consensus_engine.min_agents());
+        dispatcher.refuse_unreachable_quorum()?;
 
         // Seed the registry with each agent's active (lineage, model). A declared
         // primary lineage wins; otherwise a synthetic per-agent label keeps the
@@ -1830,9 +1835,7 @@ impl Magi {
             })
             .collect();
 
-        SeatDispatcher::new(&self.config.dispatch, collector.min_agents)
-            .run(jobs, &mut collector)
-            .await?;
+        dispatcher.run(jobs, &mut collector).await?;
         Ok(collector.into_outcome(pool_eligibility))
     }
 
@@ -2938,6 +2941,9 @@ async fn resolve_endpoint_down(
     }
     Some(MagiError::EndpointDown {
         lineages: reg.connection_failed_lineages().await,
+        succeeded: 0,
+        required: 0,
+        partial: Box::default(),
     })
 }
 
@@ -2993,6 +2999,7 @@ fn crate_defect_error(d: CrateDefectRecord, joined: &BTreeMap<AgentName, ()>) ->
         agent: d.agent,
         model: d.model,
         joined_before_abort: joined.keys().copied().filter(|a| *a != d.agent).collect(),
+        partial: Box::default(),
     }
 }
 
@@ -3272,6 +3279,7 @@ pub(crate) async fn dispatch_one_agent_rotating(
                         agent: agent_name,
                         model: current_provider.model().to_string(),
                         joined_before_abort: Vec::new(),
+                        partial: Box::default(),
                     }
                     .to_string()),
                     rotation: state.to_rotation(),
@@ -5652,6 +5660,7 @@ mod tests {
             Err(MagiError::InsufficientAgents {
                 succeeded,
                 required,
+                ..
             }) => {
                 assert_eq!(succeeded, 1);
                 assert_eq!(required, 2);
@@ -5685,6 +5694,7 @@ mod tests {
             Err(MagiError::InsufficientAgents {
                 succeeded,
                 required,
+                ..
             }) => {
                 assert_eq!(succeeded, 0);
                 assert_eq!(required, 2);

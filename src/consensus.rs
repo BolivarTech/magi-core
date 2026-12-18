@@ -256,6 +256,7 @@ impl ConsensusEngine {
             return Err(MagiError::InsufficientAgents {
                 succeeded: agents.len(),
                 required: self.config.min_agents,
+                partial: Box::default(),
             });
         }
 
@@ -1252,6 +1253,7 @@ mod tests {
             MagiError::InsufficientAgents {
                 succeeded: 1,
                 required: 2,
+                ..
             }
         ));
     }
@@ -1848,5 +1850,21 @@ mod tests {
         let out = ConsensusEngine::default().deduplicate_findings(&[m]);
         assert_eq!(out.len(), 1);
         assert!(out[0].id.is_none(), "line 0 must be treated as unlocated");
+    }
+
+    #[test]
+    fn the_consensus_engine_reports_an_empty_partial_run() {
+        use crate::error::PartialRun;
+        let engine = ConsensusEngine::new(ConsensusConfig::default());
+        match engine.determine(&[]) {
+            Err(MagiError::InsufficientAgents {
+                succeeded: 0,
+                required: 2,
+                partial,
+            }) => {
+                assert_eq!(*partial, PartialRun::default());
+            }
+            other => panic!("expected InsufficientAgents, got {other:?}"),
+        }
     }
 }

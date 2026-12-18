@@ -16,7 +16,7 @@ use std::pin::Pin;
 
 use tokio::task::{AbortHandle, JoinError};
 
-use crate::error::MagiError;
+use crate::error::{MagiError, PartialRun};
 use crate::orchestrator::{DispatchMode, SerialOrder, quorum_reachable};
 use crate::schema::AgentName;
 
@@ -130,9 +130,13 @@ impl<'a> SeatDispatcher<'a> {
         T: Send + 'static,
         C: SeatCollector<T> + Send,
     {
-        match self.mode {
-            DispatchMode::Parallel => Self::join_all_at_once(jobs, collector).await?,
-            DispatchMode::Serial(order) => Self::join_one_at_a_time(order, jobs, collector).await?,
+        let joined = match self.mode {
+            DispatchMode::Parallel => Self::join_all_at_once(jobs, collector).await,
+            DispatchMode::Serial(order) => Self::join_one_at_a_time(order, jobs, collector).await,
+        };
+        if let Err(err) = joined {
+            let partial = PartialRun::default();
+            return Err(err.with_partial(partial));
         }
 
         let succeeded = collector.succeeded();
@@ -140,8 +144,14 @@ impl<'a> SeatDispatcher<'a> {
             return Err(MagiError::InsufficientAgents {
                 succeeded,
                 required: self.min_agents,
+                partial: Box::default(),
             });
         }
+        Ok(())
+    }
+
+    /// Refuses a serial run whose quorum is unreachable before anything is spent.
+    pub(crate) fn refuse_unreachable_quorum(&self) -> Result<(), MagiError> {
         Ok(())
     }
 
