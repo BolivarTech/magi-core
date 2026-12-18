@@ -671,6 +671,25 @@ impl MagiBuilder {
     /// When enabled, a fallback candidate whose context window cannot be
     /// measured by its probe is REJECTED during rotation. Default `false`
     /// (an unmeasured window is eligible; the definitive probe decides later).
+    ///
+    /// With the guard on, a **measured** window also has to cover the output: a candidate is
+    /// eligible only if its window is at least the coarse input estimate (`chars/4` of the
+    /// prompt) plus its effective output cap, `min(max_tokens, ceiling)` with the ceiling its
+    /// provider declares through [`LlmProvider::output_ceiling`]. A candidate that fits the
+    /// input but not the input plus the cap is reported in `pool_eligibility` as
+    /// [`IneligibilityCause::WindowBelowInputPlusCap`](crate::rotation::IneligibilityCause::WindowBelowInputPlusCap).
+    /// With the guard off nothing changes: the window has to cover the input alone, as in
+    /// 4.2.0.
+    ///
+    /// Counting the output can empty a pool. With a large `max_tokens` and windows that are
+    /// small next to it, every measured candidate can fall short, and rotation then does
+    /// nothing without an error. `pool_eligibility` names the cause on each candidate.
+    ///
+    /// The comparison does not see everything: the input side is a coarse estimate (measured
+    /// error −16 % to −22 %); past the window some backends reject and others truncate; only
+    /// reserve candidates are filtered, never a seat's configured primary; and Ollama can
+    /// apply a context smaller than the `context_length` it reports, truncating the input
+    /// without an error, because this crate does not send `num_ctx`.
     pub fn with_strict_context_guard(mut self, strict: bool) -> Self {
         self.strict_context_guard = strict;
         self
@@ -1756,6 +1775,8 @@ impl Magi {
         // the standard rough token estimate — a pre-filter, not precise budgeting.
         let min_window_tokens = user_prompt.chars().count().div_ceil(CHARS_PER_TOKEN_EST);
         let strict_context_guard = rotation.strict_context_guard;
+        // The strict guard also counts the output cap in the window condition; off, the
+        // condition is the input-only one, so the cap is not passed at all.
         let output_cap = strict_context_guard.then_some(completion.max_tokens);
 
         // MS3 — computed ONCE per run, here: the prompt exists (so `min_window_tokens`
@@ -2944,6 +2965,10 @@ const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
 /// # Complexity
 ///
 /// O(1): one copy of a `CompletionConfig`, whose fields are all `Copy`.
+///
+/// The rotation window condition applies the same `min` per candidate (`window_need` in the
+/// rotation module) when the strict context guard counts the output, so the window is checked
+/// against the cap this function will ask for. If one changes, the other changes with it.
 fn effective_config(provider: &dyn LlmProvider, config: &CompletionConfig) -> CompletionConfig {
     let mut effective = config.clone();
     if let Some(ceiling) = provider.output_ceiling() {

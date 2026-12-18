@@ -203,8 +203,11 @@ impl RotationPolicy {
     /// Builds a policy over an ordered fallback list, a per-mage rotation cap
     /// (`max_rotations = 0` disables rotation entirely), and the preflight-derived
     /// `capabilities` map plus the window pre-filter config (`strict_context_guard`,
-    /// `min_window_tokens`). The policy performs no I/O — it only reads this cached
-    /// capability data.
+    /// `min_window_tokens`, `output_cap`). The policy performs no I/O — it only reads this
+    /// cached capability data.
+    ///
+    /// `output_cap` is the run's `max_tokens` when condition 6 counts the output and `None`
+    /// when it does not. The orchestrator passes `Some` only with the strict context guard on.
     pub fn new(
         fallback: Vec<Candidate>,
         max_rotations: u32,
@@ -284,6 +287,27 @@ impl RotationPolicy {
     /// or (unmeasured) is admitted unless `strict_context_guard`. A model with no
     /// capability entry (non-probing provider) has `window: None` → admitted
     /// (non-strict), preserving no-probe behavior.
+    ///
+    /// "Large enough" is [`window_need`]: the coarse input estimate, plus the candidate's
+    /// effective output cap when `output_cap` is `Some` (the strict guard is on). With
+    /// `output_cap = None` this is exactly the 4.2.0 condition. A window equal to the need is
+    /// admitted.
+    ///
+    /// # What the condition does not see
+    ///
+    /// - **The input side is a coarse estimate.** `min_window_tokens` is `chars/4` of the user
+    ///   prompt, whose measured error against real tokenizers is −16 % to −22 %. A window that
+    ///   passes by a few hundred tokens may still be too small.
+    /// - **What happens past the window depends on the backend.** Some backends reject an
+    ///   oversized request, others truncate it. The comparison is the one that matters for the
+    ///   rejecting kind; for a truncating backend it is only advice.
+    /// - **Reserve candidates only.** The filter runs when a seat rotates. A seat's configured
+    ///   primary is never filtered by its window, so a primary whose window is too small still
+    ///   runs.
+    /// - **Ollama can apply a smaller context than it reports.** The measured window is the
+    ///   model's `context_length` from `/api/show`. This crate does not send `num_ctx`, so the
+    ///   server applies its own effective context, which can be smaller, and it truncates the
+    ///   input without an error. This condition cannot see that case.
     fn window_admits(&self, c: &Candidate) -> bool {
         let window = self.capabilities.get(&c.model).and_then(|cap| cap.window);
         let need = window_need(self.min_window_tokens, self.output_cap, c.output_ceiling);
@@ -299,13 +323,15 @@ impl RotationPolicy {
 
 /// Why a fallback candidate was **not eligible** for a seat.
 ///
-/// **Seven conditions, EIGHT variants**: one per condition of the rotation policy's
+/// **Seven conditions, NINE variants**: one per condition of the rotation policy's
 /// candidate filter except the seventh, plus the gate the filter applies *before* them
 /// ([`RotationBudgetExhausted`](Self::RotationBudgetExhausted)), plus the split of
-/// the window condition — `window_ok` turns a candidate down for **two** different
-/// reasons, measured and too small or unmeasured under a strict guard, and a
-/// consumer diagnosing an inert pool needs to know which. Merging those two would
-/// report "window" for a candidate nobody ever measured.
+/// the window condition — it turns a candidate down for **three** different reasons:
+/// a measured window below the input estimate, a measured window that covers the input
+/// but not the input plus the output cap (strict guard only), and an unmeasured window
+/// under a strict guard. A consumer diagnosing an inert pool needs to know which.
+/// Merging them would report "window" for a candidate nobody ever measured, or blame the
+/// input for what the output cap took.
 ///
 /// The seventh condition, an endpoint that refused the account during the run, has no
 /// variant. Nothing could produce it: the function that computes the snapshot does not read
@@ -315,11 +341,11 @@ impl RotationPolicy {
 ///
 /// # Why the variants this crate never emits are here anyway
 ///
-/// Three of the eight are unreachable from `analyze()` (see below), and the
+/// Three of the nine are unreachable from `analyze()` (see below), and the
 /// standing rule is that a public variant ships only when something that exists
 /// uses it — a test does not count. They ship regardless, and the reason is that
 /// the subject of this enum is the **filter**, not the snapshot: every condition
-/// the filter applies has a cause, or the snapshot reports five of eight without
+/// the filter applies has a cause, or the snapshot reports six of nine without
 /// saying which three it dropped — which is the failure this snapshot's report-every-
 /// cause rule exists to prevent, one level up.
 ///
@@ -404,15 +430,33 @@ pub enum IneligibilityCause {
     /// Distinct from [`WindowBelowCoarseEstimate`](Self::WindowBelowCoarseEstimate)
     /// on purpose: nothing here was compared, so there is no size to report.
     WindowUnmeasuredUnderStrictGuard,
-    /// Condition #6c: the candidate's measured window covers the estimated input but not the
-    /// input plus the candidate's effective output cap.
+    /// Condition #6c: the candidate's **measured** window covers the estimated input but
+    /// not the input plus the candidate's effective output cap.
+    ///
+    /// Only with the strict context guard on: the guard asks that nothing be admitted that
+    /// cannot be shown to fit, and the answer has to fit too. With the guard off this cause
+    /// never appears. A window that does not cover even the input is reported as
+    /// [`WindowBelowCoarseEstimate`](Self::WindowBelowCoarseEstimate), never as this one, so
+    /// one candidate never carries both.
+    ///
+    /// Four limits, said here so a reader does not take the comparison for more than it is:
+    /// the input side is `chars/4`, a coarse estimate with a measured error of −16 % to −22 %;
+    /// what happens past the window depends on the backend (some reject, some truncate); the
+    /// condition filters reserve candidates only, never a seat's configured primary; and with
+    /// Ollama the measured window (`context_length`) can be larger than the context the
+    /// server applies, since this crate does not send `num_ctx`, so a request this condition
+    /// admits can still be truncated without an error.
     #[non_exhaustive]
     WindowBelowInputPlusCap {
         /// The window the probe measured for this candidate, in tokens.
         measured_window: usize,
-        /// The coarse input estimate, in `chars/4` units.
+        /// The coarse input estimate, in `chars/4` units: the same value
+        /// [`WindowBelowCoarseEstimate`](Self::WindowBelowCoarseEstimate) reports as
+        /// `estimated_need`.
         estimated_input: usize,
-        /// The candidate's effective output cap.
+        /// The candidate's **effective** output cap, `min(max_tokens, ceiling)` with the
+        /// ceiling its provider declares through `LlmProvider::output_ceiling`. It equals the
+        /// run's `max_tokens` only when the candidate declares no smaller ceiling.
         effective_cap: u32,
     },
 }
@@ -1687,11 +1731,34 @@ pub(crate) fn digest_collision(digests: &[Option<String>]) -> Option<(usize, usi
 
 /// The output cap a candidate gets when condition 6 counts the output: the run's cap lowered
 /// to the candidate's ceiling, `None` when the output is not counted.
+///
+/// The same `min` the orchestrator's `effective_config` applies to each attempt, so the window
+/// check counts the cap the candidate would actually be asked for. O(1).
 fn effective_output_cap(output_cap: Option<u32>, candidate_ceiling: Option<u32>) -> Option<u32> {
     output_cap.map(|out| candidate_ceiling.map_or(out, |ceiling| out.min(ceiling)))
 }
 
-/// The window a candidate needs under condition 6.
+/// The window a candidate needs under condition 6, in tokens.
+///
+/// `min_window_tokens` when `output_cap` is `None`. Otherwise `min_window_tokens` plus the
+/// candidate's effective output cap, `min(output_cap, candidate_ceiling)`, added with
+/// saturation so a huge cap reads as "no window is enough" instead of overflowing.
+///
+/// It does not look at `strict_context_guard`: it counts the output whenever `output_cap` is
+/// `Some`. The orchestrator passes `Some` only with the strict guard on, so the combination
+/// "not strict, output counted" does not occur in production; `RotationPolicy` is
+/// `pub(crate)`, so no caller outside this crate builds one.
+///
+/// The cap side mirrors the orchestrator's `effective_config`, which lowers `max_tokens` to
+/// the provider's `LlmProvider::output_ceiling` for each attempt. If the meaning of the
+/// ceiling changes, both change, and `output_ceiling`'s contract names this function.
+///
+/// The filter ([`RotationPolicy`]'s condition 6) and the pre-dispatch snapshot
+/// ([`pool_eligibility_snapshot`]) both call it, so the two readings of the rule cannot drift.
+///
+/// # Complexity
+///
+/// O(1).
 fn window_need(
     min_window_tokens: usize,
     output_cap: Option<u32>,
@@ -4283,7 +4350,7 @@ mod tests {
     /// reach their FIELDS and nothing else covers them.
     ///
     /// **And the SET is pinned, not only the spellings.** The enum's header states a
-    /// variant count in prose, and a ninth variant would leave that sentence stale
+    /// variant count in prose, and a tenth variant would leave that sentence stale
     /// with every string still correct — the drift that already went unnoticed once in
     /// this file. The exhaustive `match` makes it a compile error instead.
     ///
@@ -4358,8 +4425,8 @@ mod tests {
         }
 
         // THE SET, not only the spellings. The header of this enum asserts "seven
-        // conditions, EIGHT variants" in prose, and pinning the strings does not pin
-        // the count: a ninth variant would leave that sentence stale with every test
+        // conditions, NINE variants" in prose, and pinning the strings does not pin
+        // the count: a tenth variant would leave that sentence stale with every test
         // green, which is exactly the defect a previous review found in this file and
         // closed by correcting the number rather than fixing what let it drift.
         //

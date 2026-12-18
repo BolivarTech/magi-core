@@ -349,6 +349,43 @@ A backend can still cut the answer shorter than the cap the crate asked for, or 
 cap of its own without saying so. If a verdict comes back truncated with `cap` equal to the
 declared ceiling and `completion_tokens` well below it, the limit is on the backend's side.
 
+## Changed: with the strict context guard on, a candidate's window has to cover the output too
+
+**Is.** With `MagiBuilder::with_strict_context_guard(true)`, a fallback candidate with a measured
+context window is eligible only if that window is at least the estimated input plus the
+candidate's effective output cap, `min(max_tokens, ceiling)`. Before, the window only had to
+cover the input. A candidate turned down for this reason shows up in `pool_eligibility` with the
+new cause `IneligibilityCause::WindowBelowInputPlusCap`, serialized as
+`"window_below_input_plus_cap"` with the fields `measured_window`, `estimated_input` and
+`effective_cap`. `effective_cap` is the candidate's own cap: it is lower than `max_tokens` when
+the candidate's provider declares a smaller output ceiling. A window too small for the input
+alone keeps its old cause, `window_below_coarse_estimate`, and never carries both.
+
+With the guard off, which is the default, nothing changes. There is no switch to ask for the old
+guard: counting the output is what the strict guard means now.
+
+**What you do.** If you run with the strict guard, expect candidates that 4.2.0 admitted to be
+turned down, and read `pool_eligibility` to see which. If you deserialize `IneligibilityCause`
+into a closed enum of your own, add the new variant or a fallback.
+
+Watch for an empty pool. With a large `max_tokens` and measured windows that are small next to
+it, every candidate can fall short (a 32k window against a 16k input and a 32 768 cap, say),
+and rotation then does nothing, with no error. The signal is `pool_eligibility` listing
+`window_below_input_plus_cap` on every candidate. Lower `max_tokens`, declare the real output
+ceilings, or turn the guard off.
+
+The check has limits worth knowing:
+
+- The input side is `chars/4` of the prompt, a coarse estimate with a measured error of −16 % to
+  −22 %. A window that passes by a small margin may still be too small.
+- What happens past the window depends on the backend: some reject the request, others truncate
+  it.
+- Only reserve candidates are filtered. A seat's configured primary is never checked against its
+  window.
+- With Ollama, the measured window is the model's `context_length` from `/api/show`. This crate
+  does not send `num_ctx`, so the server applies its own effective context, which can be smaller,
+  and it truncates the input without an error. The check cannot see that.
+
 ## Changed: a `401` or `402` from a known endpoint is reported as `account_refused`
 
 **Was.** A `401` or a `402` was a transport failure: the rotation telemetry showed `"transport"`,

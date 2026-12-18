@@ -1299,6 +1299,10 @@ pub trait LlmProvider: Send + Sync {
     /// - **The provider does not trim on its own.** The orchestrator is the one place that
     ///   applies the ceiling; a caller that invokes [`complete`](Self::complete) directly gets
     ///   the `max_tokens` it passed.
+    /// - **The rotation window check uses the same rule.** With the strict context guard on,
+    ///   a fallback candidate's measured window has to cover the input estimate plus
+    ///   `min(max_tokens, ceiling)`, computed by `window_need` in the rotation module. If the
+    ///   meaning of the ceiling changes, the per-attempt cap and that check change together.
     fn output_ceiling(&self) -> Option<u32> {
         None
     }
