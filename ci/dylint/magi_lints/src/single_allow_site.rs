@@ -26,8 +26,9 @@
 //! feature) would otherwise switch the net off where this lint cannot see it. After expansion the
 //! compiler keeps only the predicate of a `cfg_attr`, not the attributes it carried, so the rule
 //! re-parses the attribute's source text with the compiler's own parser. When that text cannot be
-//! read as an attribute whose arguments are all meta items, the rule falls back to looking for the
-//! names in the raw text, and reports on a match.
+//! read back as a `cfg_attr` whose arguments are all meta items (no source text, a span that points
+//! at something else, arguments that arrive as a macro fragment), the `cfg_attr` is reported: the
+//! rule fails closed.
 //!
 //! A `cfg_attr` whose predicate mentions `dylint_lib` under a `not` is also reported wherever it is,
 //! and whatever it carries: no attribute of the crate has a reason to hide from its own lints.
@@ -252,51 +253,48 @@ fn names_net(name: &str) -> bool {
 }
 
 /// True when the `cfg_attr` written at `span` carries, whatever its predicate, an `allow` or
-/// `expect` that names the net or a group covering it, also inside a nested `cfg_attr`.
+/// `expect` that names the net or a group covering it, also inside a nested `cfg_attr`; and true
+/// as well when its source text cannot be read back.
 ///
 /// The attribute is re-parsed from its source text, because after expansion only its predicate is
-/// left. When the text cannot be read as an attribute whose arguments are all meta items, the
-/// answer is whether the raw text contains one of the names: the rule fails closed.
+/// left. The rule fails closed: when there is no source text, when the text does not parse as a
+/// `cfg_attr` (a macro-generated attribute whose span points somewhere else), or when its arguments
+/// are not all meta items (one built from a macro fragment), the answer is true. The text of a
+/// `cfg_attr` nested in an applied one comes without its `#[..]`, and is read inside one.
 ///
 /// Complexity: linear in the length of the attribute's text.
 fn cfg_attr_carries_net(cx: &EarlyContext<'_>, span: Span) -> bool {
-    let Ok(text) = cx.sess().source_map().span_to_snippet(span) else {
-        return false;
+    let Ok(snippet) = cx.sess().source_map().span_to_snippet(span) else {
+        return true;
     };
-    let raw_match = || {
-        NET_METHODS
-            .iter()
-            .chain(NET_TYPES)
-            .chain(NET_COVERING_GROUPS)
-            .any(|name| text.contains(name))
+    let text = if snippet.starts_with('#') {
+        snippet
+    } else {
+        format!("#[{snippet}]")
     };
-    if !text.starts_with('#') {
-        return raw_match();
-    }
     let psess = &cx.sess().psess;
     let name = FileName::anon_source_code(&text);
-    let mut parser = match rustc_parse::new_parser_from_source_str(
-        psess,
-        name,
-        text.clone(),
-        StripTokens::Nothing,
-    ) {
-        Ok(parser) => parser,
-        Err(diags) => {
-            diags.into_iter().for_each(|diag| diag.cancel());
-            return raw_match();
-        }
-    };
+    let mut parser =
+        match rustc_parse::new_parser_from_source_str(psess, name, text, StripTokens::Nothing) {
+            Ok(parser) => parser,
+            Err(diags) => {
+                diags.into_iter().for_each(|diag| diag.cancel());
+                return true;
+            }
+        };
     let parsed = match parser.parse_attribute(InnerAttrPolicy::Permitted) {
         Ok(parsed) => parsed,
         Err(diag) => {
             diag.cancel();
-            return raw_match();
+            return true;
         }
     };
+    if !parsed.has_name(sym::cfg_attr) {
+        return true;
+    }
     match parsed.meta_item_list() {
         Some(list) => payload_carries_net(&list),
-        None => raw_match(),
+        None => true,
     }
 }
 
