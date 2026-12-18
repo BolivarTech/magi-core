@@ -55,6 +55,11 @@ fn every_fuzz_wrapper_accepts_the_seed_inputs_without_panicking() {
 #[test]
 fn every_fuzz_wrapper_reaches_its_target() {
     const NOT_TEXT: &[u8] = &[0xff, 0xfe, 0x00];
+    #[cfg(any(
+        feature = "claude-api",
+        feature = "claude-cli",
+        feature = "openai-compat"
+    ))]
     const NOT_JSON: &[u8] = b"not json";
     let verdict =
         b"<MAGI_VERDICT>\n{\"agent\":\"caspar\",\"verdict\":\"approve\",\"confidence\":0.5,\
