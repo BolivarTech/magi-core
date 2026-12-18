@@ -123,7 +123,9 @@ headers at once and then hold the body open for the entire generation (measured:
 3 s, the JSON at 40 s), so an interval stamped at the headers would cover a small fraction of
 the completion, and two seats in flight together would look sequential. Before any scenario
 reads the records, the runner waits a bounded time for every accepted request to settle; if the
-registry has not settled by then, the run's assertions skip and say so.
+registry has not settled by then, the run's assertions skip and say so. That wait is added on
+top of every run's time cap, configured or derived, so it never eats into the run's own budget;
+when nothing is pending it returns at once.
 
 **One proxy fault IS a verdict, deliberately: a proxy that ran fine and relayed something other
 than what it received.** `S2b` compares the request body, the response body and the status

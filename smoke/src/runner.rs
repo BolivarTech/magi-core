@@ -820,6 +820,12 @@ pub fn build_magi_against(
 ///   of probes or how each is bounded changes, this formula changes in the same commit, or the
 ///   cap falls short and a legitimate serial run times out.
 ///
+/// # Not clamped to the configured ceiling
+///
+/// The four-hour ceiling on configured budgets (`MAX_BUDGET_SECS` in `config.rs`) validates what
+/// an operator types, so a typo cannot pass for a cap. This budget is not typed by anyone: it is
+/// the crate's own worst case, and clamping it would cut a run the crate is allowed to finish.
+///
 /// The transparency and erosion probes are NOT inside it: they run once, before the first run
 /// and outside every measured one, under their own window.
 ///
