@@ -729,7 +729,11 @@ pub enum RotationKind {
     /// The endpoint refused this account: HTTP 401 (the credential was rejected) or 402 (the
     /// account cannot pay) from a provider that reports its endpoint. **Endpoint-wide**: the
     /// lineage is not condemned; every candidate behind the same endpoint and credential is,
-    /// for every seat, because the same request with the same key would be refused again.
+    /// for every seat, because the same request with the same key would be refused again. The
+    /// same lineage behind another endpoint stays available.
+    ///
+    /// A provider that reports no endpoint keeps the `Transport` route for a 401 or a 402. A
+    /// 403 is never this cause.
     AccountRefused,
     /// The model's response failed the verdict schema (after the corrective
     /// retry). **Mage-local**: the model answered — just not in the right
@@ -761,9 +765,11 @@ pub enum RotationKind {
 }
 
 impl RotationKind {
-    /// `true` when this cause condemns the lineage only for the reporting
-    /// mage; `false` when it condemns the lineage **run-wide** (every mage
-    /// avoids it for the rest of the run).
+    /// `true` when this cause condemns the lineage only for the reporting mage, exactly when
+    /// [`RotationKind::scope`] is [`CondemnationScope::Mage`].
+    ///
+    /// `false` does not say WHAT is condemned run-wide: a lineage for `Transport` and `Timeout`,
+    /// an endpoint for `AccountRefused`. Call [`RotationKind::scope`] to tell them apart.
     ///
     /// Exists because `#[non_exhaustive]` forces every downstream `match` on
     /// `RotationKind` to carry a catch-all arm — and a catch-all is exactly
@@ -775,6 +781,19 @@ impl RotationKind {
     }
 
     /// How far the condemnation this cause triggers reaches.
+    ///
+    /// `Transport` and `Timeout` condemn the lineage, `AccountRefused` the endpoint and its
+    /// credential, and every other cause only the reporting seat.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use magi_core::prelude::{CondemnationScope, RotationKind};
+    ///
+    /// assert_eq!(RotationKind::Transport.scope(), CondemnationScope::Lineage);
+    /// assert_eq!(RotationKind::AccountRefused.scope(), CondemnationScope::Endpoint);
+    /// assert_eq!(RotationKind::Schema.scope(), CondemnationScope::Mage);
+    /// ```
     pub fn scope(&self) -> CondemnationScope {
         match self {
             RotationKind::Transport | RotationKind::Timeout => CondemnationScope::Lineage,
@@ -791,6 +810,42 @@ impl RotationKind {
 /// How far a rotation cause condemns what failed: [`CondemnationScope::Mage`] (only the
 /// reporting seat), [`CondemnationScope::Lineage`] (the lineage, for every seat) or
 /// [`CondemnationScope::Endpoint`] (every candidate behind one endpoint and credential).
+///
+/// Read it with [`RotationKind::scope`]. It is a closed list rather than a second boolean next
+/// to [`RotationKind::is_mage_local`]: two booleans would make "mage-local and endpoint-wide"
+/// representable, and no cause is both.
+///
+/// `#[non_exhaustive]`: a scope added later does not break your `match`, so it needs a
+/// fallback arm.
+///
+/// ```
+/// use magi_core::prelude::{CondemnationScope, RotationKind};
+///
+/// fn reach(kind: RotationKind) -> &'static str {
+///     match kind.scope() {
+///         CondemnationScope::Mage => "this seat",
+///         CondemnationScope::Lineage => "the lineage, for every seat",
+///         CondemnationScope::Endpoint => "the endpoint, for every seat",
+///         _ => "a scope this code does not know yet",
+///     }
+/// }
+///
+/// assert_eq!(reach(RotationKind::AccountRefused), "the endpoint, for every seat");
+/// ```
+///
+/// Without the fallback arm the `match` does not compile:
+///
+/// ```compile_fail,E0004
+/// use magi_core::prelude::{CondemnationScope, RotationKind};
+///
+/// fn reach(kind: RotationKind) -> &'static str {
+///     match kind.scope() {
+///         CondemnationScope::Mage => "this seat",
+///         CondemnationScope::Lineage => "the lineage, for every seat",
+///         CondemnationScope::Endpoint => "the endpoint, for every seat",
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CondemnationScope {

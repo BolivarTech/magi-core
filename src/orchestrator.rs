@@ -2718,7 +2718,8 @@ enum ModelOutcome {
     },
 
     /// The endpoint refused this account (HTTP 401 or 402) and the provider reported which
-    /// endpoint it is — the endpoint is condemned, not the lineage.
+    /// endpoint it is — the endpoint is condemned, not the lineage. `detail` is the rendered
+    /// error, which carries the status and never the server's body.
     AccountRefused {
         endpoint: EndpointId,
         detail: String,
@@ -2870,8 +2871,38 @@ async fn attempt_model(
 /// An oversized body is a **content** failure, not a transport one: the server answered perfectly,
 /// it answered too much. An external failure is a report from a backend this crate did not write,
 /// so it cannot say anything about the lineages the other seats are using.
+///
+/// # The account refusal
+///
+/// A `401` or a `402` (see [`is_account_refusal`]) from a provider that names its `endpoint`
+/// becomes [`ModelOutcome::AccountRefused`]: the endpoint is condemned, not the lineage. With
+/// `endpoint` `None` — an external provider, the CLI, or a wrapper that hides the endpoint —
+/// the error keeps the route it had before the variant existed.
+///
+/// The refusal's `detail` carries no server text. Both shapes that reach it already dropped
+/// the body from their `Display`: `Http` renders `http error {status}`, and `Auth` with a status
+/// renders `auth error {status}`. So the `detail` can travel to the rotation chain and to the
+/// per-seat causes without opening a channel for a credential the server echoed.
+///
+/// # Parameters
+///
+/// * `err` — the failure as the provider surfaced it.
+/// * `endpoint` — the endpoint of the provider that ran the attempt, if it reports one.
+///
+/// # Complexity
+///
+/// O(n) in the rendered error text.
 #[deny(clippy::wildcard_enum_match_arm)]
 fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> ModelOutcome {
+    // Splitting on the status number is what the comment on the `Http` arm below refuses, and
+    // this is not that split. That objection is about diagnosing a MODEL: a `404` from a proxy
+    // says nothing about a model, so condemning less than the lineage on its number would claim a
+    // diagnosis nobody made. A `401` or a `402` does not diagnose a model at all. It diagnoses
+    // the endpoint with THIS credential -- through this door, with this key, you do not get in --
+    // and that holds even when a proxy is the one answering, because the proxy is the door.
+    // A `403` stays on the old route until there is evidence for it: sometimes it is the
+    // account, sometimes "this key cannot reach this model", and condemning the endpoint on the
+    // second would throw away healthy models.
     if let Some(endpoint) = endpoint
         && is_account_refusal(&err)
     {
@@ -2915,7 +2946,8 @@ fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> Mo
         // What makes leaving it acceptable is that it is NOT new and NOT what this release is
         // about: `3.2.0` routed these identically through the compat provider, so nothing
         // regresses. Narrowing it needs its own evidence, the way `think: false` got measured
-        // rather than assumed.
+        // rather than assumed. (A `401` or `402` with a known endpoint never gets here: it left
+        // above, as an account refusal, for the reason written there.)
         ProviderError::Http { .. }
         | ProviderError::Network { .. }
         | ProviderError::Auth { .. }
@@ -2945,7 +2977,28 @@ fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> Mo
     }
 }
 
-/// Whether `err` is the endpoint refusing this account.
+/// Whether `err` is the endpoint refusing this account: a [`ProviderError::Auth`] with status
+/// `401` or an [`ProviderError::Http`] with status `402`, and nothing else.
+///
+/// # The taxonomy it depends on
+///
+/// A `401` arrives only as `Auth { status: Some(..) }` and a `402` only as `Http`, in all three
+/// HTTP providers of this crate. A provider that mapped a `402` to `Auth`, or a `401` to `Http`,
+/// would fall back to the old route without any test turning red, so a new provider either maps
+/// the same way or extends this function.
+///
+/// # What it leaves out
+///
+/// - A `403`: sometimes the account, sometimes a key that cannot reach one model.
+/// - A credit refusal a backend spells as `429` or `400`: it keeps its route (a `429` is
+///   transient and retried, a `400` is an `Http` failure).
+/// - An `External` failure of any shape, including `Auth`: a third-party provider names a shape,
+///   and the consequence is never inferred from it.
+/// - An `Auth` without a status: there was no HTTP response, so no endpoint refused anything.
+///
+/// # Complexity
+///
+/// O(1).
 #[deny(clippy::wildcard_enum_match_arm)]
 fn is_account_refusal(err: &ProviderError) -> bool {
     match err {

@@ -269,6 +269,45 @@ forward the call to the provider it wraps, as `RetryProvider` does; one that doe
 endpoint, and a `401` or `402` behind it keeps the 4.2.0 route. The value is fixed for the life
 of a provider: to rotate a credential, build a new provider.
 
+## Changed: a `401` or `402` from a known endpoint is reported as `account_refused`
+
+**Was.** A `401` or a `402` was a transport failure: the rotation telemetry showed `"transport"`,
+the lineage was condemned for every seat, and `RotationKind::is_mage_local() == false` always
+meant "a lineage was lost for the whole run".
+
+**Is.** When the provider reports its endpoint (see `LlmProvider::endpoint` above), a `401` or a
+`402` becomes `RotationKind::AccountRefused`, serialized as `"account_refused"`. It condemns the
+endpoint and the credential sent to it, not the lineage. Only these two statuses count: a `403`
+keeps the `transport` route, and so does a credit refusal that a backend spells as `429` or
+`400`.
+
+`RotationKind` gains `scope() -> CondemnationScope`, a `#[non_exhaustive]` enum with `Mage`,
+`Lineage` and `Endpoint`. `is_mage_local()` stays, and is true exactly when `scope()` is
+`Mage`. Its `false` now covers two cases: a lineage condemned (`Transport`, `Timeout`) or an
+endpoint condemned (`AccountRefused`).
+
+**What you do.**
+
+- If you deserialize `RotationKind` into a closed enum of your own, you now get
+  `unknown variant "account_refused"`. Add the variant, or a fallback arm such as
+  `#[serde(other)]`.
+- If you read `!is_mage_local()` as "the lineage was lost", switch to `scope()`:
+
+  ```rust
+  use magi_core::prelude::{CondemnationScope, RotationKind};
+
+  fn lost_a_lineage(kind: RotationKind) -> bool {
+      // 4.2.0: !kind.is_mage_local()
+      kind.scope() == CondemnationScope::Lineage
+  }
+
+  assert!(lost_a_lineage(RotationKind::Transport));
+  assert!(!lost_a_lineage(RotationKind::AccountRefused));
+  ```
+
+  Code that keeps reading only `is_mage_local()` groups an account refusal with the lineage
+  condemnations, and its report shows a lost lineage that never happened.
+
 ## Changed: HTTP providers no longer follow redirects
 
 **Was.** The HTTP clients followed redirects with reqwest's default policy, and a `3xx` that the
