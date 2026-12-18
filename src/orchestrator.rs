@@ -3013,6 +3013,133 @@ const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
 const MODEL_REJECTED_NOT_ATTEMPTED: &str =
     "not attempted: this model already rejected the request size in this run";
 
+/// What the rotating dispatch does with one attempt's outcome: settle the seat, or rotate away
+/// from the model.
+///
+/// Built only by [`next_step`], so the cause a rotation reports and the condemnation it applies
+/// are decided in one function, never chosen by hand at the call site.
+#[derive(Debug)]
+enum NextStep {
+    /// A valid verdict was committed: the seat is done.
+    Commit(AgentOutput),
+    /// A failure that never rotates, surfaced verbatim (see [`ModelOutcome::Unexpected`]).
+    GiveUp(String),
+    /// A defect of this crate, which aborts the run (see [`ModelOutcome::CrateDefect`]).
+    CrateDefect {
+        observation: String,
+        hypothesis: &'static str,
+    },
+    /// A failure the seat rotates away from.
+    Rotate(Hop),
+}
+
+/// One rotation hop: the cause telemetry reports, its diagnostic text, and what it condemns.
+///
+/// The scope of `kind` is the scope of `condemns`: what the report says the run condemned is
+/// what the run condemned.
+#[derive(Debug)]
+struct Hop {
+    /// The cause recorded in the rotation event.
+    kind: RotationKind,
+    /// The diagnostic recorded in the rotation event; never carries a server body.
+    detail: String,
+    /// What the dispatch takes away before it rotates.
+    condemns: Condemned,
+}
+
+/// What a rotation hop takes away, and from whom.
+#[derive(Debug)]
+enum Condemned {
+    /// The lineage, for the reporting seat only.
+    SeatLineage,
+    /// The lineage, for every seat; `connection` is what feeds the endpoint-down latch.
+    Lineage { connection: bool },
+    /// Every candidate behind this endpoint and credential, for every seat.
+    Endpoint(EndpointId),
+    /// The model that ran, on its endpoint, for every seat.
+    Model,
+}
+
+/// Sorts one attempt's outcome into what the rotating dispatch does next.
+///
+/// The single place that decides, for an outcome that rotates, both the [`RotationKind`] the
+/// rotation event records and the condemnation the dispatch applies, so the scope a consumer
+/// reads in the report is the scope the run acted on.
+///
+/// # Parameters
+/// - `outcome`: the outcome of one model attempt, or of a pre-attempt skip.
+///
+/// # Returns
+/// [`NextStep::Rotate`] for every failure that rotates, and the matching settling step for a
+/// committed verdict, an unexpected failure or a crate defect.
+///
+/// # Complexity
+///
+/// O(1) apart from formatting the diagnostic of an oversized body or a third-party failure.
+#[deny(clippy::wildcard_enum_match_arm)]
+fn next_step(outcome: ModelOutcome) -> NextStep {
+    let hop = |kind, detail, condemns| {
+        NextStep::Rotate(Hop {
+            kind,
+            detail,
+            condemns,
+        })
+    };
+    match outcome {
+        ModelOutcome::Success(output) => NextStep::Commit(output),
+        ModelOutcome::Unexpected(detail) => NextStep::GiveUp(detail),
+        ModelOutcome::CrateDefect {
+            observation,
+            hypothesis,
+        } => NextStep::CrateDefect {
+            observation,
+            hypothesis,
+        },
+        // Mage-local: this seat gives up on this lineage and the other two keep it. Note what is
+        // NOT condemned here: the lineage run-wide.
+        ModelOutcome::MageLocal { detail, kind } => hop(kind, detail, Condemned::SeatLineage),
+        // Schema failure is mage-local: this mage will not retry this lineage, but other mages
+        // still may.
+        ModelOutcome::Schema(detail) => hop(RotationKind::Schema, detail, Condemned::SeatLineage),
+        // Mage-local, exactly like `Schema`. It ALWAYS behaved this way; until `4.0.0` it could
+        // not SAY so, because `RotationKind` was public and not `#[non_exhaustive]`, making a
+        // new variant a SemVer break, so the precision rode in the `detail` text.
+        ModelOutcome::OversizedResponse { limit } => hop(
+            RotationKind::OversizedResponse,
+            oversized_detail(limit),
+            Condemned::SeatLineage,
+        ),
+        // Mage-local for the same reason, and reported by its own kind: this crate cannot know
+        // whether a third-party backend's failure says anything about the lineages the other
+        // seats are on, so it never condemns run-wide.
+        ModelOutcome::ExternalFailure { detail, kind } => hop(
+            RotationKind::ExternalFailure,
+            external_failure_detail(kind, &detail),
+            Condemned::SeatLineage,
+        ),
+        // The endpoint is condemned, never the lineage: a refused seat may rotate to its own
+        // lineage on another endpoint.
+        ModelOutcome::AccountRefused { detail, endpoint } => hop(
+            RotationKind::AccountRefused,
+            detail,
+            Condemned::Endpoint(endpoint),
+        ),
+        // The model, on its endpoint, leaves the run; its lineage and its endpoint stay.
+        ModelOutcome::ModelRejected { detail } => hop(
+            RotationKind::ContextLengthExceeded,
+            detail,
+            Condemned::Model,
+        ),
+        // Run-wide: the lineage is condemned for every seat, and a connection-class failure may
+        // trip the endpoint-down latch.
+        ModelOutcome::Transport {
+            detail,
+            connection,
+            kind,
+        } => hop(kind, detail, Condemned::Lineage { connection }),
+    }
+}
+
 /// The completion parameters to send to `provider`: `config` with `max_tokens` lowered to the
 /// provider's declared output ceiling, if it has one and it is smaller.
 ///
@@ -3836,10 +3963,14 @@ pub(crate) async fn dispatch_one_agent_rotating(
             .await
         };
 
-        // Success/Unexpected return directly; Schema/Transport yield the
-        // `(kind, detail)` for the rotation hop after applying condemnation.
-        let (kind, detail) = match outcome {
-            ModelOutcome::Success(output) => {
+        // A committed verdict, an unexpected failure and a crate defect settle the seat and
+        // return here; every other outcome yields the hop whose condemnation is applied below.
+        let Hop {
+            kind,
+            detail,
+            condemns,
+        } = match next_step(outcome) {
+            NextStep::Commit(output) => {
                 // R19 honesty: the committed model ran on an ESTIMATED window unless
                 // a probe measured an exact one. A model with no capability entry
                 // (non-probing) or a `None` window counts as unmeasured.
@@ -3857,7 +3988,7 @@ pub(crate) async fn dispatch_one_agent_rotating(
                     degenerate_pool: state.degenerate_pool(),
                 };
             }
-            ModelOutcome::Unexpected(detail) => {
+            NextStep::GiveUp(detail) => {
                 registry.release(agent_name).await;
                 guard.mark_released();
                 return RotatingDispatch {
@@ -3869,13 +4000,7 @@ pub(crate) async fn dispatch_one_agent_rotating(
                     degenerate_pool: state.degenerate_pool(),
                 };
             }
-            ModelOutcome::MageLocal { detail, kind } => {
-                // Mage-local, exactly like `Schema`: this seat gives up on this lineage and the
-                // other two keep it. Note what is NOT called here — `register_transport_failure`.
-                state.failed_lineages.insert(current_lineage.clone());
-                (kind, detail)
-            }
-            ModelOutcome::CrateDefect {
+            NextStep::CrateDefect {
                 observation,
                 hypothesis,
             } => {
@@ -3918,51 +4043,23 @@ pub(crate) async fn dispatch_one_agent_rotating(
                     degenerate_pool: state.degenerate_pool(),
                 };
             }
-            ModelOutcome::OversizedResponse { limit } => {
-                // Mage-local, exactly like `Schema`: this seat will not retry this lineage, and
-                // the other two keep it. It ALWAYS behaved this way; until `4.0.0` it could not
-                // SAY so, because `RotationKind` was public and not `#[non_exhaustive]`, making a
-                // new variant a SemVer break — so the precision rode in the `detail` text. The
-                // major spends that break, and the text goes back to being just text.
+            NextStep::Rotate(hop) => hop,
+        };
+
+        match condemns {
+            Condemned::SeatLineage => {
                 state.failed_lineages.insert(current_lineage.clone());
-                (RotationKind::OversizedResponse, oversized_detail(limit))
             }
-            ModelOutcome::ExternalFailure { detail, kind } => {
-                // Mage-local for the same reason as `OversizedResponse`, and reported by its own
-                // kind for the same reason: this crate cannot know whether a third-party
-                // backend's failure says anything about the lineages the other seats are on, so
-                // it never condemns run-wide — and now the telemetry says that in the type.
-                state.failed_lineages.insert(current_lineage.clone());
-                (
-                    RotationKind::ExternalFailure,
-                    external_failure_detail(kind, &detail),
-                )
-            }
-            ModelOutcome::AccountRefused { detail, endpoint } => {
-                // The endpoint is condemned, never the lineage: no `register_transport_failure`,
-                // no `failed_lineages` entry. A refused seat may rotate to its own lineage on
-                // another endpoint. Idempotent, so a skipped attempt can take this arm too.
+            Condemned::Endpoint(endpoint) => {
+                // No `register_transport_failure`, no `failed_lineages` entry. Idempotent, so a
+                // skipped attempt can take this arm too.
                 registry
                     .note_seat_refusal(agent_name, endpoint.clone())
                     .await;
                 registry.register_account_refusal(endpoint).await;
-                (RotationKind::AccountRefused, detail)
             }
-            ModelOutcome::ModelRejected { detail } => {
-                registry.exclude_model(model_key).await;
-                (RotationKind::ContextLengthExceeded, detail)
-            }
-            ModelOutcome::Schema(detail) => {
-                // Schema failure is mage-local: this mage will not retry this
-                // lineage, but other mages still may.
-                state.failed_lineages.insert(current_lineage.clone());
-                (RotationKind::Schema, detail)
-            }
-            ModelOutcome::Transport {
-                detail,
-                connection,
-                kind,
-            } => {
+            Condemned::Model => registry.exclude_model(model_key).await,
+            Condemned::Lineage { connection } => {
                 // Transport failure condemns the lineage run-wide (and may trip the
                 // endpoint-down latch, which the collector detects).
                 //
@@ -3977,7 +4074,7 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 //   grep -rnE '\.register_transport_failure\(' src/
                 //     10 hits today, and exactly ONE is production: this arm. The other nine
                 //     sit below `#[cfg(test)]` in orchestrator.rs and rotation.rs. The
-                //     `AccountRefused` arm above condemns an endpoint, never a lineage.
+                //     `Condemned::Endpoint` arm above condemns an endpoint, never a lineage.
                 //   grep -nE '\bis_connection\(' src/orchestrator.rs
                 //     2 above this file's test module: one definition, one use. THIS one stays
                 //     file-scoped on purpose -- `is_connection` is a private `fn` here, so no
@@ -3985,9 +4082,8 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 registry
                     .register_transport_failure(current_lineage.clone(), connection)
                     .await;
-                (kind, detail)
             }
-        };
+        }
 
         // Try to rotate to the next eligible lineage.
         match registry.claim_next(agent_name, &policy, &mut state).await {
