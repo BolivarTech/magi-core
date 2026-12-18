@@ -1877,18 +1877,48 @@ injected_secs = 120
     fn the_built_in_defaults_can_actually_run_a_backend_scenario() {
         // Criterion 1 of this milestone is `cargo run` with NO arguments. With
         // zero seats the harness builds, starts, and cannot execute a single
-        // backend run — configured-looking and useless. And exactly one seat
-        // must NOT support the reasoning control, or the mixed-trio property has
-        // nothing to exercise.
+        // backend run — configured-looking and useless. And every seat must
+        // honour the native reasoning control: S8b reads every seat on the
+        // native path with the channel off and fails on any trace, and S11
+        // needs every seat to reason with it on. The mixed-trio scenario gets
+        // its non-honouring seat from the OpenAI-compatible provider the runner
+        // gives the last seat, not from this flag.
         let c = Config::default();
         assert_eq!(c.seats.len(), 3);
-        assert_eq!(
+        assert!(
+            c.seats.iter().all(|s| s.supports_reasoning_control),
+            "every default seat must honour think:false natively: {:?}",
             c.seats
-                .iter()
-                .filter(|s| !s.supports_reasoning_control)
-                .count(),
-            1
         );
+    }
+
+    #[test]
+    fn the_built_in_defaults_name_five_distinct_lineages_and_no_retired_model() {
+        // The certificate run uses these defaults, so a model the backend no
+        // longer serves makes the certificate impossible: the preflight stops
+        // before any scenario. `qwen3.5:397b-cloud` answers HTTP 410 since
+        // 2026-09-25. And rotation needs five distinct lineages: three seats
+        // plus two candidates, because the endpoint-blip run rotates two seats
+        // at once.
+        const RETIRED_MODELS: &[&str] = &["qwen3.5:397b-cloud"];
+        let c = Config::default();
+        let models: Vec<&str> = c
+            .seats
+            .iter()
+            .map(|s| s.model.as_str())
+            .chain(c.fallbacks.iter().map(|f| f.model.as_str()))
+            .collect();
+        assert!(
+            models.iter().all(|m| !RETIRED_MODELS.contains(m)),
+            "a retired model is still a default: {models:?}"
+        );
+        let lineages: std::collections::BTreeSet<&str> = c
+            .seats
+            .iter()
+            .map(|s| s.lineage.as_str())
+            .chain(c.fallbacks.iter().map(|f| f.lineage.as_str()))
+            .collect();
+        assert_eq!(lineages.len(), 5, "lineages: {lineages:?}");
     }
 
     #[test]
