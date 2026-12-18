@@ -7,9 +7,10 @@
 //! # This example is a test, and it can only be one from here
 //!
 //! An example compiles as a separate crate, so `#[non_exhaustive]` binds it exactly as it binds
-//! a real consumer. The error variants that carry a [`PartialRun`] (`InsufficientAgents`,
-//! `AccountRefused`) can only be read with `..` from here, [`PartialRun`] cannot be built with a
-//! literal, and the `_` arm below is required. Inside `src/` all of that is constructible, so no
+//! a real consumer. Four error variants carry a [`PartialRun`] (`InsufficientAgents`,
+//! `AccountRefused`, `EndpointDown` and `CrateDefect`); this example reads the first two, which
+//! can only be read with `..` from here. [`PartialRun`] cannot be built with a literal, and the
+//! `_` arm below is required. Inside `src/` all of that is constructible, so no
 //! test there could notice the public surface closing.
 //!
 //! The provider below also does **not** override `LlmProvider::endpoint`. That proves the
@@ -54,7 +55,8 @@ impl LlmProvider for AlwaysDown {
 
 /// Renders a failed run the way a consumer would log it.
 ///
-/// Both variants are read with `..` and the `_` arm is required: the variants and
+/// The two variants read here use `..`, and the `_` arm, which also covers `EndpointDown` and
+/// `CrateDefect`, is required: the variants and
 /// [`PartialRun`] are `#[non_exhaustive]`, so this crate can add fields and variants without
 /// breaking the function.
 fn explain(err: &MagiError) -> String {
