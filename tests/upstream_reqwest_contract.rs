@@ -28,6 +28,9 @@
 //!
 //! No network: everything is loopback, with the OS assigning ports.
 
+// These tests anchor reqwest's own behaviour, so they must build its default client.
+#![allow(clippy::disallowed_methods)]
+
 use std::io::Write;
 use std::net::TcpListener;
 

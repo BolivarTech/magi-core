@@ -35,6 +35,9 @@
 //!   gate. `cargo clippy --all-targets --features ollama` is clean, which is the empirical form of
 //!   the same statement.
 
+// The one module that maps the HTTP client's error, so the only place allowed to name its type.
+#![allow(clippy::disallowed_types)]
+
 use std::fmt;
 use std::time::Duration;
 
@@ -99,6 +102,8 @@ impl std::error::Error for RedirectsNotFollowed {}
 /// let client = build_client(DEFAULT_CLIENT_TIMEOUT)?;
 /// let response = url.request(&client, reqwest::Method::POST, &["chat"]).send().await?;
 /// ```
+// The one constructor of an HTTP client in the crate; everywhere else the net forbids it.
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn build_client(timeout: Duration) -> Result<HttpClient, ProviderError> {
     reqwest::Client::builder()
         .timeout(timeout)

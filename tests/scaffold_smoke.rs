@@ -2,6 +2,9 @@
 // Version: 4.1.0
 // Date: 2026-09-14
 
+// These tests anchor reqwest's own behaviour, so they must build its default client.
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 use support::mock_server;
 

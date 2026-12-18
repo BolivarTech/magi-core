@@ -1,0 +1,4 @@
+# Intentionally empty. Clippy looks for clippy.toml by walking up the directory tree, so without
+# this file the repository root's clippy.toml would apply to the harness too. That file forbids
+# the reqwest client constructors for magi-core, and the harness builds its own clients on purpose
+# (the recording proxy and the backend probes are not magi-core providers).

@@ -1698,6 +1698,7 @@ impl RetryProvider {
 /// - `Process`: CLI subprocess failure.
 /// - `NestedSession`: Structural environment issue.
 /// - `Http` with any other status code (e.g., 400, 403, 404).
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) fn is_retryable(error: &ProviderError) -> bool {
     match error {
         ProviderError::Timeout { .. } | ProviderError::Network { .. } => true,
@@ -1832,6 +1833,7 @@ pub(crate) fn cause_chain(e: &dyn std::error::Error) -> String {
 /// does force the edit is the characterization apparatus's `enumerated`, whose inner matches
 /// are exhaustive over both causes: a seventh kind does not compile until someone opens it.
 /// The row ceiling beside it is weaker than that and says so in its own comment.
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) fn is_mage_local(err: &ProviderError) -> bool {
     match err {
         ProviderError::External { .. } => true,

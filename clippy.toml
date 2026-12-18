@@ -1,0 +1,13 @@
+# The safety net under the Dylint authority (ci/dylint/magi_lints). Every path here must also be
+# in that library's FORBIDDEN_PATHS / FORBIDDEN_TYPES; its test fails when the two drift.
+# One `{ path = "..", reason = ".." }` entry per line: the drift test in ci/dylint/magi_lints parses that shape.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "build clients only through provider_url::build_client" },
+    { path = "reqwest::Client::builder", reason = "build clients only through provider_url::build_client" },
+    { path = "reqwest::ClientBuilder::new", reason = "build clients only through provider_url::build_client" },
+    { path = "reqwest::ClientBuilder::build", reason = "build clients only through provider_url::build_client" },
+    { path = "reqwest::get", reason = "a default client: Referer on, redirects followed" },
+]
+disallowed-types = [
+    { path = "reqwest::Error", reason = "its Display carries the URL; only provider_url maps it" },
+]

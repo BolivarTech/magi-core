@@ -1889,6 +1889,7 @@ impl Magi {
 /// # Complexity
 ///
 /// O(n) in the length of a carried reasoning trace; O(1) otherwise.
+#[deny(clippy::wildcard_enum_match_arm)]
 fn record_attempt(
     records: &mut Vec<CompletionRecord>,
     model: &str,
@@ -2626,6 +2627,7 @@ fn warn_on_probe_disagreement(targets: &[(String, Arc<dyn ProviderProbe>)]) {
 /// require inspecting `AbandonReason` + timing (a heuristic), which the design
 /// deliberately
 /// avoids. See the README endpoint-down runbook caveats (b)/(e).
+#[deny(clippy::wildcard_enum_match_arm)]
 fn is_connection(err: &ProviderError) -> bool {
     match err {
         ProviderError::Network { .. } => true,
@@ -2854,6 +2856,7 @@ async fn attempt_model(
 /// An oversized body is a **content** failure, not a transport one: the server answered perfectly,
 /// it answered too much. An external failure is a report from a backend this crate did not write,
 /// so it cannot say anything about the lineages the other seats are using.
+#[deny(clippy::wildcard_enum_match_arm)]
 fn provider_err_outcome(err: ProviderError) -> ModelOutcome {
     // EXHAUSTIVE, with no catch-all, and that is the whole point of the shape. An `if let` chain
     // ending in a fallthrough sent every unrecognised variant to `Transport` — which is run-wide
@@ -3180,6 +3183,7 @@ pub(crate) struct RotatingDispatch {
 ///
 /// Returns a [`RotatingDispatch`] — see its fields for what each one carries.
 #[allow(clippy::too_many_arguments)]
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) async fn dispatch_one_agent_rotating(
     agent: Agent,
     user_prompt: String,
@@ -3593,6 +3597,7 @@ pub(crate) fn parse_and_validate(
 ///
 /// [`ParseFailure`] with `EchoedExample` or `AgentIdentity`, both mapping to the
 /// validation variant: an output WAS obtained, and then rejected.
+#[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) fn parse_validate_and_check(
     raw: &str,
     dispatched_to: AgentName,
