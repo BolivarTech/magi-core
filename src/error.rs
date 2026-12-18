@@ -251,11 +251,12 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 ///
 /// # The text a server chose stays out of `Display` and `Debug`
 ///
-/// The `Display` of [`ProviderError::Http`] is the status alone, and the `Display` of
-/// [`ProviderError::RetryAbandoned`] shows an unintelligible `Retry-After` by its length. `Debug`
-/// is written by hand for the same reason: it prints `body_len`, `retry_after_raw_len` and
-/// `raw_len` in place of the texts, which stay in their typed fields. Every other field prints as
-/// a derived `Debug` would.
+/// The `Display` of [`ProviderError::Http`] is the status alone, the `Display` of
+/// [`ProviderError::RetryAbandoned`] shows an unintelligible `Retry-After` by its length, and the
+/// `Display` of [`ProviderError::Auth`] with a status is `auth error {status}`. `Debug` is written
+/// by hand for the same reason: it prints `body_len`, `retry_after_raw_len`, `raw_len` and, for an
+/// `Auth` with a status, `message_len` in place of the texts, which stay in their typed fields.
+/// Every other field prints as a derived `Debug` would.
 ///
 /// # Construction from another crate
 ///
@@ -370,7 +371,8 @@ pub enum ProviderError {
     ///
     /// With a status, `Display` is `auth error {status}`: the body the server sent stays in
     /// `message` and out of the text. Without one, `message` is text this crate wrote and
-    /// `Display` is `auth error: {message}`.
+    /// `Display` is `auth error: {message}`. `Debug` follows the same split: `message_len` with a
+    /// status, `message` without.
     #[error("{}", auth_display(.message, .status))]
     #[non_exhaustive]
     Auth {
@@ -379,7 +381,15 @@ pub enum ProviderError {
         /// When `status` is `Some`, this is the body the server sent, which may echo a
         /// credential, so it is kept out of `Display` and `Debug`.
         message: String,
-        /// The HTTP status the failure came from; `None` when there was no HTTP response.
+        /// The HTTP status the failure came from.
+        ///
+        /// `Some(n)` when the failure is an HTTP response with that status (the providers of
+        /// this crate report `401` and `403` this way); `None` when there was no response, as
+        /// for an unknown model alias. The two cases are told apart because `message` is read
+        /// differently: with a status it is text the server chose and is kept out of `Display`
+        /// and `Debug`, without one it is text this crate wrote and is shown. So every `Auth`
+        /// built from an HTTP response carries `Some(status)`; no constructor is reachable from
+        /// another crate, since the variant is `#[non_exhaustive]`.
         status: Option<u16>,
     },
 
@@ -675,6 +685,8 @@ impl fmt::Debug for ProviderError {
     /// - [`ProviderError::Http`]: `body_len` in place of `body`, and `retry_after_raw_len` (the
     ///   sum of the lengths of every raw `Retry-After` value, `0` without the header) in place of
     ///   `retry_after_raw`;
+    /// - [`ProviderError::Auth`] with a status: `message_len` in place of `message`; without
+    ///   one, `message` is text this crate wrote and prints as is;
     /// - [`ProviderError::RetryAbandoned`]: its `reason` prints through
     ///   [`AbandonReason`]'s `Debug`, which shows `raw_len`.
     ///

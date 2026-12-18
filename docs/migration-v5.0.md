@@ -183,8 +183,9 @@ fn body_of(err: &ProviderError) -> Option<&str> {
 # let _ = body_of;
 ```
 
-The `message` of `Auth`, the `stderr` of `Process` and the `message` of `External` still travel in
-the error text; the README section "Credentials in a provider URL" lists which channel is which.
+The `stderr` of `Process` and the `message` of `External` still travel in the error text; the
+README section "Credentials in a provider URL" lists which channel is which. `Auth` has its own
+section below.
 
 ## Changed: an unintelligible `Retry-After` is shown by its length
 
@@ -219,6 +220,34 @@ For example: `Http { status: 500, body_len: 21, retry_after_raw_len: 0, received
 **What you do.** Read `ProviderError::Http { body, retry_after_raw, .. }` or
 `AbandonReason::RetryAfterUnintelligible { raw, .. }` from the fields, and update anything that
 compares the output of `{:?}` for these types.
+
+## Changed: `ProviderError::Auth` carries its HTTP status, and its text stops showing the server's body
+
+**Was.** `ProviderError::Auth` had a single field, `message`, and rendered as
+`auth error: {message}`. For a `401` or a `403` that message was the body the server sent, which
+may echo your credential, so it reached `failed_agents`, the rotation telemetry and the serialized
+report.
+
+**Is.** `Auth` gains `status: Option<u16>`. The three HTTP providers fill it with the status they
+saw (`401` or `403`); it is `None` when there was no HTTP response, as for an unknown model alias,
+and then `message` is text this crate wrote.
+
+- With a status, the message is `auth error {status}` (for example `auth error 401`) and the
+  server's body stays in `message`.
+- Without one, the message is `auth error: {message}`, as before.
+- `Debug` follows the same rule: `Auth { message_len: 17, status: Some(401) }` with a status,
+  `Auth { message: "unknown model alias", status: None }` without.
+
+A `403` keeps its route in a run (it is still reported as `transport`); only its text changes.
+Neither a `401` nor a `402` is retried by `RetryProvider`, and a `402` is still
+`ProviderError::Http { status: 402, .. }`.
+
+**What you do.** `Auth` was already `#[non_exhaustive]`, so a pattern that names `message` with
+`..` keeps compiling, and a literal never did outside the crate. To tell a rejected credential
+from a forbidden one, read `status`. To see the server's text, read `message` from the error that
+`complete` returns, as for the `Http` body above; inside a run that reaches its quorum only the
+message is kept, so the text is not in the report. Anything that searched `failed_agents` for the
+body of a `401` or `403` has to look for `auth error 401` or `auth error 403` instead.
 
 ## Changed: HTTP providers no longer follow redirects
 
