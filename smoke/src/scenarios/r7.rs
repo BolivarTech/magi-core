@@ -314,11 +314,16 @@ mod tests {
         let scenarios = r7_scenarios();
         assert_eq!(scenarios.len(), 2);
         assert_eq!(scenarios[0].id, "S-R7a");
-        assert_eq!(scenarios[0].source, Source::Run(RunId::DialectMaxTokens));
+        assert_eq!(
+            scenarios[0].source,
+            Source::Run(RunId::DialectMaxCompletionTokens),
+            "S-R7a verifies the default dialect, max_completion_tokens"
+        );
         assert_eq!(scenarios[1].id, "S-R7b");
         assert_eq!(
             scenarios[1].source,
-            Source::Run(RunId::DialectMaxCompletionTokens)
+            Source::Run(RunId::DialectMaxTokens),
+            "S-R7b records the classic dialect, max_tokens"
         );
         for s in &scenarios {
             assert_eq!(

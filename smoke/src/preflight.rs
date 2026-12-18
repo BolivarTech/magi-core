@@ -1964,16 +1964,16 @@ mod tests {
             "a trio run still pays once per seat"
         );
         assert_eq!(
-            output_cap_for(RunId::DialectMaxTokens),
+            output_cap_for(RunId::DialectMaxCompletionTokens),
             crate::runner::DIALECT_PROBE_CAP as usize,
-            "the honoured spelling is priced at the cap the run actually sends"
+            "the verified default spelling is priced at the cap the run actually sends"
         );
         let default_cap = CompletionConfig::default().max_tokens as usize;
         assert_eq!(
-            output_cap_for(RunId::DialectMaxCompletionTokens),
+            output_cap_for(RunId::DialectMaxTokens),
             default_cap,
-            "the discarded spelling is priced at the crate's default, since its own cap \
-             bounds nothing"
+            "the recorded spelling is priced at the crate's default, since a backend that \
+             ignores it is not bounded by its own cap"
         );
         assert_eq!(output_cap_for(RunId::HappySmall), default_cap);
     }
