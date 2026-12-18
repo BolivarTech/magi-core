@@ -17,8 +17,9 @@
 #
 # Exit codes:
 #   0  every target and Miri are green
-#   1  a fuzz target or Miri found a defect (crash, panic, leak, timeout, UB, failing test)
-#   2  a tool or the configuration is missing or unusable (no finding was made)
+#   1  a fuzz target or Miri found a defect (crash, panic, leak, timeout, UB, failing test),
+#      whatever happened in the other stages
+#   2  a tool or the configuration is missing or unusable, and no stage found a defect
 #
 # This is NOT part of `ci/run_all_checks.sh`: it needs a pinned nightly and takes minutes to
 # hours. Only `--self-test` runs there: it compiles nothing, needs no nightly, and fixes the
@@ -124,12 +125,14 @@ $(tail_of_log "$cls_log")"
 
 # merge_exit <exit-so-far> <exit-of-one-stage>
 #
-# Prints the run's exit code after one more stage: 2 wins over 0 and 1 over both.
+# Prints the run's exit code after one more stage: a defect (1) wins over a tool problem (2),
+# which wins over green (0). A run that found a defect reports it even when another stage could
+# not run.
 merge_exit() {
-  if [ "$1" -eq 2 ] || [ "$2" -eq 2 ]; then
-    printf '2\n'
-  elif [ "$1" -eq 1 ] || [ "$2" -eq 1 ]; then
+  if [ "$1" -eq 1 ] || [ "$2" -eq 1 ]; then
     printf '1\n'
+  elif [ "$1" -eq 2 ] || [ "$2" -eq 2 ]; then
+    printf '2\n'
   else
     printf '0\n'
   fi
@@ -459,12 +462,12 @@ for t in $RUN_TARGETS; do
     0) printf '%s | %s | ok\n' "$t" "$RUN_SECONDS" >>"$WORK/rows" ;;
     1)
       printf '%s | %s | %s\n' "$t" "$RUN_SECONDS" "$CLS_NOTE" >>"$WORK/rows"
-      [ "$OVERALL" -eq 2 ] || OVERALL=1
+      OVERALL=$(merge_exit "$OVERALL" 1)
       ;;
     *)
       printf '%s | %s | tool or runtime problem\n' "$t" "$RUN_SECONDS" >>"$WORK/rows"
       printf '%s\n' "$CLS_NOTE" >&2
-      OVERALL=2
+      OVERALL=$(merge_exit "$OVERALL" 2)
       ;;
   esac
 done
@@ -478,12 +481,12 @@ cargo "+$NIGHTLY" miri test --lib -- $MIRI_MODULES >"$MIRI_LOG" 2>&1 || miri_rc=
 if [ "$miri_rc" -ne 0 ]; then
   printf 'miri | - | FAIL\n' >>"$WORK/rows"
   tail_of_log "$MIRI_LOG" >&2
-  [ "$OVERALL" -eq 2 ] || OVERALL=1
+  OVERALL=$(merge_exit "$OVERALL" 1)
 elif check_miri_filters "$MIRI_LOG" "$MIRI_MODULES"; then
   printf 'miri | - | ok\n' >>"$WORK/rows"
 else
   printf 'miri | - | filter matched no test\n' >>"$WORK/rows"
-  OVERALL=2
+  OVERALL=$(merge_exit "$OVERALL" 2)
 fi
 
 # --- table --------------------------------------------------------------------------------------
