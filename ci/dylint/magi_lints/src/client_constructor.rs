@@ -24,6 +24,8 @@ use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::intravisit::{self, FnKind, Visitor};
 use rustc_hir::{Body, Expr, ExprKind, FnDecl, HirId};
 use rustc_lint::{LateContext, LateLintPass};
+
+use crate::local_path;
 use rustc_span::{Span, sym};
 
 /// Client constructors that both layers forbid: this lint and `disallowed-methods` in the root
@@ -148,18 +150,6 @@ impl<'tcx> LateLintPass<'tcx> for ClientConstructor {
 /// True when `def_id` is `providers::provider_url::build_client` of the crate being linted.
 fn is_build_client(cx: &LateContext<'_>, def_id: LocalDefId) -> bool {
     local_path(cx, def_id) == BUILD_CLIENT
-}
-
-/// The named segments of a local item's path inside its crate (`impl` blocks have no name and
-/// are skipped).
-pub(crate) fn local_path(cx: &LateContext<'_>, def_id: LocalDefId) -> Vec<String> {
-    cx.tcx
-        .def_path(def_id.to_def_id())
-        .data
-        .iter()
-        .filter_map(|segment| segment.data.get_opt_name())
-        .map(|name| name.to_string())
-        .collect()
 }
 
 /// Classifies a call expression by the client it builds, or `None` when it builds none.

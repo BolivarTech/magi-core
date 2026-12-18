@@ -34,7 +34,7 @@ use rustc_lint::{LateContext, LateLintPass};
 use rustc_middle::ty::{self, AliasTy, GenericArgKind, Ty, Unnormalized};
 use rustc_span::Span;
 
-use crate::client_constructor::local_path;
+use crate::{local_path, starts_with};
 
 /// The module this lint watches, as its path inside the crate.
 const AUTHORITY_MODULE: &[&str] = &["providers", "provider_url"];
@@ -147,24 +147,12 @@ fn check_function(cx: &LateContext<'_>, def_id: LocalDefId) {
 /// the whole crate or wider.
 fn is_watched(cx: &LateContext<'_>, def_id: LocalDefId) -> bool {
     let module = cx.tcx.parent_module_from_def_id(def_id);
-    if !local_path(cx, module.to_local_def_id()).starts_with_slice(AUTHORITY_MODULE) {
+    if !starts_with(&local_path(cx, module.to_local_def_id()), AUTHORITY_MODULE) {
         return false;
     }
     cx.tcx
         .visibility(def_id)
         .is_accessible_from(CRATE_DEF_ID.to_def_id(), cx.tcx)
-}
-
-/// Slice-prefix comparison between owned segments and a constant path.
-trait StartsWithSlice {
-    /// True when `self` starts with every segment of `prefix`, in order.
-    fn starts_with_slice(&self, prefix: &[&str]) -> bool;
-}
-
-impl StartsWithSlice for Vec<String> {
-    fn starts_with_slice(&self, prefix: &[&str]) -> bool {
-        self.len() >= prefix.len() && self.iter().zip(prefix).all(|(a, b)| a == b)
-    }
 }
 
 /// True when `ty` mentions a URL-carrying type anywhere a value of it could reach.

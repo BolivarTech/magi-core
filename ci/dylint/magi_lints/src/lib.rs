@@ -85,6 +85,30 @@ pub(crate) const CFG_NEGATION_SITES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// The named segments of a local item's path inside its crate, without the crate name (`impl`
+/// blocks have no name and are skipped). Both lints locate the items they watch with it.
+pub(crate) fn local_path(
+    cx: &rustc_lint::LateContext<'_>,
+    def_id: rustc_hir::def_id::LocalDefId,
+) -> Vec<String> {
+    cx.tcx
+        .def_path(def_id.to_def_id())
+        .data
+        .iter()
+        .filter_map(|segment| segment.data.get_opt_name())
+        .map(|name| name.to_string())
+        .collect()
+}
+
+/// True when `path` starts with every segment of `prefix`, in order.
+pub(crate) fn starts_with(path: &[String], prefix: &[&str]) -> bool {
+    path.len() >= prefix.len()
+        && path
+            .iter()
+            .zip(prefix)
+            .all(|(segment, wanted)| segment == wanted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::CFG_NEGATION_SITES;
