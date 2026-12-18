@@ -2402,7 +2402,8 @@ struct RotatingCollector<'a> {
     /// Pre-seeded per seat so a panicked seat still has a present, chain-empty record; a
     /// normal return replaces its entry.
     rotations: BTreeMap<AgentName, AgentRotation>,
-    /// The seats absorbed with a valid verdict.
+    /// The seats absorbed with a valid verdict. A refusal noted by any other seat decides the
+    /// quorum error (see [`LineageRegistry::refused_by_seats_without_verdict`]).
     with_verdict: BTreeSet<AgentName>,
 }
 
@@ -2496,6 +2497,10 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
 
 impl RotatingCollector<'_> {
     /// Whether a seat that has no verdict (yet) saw an endpoint refuse the account.
+    ///
+    /// Read from the registry, where each refusal is noted when it happens, so the answer does
+    /// not depend on the order in which seats are absorbed. A seat still in flight counts as one
+    /// without a verdict.
     async fn refusal_by_a_seat_without_verdict(&self) -> bool {
         !self
             .registry
@@ -3161,6 +3166,10 @@ fn joined_so_far(
 }
 
 /// Which quorum error ends a run that can no longer reach `min_agents`.
+///
+/// Built by [`classify_quorum_failure`] from what a collector saw, and turned into the returned
+/// error by [`QuorumFailure::into_error`]. A defect of this crate never gets here: it aborts the
+/// run earlier, from the collector (see [`resolve_run_abort`]).
 pub(crate) enum QuorumFailure {
     /// At least one endpoint refused the account to a seat that ended without a verdict.
     AccountRefused {
@@ -3175,7 +3184,35 @@ pub(crate) enum QuorumFailure {
     Insufficient,
 }
 
-/// Picks the quorum error from what the collector saw.
+/// Picks the quorum error from what the collector saw. Pure, total, O(1).
+///
+/// # Precedence
+///
+/// | Rank | Error | When |
+/// |------|-------|------|
+/// | 1 | `CrateDefect` | a defect of this crate was latched; it aborts the run before this function is reached |
+/// | 2 | `AccountRefused` | `refused` is not empty |
+/// | 3 | `EndpointDown` | the endpoint-down latch names at least one lineage |
+/// | 4 | `InsufficientAgents` | otherwise |
+///
+/// The account refusal outranks the endpoint-down condition because it names a cause the
+/// operator can correct, but it does not throw that signal away: the outranked lineages travel
+/// in `discarded_endpoint_down` and end up in `MagiError::AccountRefused::lineages`.
+///
+/// When an account refusal and an endpoint-down condition arrive in the same parallel run, the
+/// refusal wins, and the run ends once the seats still in flight have finished rather than at the
+/// first endpoint-down signal. In a parallel run the refusal is seen once it has happened: if the
+/// endpoint-down cut is decided while a seat whose refusal has not arrived yet is still in flight,
+/// the run ends with `EndpointDown`. Mid-run, a seat still in flight that already saw a refusal
+/// counts as a seat without a verdict even if it later recovers; that only delays the cut, since
+/// the cut is only considered once the quorum is already unreachable with that seat pending.
+///
+/// # Parameters
+///
+/// * `refused` — the endpoints that refused the account to a seat that ended without a verdict.
+///   A refusal whose seat recovered on another endpoint is not in it.
+/// * `endpoint_down` — the lineages of the endpoint-down latch, `None` when it is not set. A
+///   latch that names no lineage says nothing to the operator and is read as `None`.
 pub(crate) fn classify_quorum_failure(
     refused: BTreeSet<EndpointId>,
     endpoint_down: Option<Vec<Lineage>>,
@@ -3195,6 +3232,21 @@ pub(crate) fn classify_quorum_failure(
 
 impl QuorumFailure {
     /// Turns the classification into the error the run returns.
+    ///
+    /// The three variants get the same `succeeded`, `required` and `partial`.
+    ///
+    /// `AccountRefused::endpoints` keeps the order of the `BTreeSet<EndpointId>` (scheme, host,
+    /// port as a number), never the order of the rendered strings, which would put `:10` before
+    /// `:9`. Each origin appears once: two refused keys on one origin render the same text, and
+    /// `Vec::dedup` drops the repeat. That works only because the credential fingerprint is the
+    /// LAST field of `EndpointId`, so identities sharing an origin are adjacent; see the comment
+    /// next to its `derive`.
+    ///
+    /// # Parameters
+    ///
+    /// * `succeeded` — seats that produced a valid verdict.
+    /// * `required` — the effective `min_agents`.
+    /// * `partial` — what the run knows per seat, already filled by the dispatcher.
     pub(crate) fn into_error(
         self,
         succeeded: usize,
@@ -3282,6 +3334,11 @@ fn crate_defect_error(d: CrateDefectRecord, joined: &BTreeMap<AgentName, ()>) ->
 /// * `successful`, `remaining`, `min_agents` — the quorum magnitudes the join loop has at
 ///   hand, see [`resolve_endpoint_down`]. Loose numbers rather than a struct: their only use
 ///   is crossing this call.
+/// * `refusal_by_a_seat_without_verdict` — a seat with no verdict saw an endpoint refuse the
+///   account. The endpoint-down abort is then suppressed, and the run goes on until the
+///   dispatcher closes it with [`classify_quorum_failure`], which names the refusal. A defect of
+///   this crate still aborts first. A refusal whose seat recovered on another endpoint does not
+///   suppress anything.
 async fn resolve_run_abort(
     reg: &LineageRegistry,
     joined_before_abort: &BTreeMap<AgentName, ()>,

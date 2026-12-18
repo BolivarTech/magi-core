@@ -319,6 +319,52 @@ endpoint condemned (`AccountRefused`).
   Code that keeps reading only `is_mage_local()` groups an account refusal with the lineage
   condemnations, and its report shows a lost lineage that never happened.
 
+### New: `MagiError::AccountRefused`
+
+**Was.** A run that lost its quorum because an endpoint answered `401` or `402` returned
+`InsufficientAgents`, or `EndpointDown` when two lineages had also lost their connection.
+
+**Is.** When the provider reports its endpoint, such a run returns
+`MagiError::AccountRefused { endpoints, lineages, succeeded, required, partial, .. }`. The
+condition is exact: the error is `AccountRefused` only if at least one seat ended without a
+verdict after seeing the `401` or `402`, whether it received it or skipped a request to an
+endpoint that had already refused the account. A refusal whose seat rotated to another endpoint
+and produced a verdict does not change the error; the run then fails with whatever the other
+causes give.
+
+- `endpoints`: each refusing endpoint once, as `scheme://host:port`, never a key or its
+  fingerprint.
+- `lineages`: the lineages that had lost their connection when the account refusal took
+  precedence over `EndpointDown`; empty otherwise. A non-empty list is a second cause that
+  topping up the account will not clear.
+- `succeeded` and `required`: the same meaning as in `InsufficientAgents`.
+- `partial`: a `Box<PartialRun>`, as in the other three variants that carry one. Reading it with
+  `..` or `partial.not_dispatched` is unchanged, since the box dereferences on its own; code that
+  moves the value out writes `*partial`.
+
+The precedence is `CrateDefect`, then `AccountRefused`, then `EndpointDown`, then
+`InsufficientAgents`. `MagiError` has been `#[non_exhaustive]` since 0.5.0, so a `match`
+without a `_` arm never compiled outside the crate: this is a change of diagnosis, not of
+compilation. The variant is `#[non_exhaustive]` too; read it with `..`.
+
+```rust
+use magi_core::prelude::*;
+
+fn refused_endpoints(err: &MagiError) -> Option<&[String]> {
+    match err {
+        MagiError::AccountRefused { endpoints, .. } => Some(endpoints),
+        _ => None,
+    }
+}
+# let _ = refused_endpoints;
+```
+
+When an account refusal and an endpoint-down condition arrive in the same parallel run, the
+refusal wins, and the run ends once the seats still in flight have finished rather than at the
+first endpoint-down signal. In a parallel run the refusal is seen once it has happened: if the
+endpoint-down cut is decided while a seat whose refusal has not arrived yet is still in flight,
+the run ends with `EndpointDown`.
+
 ## Changed: HTTP providers no longer follow redirects
 
 **Was.** The HTTP clients followed redirects with reqwest's default policy, and a `3xx` that the

@@ -69,7 +69,20 @@ pub(crate) trait SeatCollector<T> {
     /// Seats that produced a valid verdict so far.
     fn succeeded(&self) -> usize;
 
-    /// What the collector saw that decides WHICH quorum error ends the run.
+    /// What the collector saw that decides WHICH quorum error ends the run: the endpoints that
+    /// refused the account and the endpoint-down latch.
+    ///
+    /// Called once, by [`SeatDispatcher::run`], at the point where it builds the quorum error
+    /// (early quorum cut in serial, end of run in both modes), before it takes the partial run.
+    /// The check before the first dispatch is [`SeatDispatcher::refuse_unreachable_quorum`]'s
+    /// and never reaches a collector. Asking this before taking the partial run is a convention
+    /// with no load-bearing effect today: no collector's answer reads what the partial run
+    /// moves out. A new collector whose answer does read it has to revisit that order in the
+    /// same change.
+    ///
+    /// No default: every collector states what it tracks; one that tracks neither returns
+    /// [`QuorumFailure::Insufficient`] explicitly. It is `async` for the same reason as
+    /// [`SeatCollector::absorb`]: the rotating path reads its registry with `.await`.
     fn quorum_failure(&mut self) -> impl Future<Output = QuorumFailure> + Send;
 }
 
@@ -168,10 +181,13 @@ impl<'a> SeatDispatcher<'a> {
     /// # Errors
     /// - the collector's [`AfterSeat::Abort`] error, the moment it is returned, with its
     ///   `partial` filled: in serial, the seats not yet spawned; in parallel, none;
-    /// - [`MagiError::InsufficientAgents`] `{ succeeded, required: min_agents, partial }`
-    ///   when the quorum is cut in serial mode (see above) or when the run ends with
-    ///   `collector.succeeded() < min_agents`. Both tests are `!quorum_reachable(..)`, the
-    ///   crate's single statement of the quorum rule.
+    /// - when the quorum is cut in serial mode (see above) or when the run ends with
+    ///   `collector.succeeded() < min_agents` (both tests are `!quorum_reachable(..)`, the
+    ///   crate's single statement of the quorum rule): the error
+    ///   [`SeatCollector::quorum_failure`] classifies, with `succeeded`,
+    ///   `required: min_agents` and `partial`. That is [`MagiError::AccountRefused`] when a seat
+    ///   without a verdict saw an endpoint refuse the account, [`MagiError::EndpointDown`] when
+    ///   the endpoint-down latch is set, and [`MagiError::InsufficientAgents`] otherwise.
     ///
     /// # Precondition
     /// `jobs` holds exactly one job per seat, in creation order (Melchior, Balthasar,

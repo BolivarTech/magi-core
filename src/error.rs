@@ -1222,6 +1222,41 @@ pub enum MagiError {
     },
 
     /// The quorum became unreachable and at least one endpoint refused the account (HTTP 401/402).
+    ///
+    /// Only a provider that reports its endpoint (`LlmProvider::endpoint`) can lead here, and
+    /// only a refusal seen by a seat that ended without a verdict decides it: one whose seat
+    /// rotated to another endpoint and produced a verdict does not. The fix is usually on the
+    /// account (credits, key), not on the network.
+    ///
+    /// # Precedence
+    ///
+    /// When a run ends below its quorum, the error is the first that applies: `CrateDefect`,
+    /// then `AccountRefused`, then `EndpointDown`, then `InsufficientAgents`. The endpoint-down
+    /// lineages that this variant outranked are kept in `lineages`.
+    ///
+    /// When an account refusal and an endpoint-down condition arrive in the same parallel run,
+    /// the refusal wins, and the run ends once the seats still in flight have finished rather
+    /// than at the first endpoint-down signal. In a parallel run the refusal is seen once it has
+    /// happened: if the endpoint-down cut is decided while a seat whose refusal has not arrived
+    /// yet is still in flight, the run ends with `EndpointDown`.
+    ///
+    /// The variant is `#[non_exhaustive]`, so it cannot be built with a literal outside this
+    /// crate; read it with `..`. Only `endpoints` is part of the `Display` text.
+    ///
+    /// ```
+    /// use magi_core::prelude::*;
+    /// fn top_up_hint(err: &MagiError) -> Option<String> {
+    ///     match err {
+    ///         MagiError::AccountRefused { endpoints, lineages, partial, .. } => Some(format!(
+    ///             "check the account on {}; also lost: {lineages:?}; never sent: {:?}",
+    ///             endpoints.join(", "),
+    ///             partial.not_dispatched
+    ///         )),
+    ///         _ => None,
+    ///     }
+    /// }
+    /// # let _ = top_up_hint;
+    /// ```
     #[error("account refused by endpoint ({})", .endpoints.join(", "))]
     #[non_exhaustive]
     AccountRefused {

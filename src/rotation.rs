@@ -730,6 +730,12 @@ impl LineageRegistry {
     }
 
     /// Records that `seat` saw `endpoint` refuse the account during this run.
+    ///
+    /// Called when the refusal happens (received, or a request skipped because the endpoint
+    /// had already refused), next to [`LineageRegistry::register_account_refusal`]. That one
+    /// condemns the endpoint for every seat; this one only remembers who saw it, so the
+    /// quorum error can tell a refusal that cost a seat its verdict from one the seat recovered
+    /// from. Condemns nothing by itself. The record lives for one run and only grows.
     pub(crate) async fn note_seat_refusal(&self, seat: AgentName, endpoint: EndpointId) {
         self.lock
             .lock()
@@ -742,7 +748,10 @@ impl LineageRegistry {
 
     /// The endpoints that refused the account to a seat NOT in `with_verdict`.
     ///
-    /// O(seats · log E).
+    /// The run's quorum error reads it with the seats absorbed with a verdict: a refusal counts
+    /// until its seat produces a verdict, whatever order the seats are absorbed in.
+    ///
+    /// O(seats · log E), E the refused endpoints.
     pub(crate) async fn refused_by_seats_without_verdict(
         &self,
         with_verdict: &BTreeSet<AgentName>,
