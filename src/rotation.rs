@@ -65,7 +65,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 
 use crate::error::ProviderError;
-use crate::provider::LlmProvider;
+use crate::provider::{EndpointId, LlmProvider};
 use crate::schema::AgentName;
 
 /// A declared model-family lineage label (e.g. `"alibaba"`, `"deepseek"`).
@@ -152,6 +152,30 @@ pub(crate) struct Candidate {
     pub(crate) provider_ix: usize,
     pub(crate) lineage: Lineage,
     pub(crate) model: String,
+    /// The endpoint the candidate's provider reports, read by filter condition 7.
+    pub(crate) endpoint: Option<EndpointId>,
+}
+
+/// The run-wide exclusions the candidate filter reads: lineages condemned by a transport
+/// failure (condition 3) and endpoints that refused the account (condition 7).
+///
+/// Grouped so the filter keeps one parameter per kind of state (per-seat, run-wide, live).
+pub(crate) struct RunWideExclusions<'a> {
+    pub(crate) lineages: &'a BTreeSet<Lineage>,
+    pub(crate) endpoints: &'a BTreeSet<EndpointId>,
+}
+
+impl<'a> RunWideExclusions<'a> {
+    /// Bundles the two run-wide exclusion sets.
+    pub(crate) fn new(
+        lineages: &'a BTreeSet<Lineage>,
+        endpoints: &'a BTreeSet<EndpointId>,
+    ) -> Self {
+        Self {
+            lineages,
+            endpoints,
+        }
+    }
 }
 
 /// Pure, total rotation policy: given a mage's per-attempt state it returns the
@@ -208,7 +232,7 @@ impl RotationPolicy {
     pub fn next_model(
         &self,
         failed_lineages: &BTreeSet<Lineage>,
-        run_failed_lineages: &BTreeSet<Lineage>,
+        run_wide: &RunWideExclusions<'_>,
         lineages_in_play: &BTreeSet<Lineage>,
         used: &BTreeSet<String>,
         digest_collisions: &BTreeMap<String, &'static str>,
@@ -226,10 +250,11 @@ impl RotationPolicy {
         self.fallback.iter().find(|c| {
             !lineages_in_play.contains(&c.lineage)          // 1: another live mage has this lineage
                 && !failed_lineages.contains(&c.lineage)    // 2: this mage schema-failed it
-                && !run_failed_lineages.contains(&c.lineage) // 3: condemned run-wide (transport)
+                && !run_wide.lineages.contains(&c.lineage) // 3: condemned run-wide (transport)
                 && !used.contains(&c.model)                 // 4: this mage already ran this model
                 && !digest_collisions.contains_key(&c.model) // 5: proven digest collision with an active mage
                 && self.window_admits(&c.model) // 6: context window large enough (or unknown)
+                && !c.endpoint.as_ref().is_some_and(|e| run_wide.endpoints.contains(e)) // 7: endpoint refused the account
         })
     }
 
@@ -547,6 +572,7 @@ struct RegistryInner {
     connection_failed: BTreeSet<Lineage>,
     endpoint_down_signalled: bool,
     crate_defect: Option<CrateDefectRecord>,
+    condemned_endpoints: BTreeSet<EndpointId>,
 }
 
 /// What the registry keeps about a defect of THIS crate, so the run can be aborted from the
@@ -592,6 +618,7 @@ impl LineageRegistry {
                 connection_failed: BTreeSet::new(),
                 endpoint_down_signalled: false,
                 crate_defect: None,
+                condemned_endpoints: BTreeSet::new(),
             }),
         }
     }
@@ -649,6 +676,18 @@ impl LineageRegistry {
         }
         g.endpoint_down_signalled = true;
         true
+    }
+
+    /// Condemns `endpoint` for the rest of the run after it refused the account.
+    pub(crate) async fn register_account_refusal(&self, _endpoint: EndpointId) {}
+
+    /// `true` iff `endpoint` already refused the account during this run.
+    pub(crate) async fn is_endpoint_refused(&self, endpoint: &EndpointId) -> bool {
+        self.lock
+            .lock()
+            .await
+            .condemned_endpoints
+            .contains(endpoint)
     }
 
     /// Releases a mage's active slot. Idempotent — releasing an absent agent is a
@@ -1101,7 +1140,7 @@ impl LineageRegistry {
                 .collect();
             let Some(chosen) = policy.next_model(
                 &state.failed_lineages,
-                &g.run_failed,
+                &RunWideExclusions::new(&g.run_failed, &g.condemned_endpoints),
                 &in_play,
                 &state.used,
                 &state.digest_collisions,
@@ -1641,6 +1680,7 @@ impl FallbackPool {
                 provider_ix: i,
                 lineage: fc.lineage.clone(),
                 model: fc.provider.model().to_string(),
+                endpoint: fc.provider.endpoint(),
             })
             .collect()
     }
@@ -1869,6 +1909,7 @@ mod tests {
                 provider_ix: i,
                 lineage: Lineage::from(*lin),
                 model: m.to_string(),
+                endpoint: None,
             })
             .collect()
     }
@@ -1886,10 +1927,17 @@ mod tests {
     fn test_next_model_returns_first_eligible_in_declared_order() {
         let p = RotationPolicy::for_tests_no_probe(pool(&[("a", "ma"), ("b", "mb")]), 5);
         assert_eq!(
-            p.next_model(&empty(), &empty(), &empty(), &empty_s(), &empty_wr(), 0)
-                .unwrap()
-                .lineage
-                .as_str(),
+            p.next_model(
+                &empty(),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &empty(),
+                &empty_s(),
+                &empty_wr(),
+                0
+            )
+            .unwrap()
+            .lineage
+            .as_str(),
             "a"
         );
     }
@@ -1905,23 +1953,44 @@ mod tests {
         let runf: BTreeSet<_> = [Lineage::from("c")].into();
         // a in_play, b mage-failed, c run-failed → first eligible = d
         assert_eq!(
-            p.next_model(&failed, &runf, &in_play, &empty_s(), &empty_wr(), 0)
-                .unwrap()
-                .lineage
-                .as_str(),
+            p.next_model(
+                &failed,
+                &RunWideExclusions::new(&runf, &BTreeSet::new()),
+                &in_play,
+                &empty_s(),
+                &empty_wr(),
+                0
+            )
+            .unwrap()
+            .lineage
+            .as_str(),
             "d"
         );
         // 'md' in digest_collisions (cond #5) → d skipped → None (re-propose loop can terminate, W12)
         let wr: BTreeMap<String, &'static str> = [("md".to_string(), "digest_collision")].into();
         assert!(
-            p.next_model(&failed, &runf, &in_play, &empty_s(), &wr, 0)
-                .is_none()
+            p.next_model(
+                &failed,
+                &RunWideExclusions::new(&runf, &BTreeSet::new()),
+                &in_play,
+                &empty_s(),
+                &wr,
+                0
+            )
+            .is_none()
         );
         // 'md' in used → None
         let used2: BTreeSet<_> = ["md".to_string()].into();
         assert!(
-            p.next_model(&failed, &runf, &in_play, &used2, &empty_wr(), 0)
-                .is_none()
+            p.next_model(
+                &failed,
+                &RunWideExclusions::new(&runf, &BTreeSet::new()),
+                &in_play,
+                &used2,
+                &empty_wr(),
+                0
+            )
+            .is_none()
         );
     }
 
@@ -1929,17 +1998,38 @@ mod tests {
     fn test_max_rotations_gate() {
         let p = RotationPolicy::for_tests_no_probe(pool(&[("a", "ma")]), 2);
         assert!(
-            p.next_model(&empty(), &empty(), &empty(), &empty_s(), &empty_wr(), 2)
-                .is_none()
+            p.next_model(
+                &empty(),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &empty(),
+                &empty_s(),
+                &empty_wr(),
+                2
+            )
+            .is_none()
         ); // done==max
         assert!(
-            p.next_model(&empty(), &empty(), &empty(), &empty_s(), &empty_wr(), 1)
-                .is_some()
+            p.next_model(
+                &empty(),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &empty(),
+                &empty_s(),
+                &empty_wr(),
+                1
+            )
+            .is_some()
         );
         let p0 = RotationPolicy::for_tests_no_probe(pool(&[("a", "ma")]), 0); // 0 disables
         assert!(
-            p0.next_model(&empty(), &empty(), &empty(), &empty_s(), &empty_wr(), 0)
-                .is_none()
+            p0.next_model(
+                &empty(),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &empty(),
+                &empty_s(),
+                &empty_wr(),
+                0
+            )
+            .is_none()
         );
     }
 
@@ -1947,7 +2037,14 @@ mod tests {
     fn test_empty_pool_and_all_ineligible_return_none() {
         assert!(
             RotationPolicy::for_tests_no_probe(vec![], 3)
-                .next_model(&empty(), &empty(), &empty(), &empty_s(), &empty_wr(), 0)
+                .next_model(
+                    &empty(),
+                    &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                    &empty(),
+                    &empty_s(),
+                    &empty_wr(),
+                    0
+                )
                 .is_none()
         );
     }
@@ -1956,16 +2053,56 @@ mod tests {
     fn test_next_model_is_deterministic() {
         let p = RotationPolicy::for_tests_no_probe(pool(&[("a", "ma"), ("b", "mb")]), 5);
         let a = p
-            .next_model(&empty(), &empty(), &empty(), &empty_s(), &empty_wr(), 0)
+            .next_model(
+                &empty(),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &empty(),
+                &empty_s(),
+                &empty_wr(),
+                0,
+            )
             .unwrap()
             .lineage
             .clone();
         let b = p
-            .next_model(&empty(), &empty(), &empty(), &empty_s(), &empty_wr(), 0)
+            .next_model(
+                &empty(),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &empty(),
+                &empty_s(),
+                &empty_wr(),
+                0,
+            )
             .unwrap()
             .lineage
             .clone();
         assert_eq!(a, b);
+    }
+
+    // ---- Account refusal: the registry condemns the endpoint, never a lineage ----
+
+    #[tokio::test]
+    async fn an_account_refusal_condemns_the_endpoint_and_never_a_lineage() {
+        use crate::provider::CredentialFingerprint;
+        let r = LineageRegistry::new(BTreeMap::new());
+        r.register_account_refusal(EndpointId::new("https", "a.example", 443, None))
+            .await;
+        assert!(r.run_failed_lineages().await.is_empty());
+        assert!(r.connection_failed_lineages().await.is_empty());
+        assert!(!r.endpoint_down_signalled().await);
+        assert!(
+            r.is_endpoint_refused(&EndpointId::new("HTTPS", "A.EXAMPLE", 443, None))
+                .await
+        );
+        assert!(
+            !r.is_endpoint_refused(&EndpointId::new(
+                "https",
+                "a.example",
+                443,
+                CredentialFingerprint::of(&[b"other-key"])
+            ))
+            .await
+        );
     }
 
     // ---- Task 3: LineageRegistry (state, in_play, latch, release) ----

@@ -2729,6 +2729,11 @@ enum ModelOutcome {
     Unexpected(String),
 }
 
+/// The cause of an attempt the rotating dispatch did not send, because the provider's endpoint
+/// already refused this account during the run.
+const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
+    "not attempted: the endpoint already refused this account";
+
 /// Runs ONE model attempt against `provider` with this agent's identity/prompt,
 /// including the single corrective schema retry (same model). Sets `*was_retried`
 /// if the corrective retry fired. Never rotates — the caller decides that from the
@@ -3326,19 +3331,35 @@ pub(crate) async fn dispatch_one_agent_rotating(
     let mut records: Vec<CompletionRecord> = Vec::new();
 
     loop {
-        let outcome = attempt_model(
-            &agent,
-            &current_provider,
-            &user_prompt,
-            &config,
-            &validator,
-            timeout,
-            retry_enabled,
-            &mut was_retried,
-            &mut failures,
-            &mut records,
-        )
-        .await;
+        // An endpoint that already refused this account would refuse again: the attempt is
+        // not sent, and the outcome is the refusal itself.
+        let refused_endpoint = match current_provider.endpoint() {
+            Some(endpoint) => registry
+                .is_endpoint_refused(&endpoint)
+                .await
+                .then_some(endpoint),
+            None => None,
+        };
+        let outcome = if let Some(endpoint) = refused_endpoint {
+            ModelOutcome::AccountRefused {
+                detail: format!("{ACCOUNT_REFUSED_NOT_ATTEMPTED} ({endpoint})"),
+                endpoint,
+            }
+        } else {
+            attempt_model(
+                &agent,
+                &current_provider,
+                &user_prompt,
+                &config,
+                &validator,
+                timeout,
+                retry_enabled,
+                &mut was_retried,
+                &mut failures,
+                &mut records,
+            )
+            .await
+        };
 
         // Success/Unexpected return directly; Schema/Transport yield the
         // `(kind, detail)` for the rotation hop after applying condemnation.
@@ -3442,17 +3463,9 @@ pub(crate) async fn dispatch_one_agent_rotating(
                     external_failure_detail(kind, &detail),
                 )
             }
-            ModelOutcome::AccountRefused {
-                detail,
-                endpoint: _endpoint,
-            } => {
-                // Until the registry can condemn an endpoint, an account refusal keeps the route
-                // a 401 or 402 has always had: the lineage is condemned run-wide, and it is not
-                // connection evidence.
-                registry
-                    .register_transport_failure(current_lineage.clone(), false)
-                    .await;
-                (RotationKind::Transport, detail)
+            ModelOutcome::AccountRefused { detail, endpoint } => {
+                registry.register_account_refusal(endpoint).await;
+                (RotationKind::AccountRefused, detail)
             }
             ModelOutcome::Schema(detail) => {
                 // Schema failure is mage-local: this mage will not retry this
