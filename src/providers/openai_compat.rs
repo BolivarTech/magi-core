@@ -1579,45 +1579,70 @@ mod tests {
         assert_eq!(obj.len(), EXPECTED_BODY_KEYS);
     }
 
-    #[test]
-    fn the_default_cannot_change_the_wire() {
-        // This is the scenario that protects Ollama: its `/v1` endpoint answers 200 and
-        // DISCARDS `max_completion_tokens` in silence (measured: 692 tokens generated against
-        // 16 requested), so a changed default would break it without any error betraying the
-        // regression. Only a byte-identical comparison can see it.
+    /// The default body since `5.0.0`: the `4.2.0` body with the cap under
+    /// `max_completion_tokens`, in the same position. Every other byte is unchanged.
+    const DEFAULT_BODY_AS_OF_5_0_0: &str = r#"{"model":"m","messages":[{"role":"system","content":"S"},{"role":"user","content":"U"}],"max_completion_tokens":32768,"temperature":0.0}"#;
+
+    /// Serializes the body a provider speaking `dialect` builds for the shared prompts.
+    fn body_for(dialect: Dialect) -> String {
         let provider = OpenAiCompatibleProvider::with_dialect(
             url(),
             MODEL,
             None,
-            Dialect::default(),
+            dialect,
             DEFAULT_CLIENT_TIMEOUT,
         )
         .unwrap();
         let req = provider.build_request_body(SYSTEM_PROMPT, USER_PROMPT, &cfg());
-        let body = serde_json::to_string(&req).unwrap();
+        serde_json::to_string(&req).unwrap()
+    }
+
+    #[test]
+    fn the_default_dialect_is_max_completion_tokens() {
+        assert_eq!(Dialect::default(), Dialect::MaxCompletionTokens);
+    }
+
+    #[test]
+    fn the_default_body_carries_max_completion_tokens_byte_for_byte() {
+        let body = body_for(Dialect::default());
         // The byte-identical check holds because serde emits in DECLARATION order and the
-        // struct keeps the positions (the cap where `max_tokens` was, `temperature` last).
-        // A structural assertion ("has max_tokens") would pass just the same with the order
-        // altered and with extra keys.
+        // struct keeps the positions (the cap after `messages`, `temperature` last). A
+        // structural assertion ("has max_completion_tokens") would pass just the same with
+        // the order altered and with extra keys.
         //
-        // THE DISTINCTION IS MECHANICAL, not a judgement call: the first assertion separates
-        // the two failure modes the byte-identical check conflates into one.
+        // THE DISTINCTION IS MECHANICAL, not a judgement call: the first two assertions
+        // separate the failure modes the byte-identical check conflates into one.
         //
-        //   - If the first one fails, the key is missing: the default dialect stopped
-        //     emitting `max_tokens`. That is a PRODUCT REGRESSION.
-        //   - If the first passes and the second fails, the key is there and what changed is
-        //     its POSITION: `#[serde(flatten)]` emits the variant elsewhere. That is serde,
-        //     not us -- measured for the current version but not contractual, and a
+        //   - If either of the first two fails, the default dialect sends the wrong field.
+        //     That is a PRODUCT REGRESSION.
+        //   - If they pass and the last fails, the key is right and what changed is its
+        //     POSITION: `#[serde(flatten)]` emits the variant elsewhere. That is serde, not
+        //     us -- measured for the current version but not contractual, and a
         //     `cargo update` within `1.x` can move it. The triage lives in `Cargo.toml`, next
         //     to `serde`, and its first rule is that RE-GENERATING THE BASELINE IS NOT THE
         //     FIRST ANSWER.
         assert!(
-            body.contains("\"max_tokens\":"),
-            "the default dialect stopped emitting `max_tokens`: product regression, not serde"
+            body.contains("\"max_completion_tokens\":"),
+            "the default dialect stopped emitting `max_completion_tokens`: product regression"
+        );
+        assert!(
+            !body.contains("\"max_tokens\":"),
+            "the default dialect still emits `max_tokens`: product regression"
         );
         assert_eq!(
-            body, BODY_AS_OF_4_2_0,
-            "byte-identical to the current default"
+            body, DEFAULT_BODY_AS_OF_5_0_0,
+            "byte-identical to the default"
+        );
+    }
+
+    #[test]
+    fn the_max_tokens_dialect_keeps_the_4_2_0_body_byte_for_byte() {
+        // The way back for a server that ignores `max_completion_tokens`: declaring the
+        // classic dialect must reproduce the body every release up to `4.2.0` sent by default.
+        assert_eq!(
+            body_for(Dialect::MaxTokens),
+            BODY_AS_OF_4_2_0,
+            "the classic dialect must send exactly the 4.2.0 default body"
         );
     }
 
