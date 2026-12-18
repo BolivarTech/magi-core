@@ -39,7 +39,7 @@ use rustc_data_structures::fx::FxHashMap;
 use rustc_lint::{EarlyContext, EarlyLintPass};
 use rustc_span::{Span, sym};
 
-use crate::{PROVIDER_URL_MODULE, segments, starts_with};
+use crate::{PROVIDER_URL_MODULE, report_span, segments, starts_with};
 
 /// The lint of the net that forbids the client constructors.
 const NET_METHODS: &str = "clippy::disallowed_methods";
@@ -154,7 +154,7 @@ impl EarlyLintPass for SingleAllowSite {
         }
         let module = self.declared_in.get(&attr.id).unwrap_or(&self.module);
         self.sites.push(Site {
-            span: attr.span,
+            span: report_span(attr.span),
             inside: starts_with(module, &segments(PROVIDER_URL_MODULE)),
             methods: site_methods,
             types: site_types,

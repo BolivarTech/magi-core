@@ -15,6 +15,9 @@
 //!   function pointer, a closure bound to a variable or a `dyn Trait` call does not; that is a
 //!   designed false negative, and the module has none of them.
 //!
+//! A construction produced by a macro is reported at the macro call, a macro of another crate
+//! included: the compiler would drop a diagnostic placed inside it.
+//!
 //! A door is a function reachable from outside the crate: one declared `pub`, or any method of an
 //! `impl Trait for ProviderError`, whatever the visibility of the trait. The second clause
 //! over-approximates on purpose (a private trait may raise a false positive, never a false
@@ -42,7 +45,7 @@ use rustc_middle::hir::nested_filter;
 use rustc_middle::ty::{TyCtxt, TypeckResults};
 use rustc_span::Span;
 
-use crate::{ERROR_MODULE, find_local_enum, local_path, segments, starts_with};
+use crate::{ERROR_MODULE, find_local_enum, local_path, report_span, segments, starts_with};
 
 /// The enum whose variants this lint guards, inside `crate::ERROR_MODULE`.
 const PROVIDER_ERROR: &str = "ProviderError";
@@ -97,7 +100,7 @@ impl<'tcx> LateLintPass<'tcx> for ClosedVariantDoor {
             .map(|def_id| (*def_id, read_body(cx.tcx, *def_id, provider_error, &fns)))
             .collect();
         let builders = constructing_functions(&bodies);
-        let mut reported: Vec<Span> = bodies
+        let reported: Vec<Span> = bodies
             .iter()
             .filter(|(def_id, _)| is_door(cx.tcx, **def_id, provider_error))
             .flat_map(|(_, facts)| {
@@ -110,7 +113,9 @@ impl<'tcx> LateLintPass<'tcx> for ClosedVariantDoor {
                 )
             })
             .collect();
+        let mut reported: Vec<Span> = reported.into_iter().map(report_span).collect();
         reported.sort_by_key(|span| span.lo());
+        reported.dedup();
         for span in reported {
             span_lint(cx, MAGI_CLOSED_VARIANT_DOOR, span, MESSAGE);
         }

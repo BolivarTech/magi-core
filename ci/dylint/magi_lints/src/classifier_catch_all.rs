@@ -38,7 +38,7 @@ use rustc_hir::{CRATE_HIR_ID, Expr, ExprKind, LetStmt, LocalSource, MatchSource,
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_span::Span;
 
-use crate::{find_local_enum, segments};
+use crate::{find_local_enum, report_span, segments};
 
 /// The enums whose variants a classifier must name one by one, as paths relative to the root of
 /// the crate being linted. A new variant of either carries a consequence someone has to decide.
@@ -144,11 +144,7 @@ impl ClassifierCatchAll {
 /// Emits the wildcard diagnostic for the enum `name`, at the macro call when `span` comes from an
 /// expansion.
 fn emit(cx: &LateContext<'_>, span: Span, name: &str) {
-    let span = if span.from_expansion() {
-        span.source_callsite()
-    } else {
-        span
-    };
+    let span = report_span(span);
     span_lint(
         cx,
         MAGI_CLASSIFIER_CATCH_ALL,

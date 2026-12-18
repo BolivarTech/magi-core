@@ -19,7 +19,9 @@ use rustc_hir::FieldDef;
 use rustc_hir::attrs::lang_items::LangItem;
 use rustc_lint::{LateContext, LateLintPass};
 
-use crate::{PROVIDER_URL_MODULE, PROVIDERS_MODULE, local_path, segments, starts_with};
+use crate::{
+    PROVIDER_URL_MODULE, PROVIDERS_MODULE, local_path, report_span, segments, starts_with,
+};
 
 /// The field name this lint watches.
 const FIELD_NAME: &str = "base_url";
@@ -71,7 +73,7 @@ impl<'tcx> LateLintPass<'tcx> for BaseUrlString {
             .ty_adt_def()
             .is_some_and(|adt| cx.tcx.is_lang_item(adt.did(), LangItem::String))
         {
-            span_lint(cx, MAGI_BASE_URL_STRING, field.span, MESSAGE);
+            span_lint(cx, MAGI_BASE_URL_STRING, report_span(field.span), MESSAGE);
         }
     }
 }

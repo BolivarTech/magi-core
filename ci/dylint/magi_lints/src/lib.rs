@@ -155,6 +155,17 @@ pub(crate) fn find_local_enum(
         .map(rustc_hir::def_id::LocalDefId::to_def_id)
 }
 
+/// Where to report a finding at `span`: the span itself, or the outermost macro call that
+/// produced it. The compiler drops a lint diagnostic whose span lies inside a macro of another
+/// crate (a derive, `matches!`), so reporting there would leave the finding silent.
+pub(crate) fn report_span(span: rustc_span::Span) -> rustc_span::Span {
+    if span.from_expansion() {
+        span.source_callsite()
+    } else {
+        span
+    }
+}
+
 /// True when `path` starts with every segment of `prefix`, in order.
 pub(crate) fn starts_with(path: &[String], prefix: &[&str]) -> bool {
     path.len() >= prefix.len()
