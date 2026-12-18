@@ -1736,7 +1736,7 @@ mod tests {
             );
             assert_eq!(
                 serde_json::to_string(&req).unwrap(),
-                BODY_AS_OF_4_2_0,
+                DEFAULT_BODY_AS_OF_5_0_0,
                 "{control:?}"
             );
         }
