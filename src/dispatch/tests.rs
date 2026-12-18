@@ -91,6 +91,8 @@ enum SeatBeh {
     Fail503,
     Hang,
     Panic,
+    /// Completes normally, but its probe panics in its first half.
+    PanicProbe,
     NoGeneration,
     RetryAfter30,
     Network,
@@ -151,7 +153,9 @@ impl LlmProvider for GaugedSeat {
         let flag = DropFlag(Some(Arc::clone(&self.dropped)));
         tokio::time::sleep(HOLD).await;
         let out = match self.beh {
-            SeatBeh::Ok => Ok(Completion::new(valid_verdict_for_current_agent())),
+            SeatBeh::Ok | SeatBeh::PanicProbe => {
+                Ok(Completion::new(valid_verdict_for_current_agent()))
+            }
             SeatBeh::Fail503 => Err(ProviderError::Http {
                 status: 503,
                 body: String::new(),
@@ -212,6 +216,9 @@ impl GaugedSeat {
         self.tl.probes.enter();
         // A hanging seat hangs its probe too, armed, so a preflight torn down by a dropped
         // `analyze()` shows up in `dropped`.
+        if let SeatBeh::PanicProbe = self.beh {
+            panic!("probe panic");
+        }
         if let SeatBeh::Hang = self.beh {
             let _armed = DropFlag(Some(Arc::clone(&self.dropped)));
             std::future::pending::<()>().await;
@@ -893,6 +900,46 @@ async fn serial_and_parallel_drop_during_the_preflight_tears_the_probe_down() {
                 .num_alive_tasks(),
             0,
             "{mode:?}"
+        );
+    }
+}
+
+/// A `ProviderProbe` is a public trait, so a consumer's probe may panic. In parallel the panic
+/// stays inside its spawned task and the model is left unmeasured; the serial preflight must
+/// isolate it the same way, so `analyze()` returns normally in both modes.
+#[tokio::test(start_paused = true)]
+async fn serial_and_parallel_a_panicking_probe_leaves_the_model_unmeasured() {
+    for mode in [serial(), DispatchMode::Parallel] {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::Ok, &tl);
+        let pool = FallbackPool::builder()
+            .push_probing(
+                GaugedSeat::new("p-zhipu", SeatBeh::PanicProbe, &tl),
+                Lineage::new("zhipu"),
+            )
+            .push_probing(
+                GaugedSeat::new("p-qwen", SeatBeh::Ok, &tl),
+                Lineage::new("qwen"),
+            )
+            .max_rotations(1)
+            .build();
+        let report = MagiBuilder::new(Arc::clone(&m) as Arc<dyn LlmProvider>)
+            .with_probing_agent(AgentName::Melchior, m, Lineage::new("alibaba"))
+            .with_probing_agent(AgentName::Balthasar, b, Lineage::new("moonshot"))
+            .with_probing_agent(AgentName::Caspar, c, Lineage::new("deepseek"))
+            .with_fallback_pool(pool)
+            .with_dispatch_mode(mode.clone())
+            .build()
+            .unwrap()
+            .analyze(&Mode::CodeReview, "x")
+            .await
+            .unwrap_or_else(|e| panic!("analyze must return normally ({mode:?}): {e}"));
+        assert_eq!(report.agents.len(), 3, "{mode:?}");
+        assert!(
+            probe_starts(&tl).contains(&"window:p-qwen".to_string()),
+            "the probe after the panicking one must still run ({mode:?})"
         );
     }
 }

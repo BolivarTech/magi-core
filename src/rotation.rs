@@ -2579,6 +2579,49 @@ mod tests {
         assert_eq!(c.digest, None);
     }
 
+    /// A probe whose `window` panics: `ProviderProbe` is public, so a consumer's probe can.
+    struct PanickingProbe;
+    #[async_trait::async_trait]
+    impl ProviderProbe for PanickingProbe {
+        async fn window(&self) -> Result<Option<usize>, ProviderError> {
+            panic!("probe panic")
+        }
+        async fn digest(&self) -> Result<Option<String>, ProviderError> {
+            Ok(Some("d".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_probe_is_unmeasured_in_series_and_in_parallel() {
+        for concurrency in [SERIAL_PREFLIGHT_CONCURRENCY, MAX_PREFLIGHT_CONCURRENCY] {
+            let caps = run_preflight_within(
+                vec![
+                    (
+                        "boom".to_string(),
+                        Arc::new(PanickingProbe) as Arc<dyn ProviderProbe>,
+                    ),
+                    (
+                        "ok".to_string(),
+                        Arc::new(MockProbe::new("ok")) as Arc<dyn ProviderProbe>,
+                    ),
+                ],
+                DEFAULT_PREFLIGHT_TIMEOUT,
+                concurrency,
+            )
+            .await;
+            assert!(
+                caps.get("boom")
+                    .is_none_or(|c| c.window.is_none() && c.digest.is_none()),
+                "a panicking probe must leave its model unmeasured (concurrency {concurrency})"
+            );
+            assert_eq!(
+                caps.get("ok").and_then(|c| c.window),
+                Some(200_000),
+                "the probe after the panic must still be measured (concurrency {concurrency})"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn test_probes_run_concurrently_via_overlap_counter() {
         // Overlap-counter, NOT wall-clock (CI-stable): two probes rendezvous at a
