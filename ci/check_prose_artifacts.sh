@@ -488,7 +488,8 @@ if [ "${1:-}" = "--self-test" ]; then
   # A rule verified only against the fixture it was written from proves that it
   # matches itself. This injects each shape into a REAL shipped file and asserts
   # the check goes red -- the standard this project adopted after four rules in
-  # `check_redaction.sh` turned out to report success while guarding nothing, one
+  # the former grep-based redaction gate (now the lints in `ci/dylint/magi_lints`)
+  # turned out to report success while guarding nothing, one
   # of them because discovery filtered a file out of the scan entirely. That last
   # one is why the probes below cover EVERY scanned root and not just one file:
   # a pattern test cannot see a discovery defect.

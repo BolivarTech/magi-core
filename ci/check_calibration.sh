@@ -56,7 +56,8 @@ echo "$block" | grep -qE '[0-9]{4}-[0-9]{2}-[0-9]{2}' \
 # the wrong explanation — and an unexplained failure is how a check gets deleted.
 # A name counts when it STARTS WITH A LETTER and CONTAINS A DIGIT. Model names carry a version or a
 # parameter count — `qwen3.5:397b`, `gpt-oss:120b`, `gemma4`, `o1` — and the identifiers that were
-# being counted as models do not: `magi-core`, `provider_url.rs`, `check_redaction.sh`, `max_tokens`.
+# being counted as models do not: `magi-core`, `provider_url.rs`, `max_tokens`, and the name of
+# the grep-based redaction script that `ci/dylint/magi_lints` has since replaced.
 #
 # An earlier form ALSO demanded a separator, which excluded `gemma4` — a model actually in the pool
 # — and would have excluded a name like `o1` outright. Requiring the separator was a proxy for

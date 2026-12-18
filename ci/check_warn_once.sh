@@ -27,7 +27,8 @@
 #
 # ## What it does not see
 #
-# This is a grep, with the fragility this project already knows from `check_redaction.sh`. It
+# This is a grep, with the fragility this project already knows from the grep-based redaction
+# gate that the lints in `ci/dylint/magi_lints` replaced. It
 # looks for the macro NAME followed by one of its three opening delimiters; a `warn!` reached
 # through an alias, a wrapper macro, or `tracing::event!(Level::WARN, ..)` is invisible to it.
 # Named here rather than left implied: a guard that looks wider than it is reads as coverage

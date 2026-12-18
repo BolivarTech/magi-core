@@ -31,8 +31,8 @@
 #      covered only `docs/` -- but README and CHANGELOG ship to crates.io as well, and rustdoc
 #      ships to docs.rs. The scan now covers what the sentence claims.
 #
-# Self-tested with `--self-test`, for the same reason its sibling `check_redaction.sh` is: the
-# mechanism that reports success is the one that has to be attacked.
+# Self-tested with `--self-test`, for the same reason the redaction lints in `ci/dylint/magi_lints`
+# carry their own UI tests: the mechanism that reports success is the one that has to be attacked.
 
 set -eu
 
