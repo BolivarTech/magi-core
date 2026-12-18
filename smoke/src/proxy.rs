@@ -3189,4 +3189,61 @@ mod tests {
         assert_eq!(recs.len(), 1, "{recs:?}");
         assert!(recs[0].finished_at >= recs[0].started_at);
     }
+
+    /// No upstream is contacted by the tests below: they build the proxy's parts directly.
+    const NO_UPSTREAM: &str = "http://127.0.0.1:1";
+
+    /// hyper stops polling a body that reports its end, and drops it instead. A `true` here would
+    /// move the stamp from `poll_frame` to `Drop`, which can run after the end already reached
+    /// the client: the false overlap the stamp in `poll_frame` exists to prevent.
+    #[tokio::test]
+    async fn the_recording_body_never_reports_its_end_before_its_final_poll() {
+        let proxy = SpyProxy::start(NO_UPSTREAM.to_string(), 250_000, TEST_UPSTREAM_TIMEOUT)
+            .await
+            .expect("proxy bind");
+        let inner = fixed(b"");
+        assert!(
+            hyper::body::Body::is_end_stream(&inner),
+            "the fixture's inner body must claim its end, or this test proves nothing"
+        );
+        let body = RecordingBody {
+            inner,
+            record: Some(RequestRecord::record_of(b"{}", "/api/chat")),
+            remaining: None,
+            proxy: proxy.clone(),
+            _pending: PendingRecord::accept(&proxy),
+        };
+        assert!(!hyper::body::Body::is_end_stream(&body));
+    }
+
+    /// A relay that panics resolves its count with no record, so the registry is missing one.
+    /// The proxy has to say so, or `settle` reports a complete registry that is not.
+    #[tokio::test]
+    async fn a_relay_that_panics_marks_the_proxy_degraded() {
+        let proxy = SpyProxy::start(NO_UPSTREAM.to_string(), 250_000, TEST_UPSTREAM_TIMEOUT)
+            .await
+            .expect("proxy bind");
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _pending = PendingRecord::accept(&proxy);
+            panic!("the relay panicked");
+        }));
+        assert!(caught.is_err());
+        assert!(
+            proxy.settle(SETTLE_WITHIN).await,
+            "the count still resolves"
+        );
+        assert!(proxy.is_degraded(), "a lost record must degrade the proxy");
+    }
+
+    /// The other side of the same rule: a request that records nothing on purpose is not a
+    /// lost record, and must not degrade every later run. Passes before the fix by design.
+    #[tokio::test]
+    async fn a_request_resolved_without_a_record_leaves_the_proxy_healthy() {
+        let proxy = SpyProxy::start(NO_UPSTREAM.to_string(), 250_000, TEST_UPSTREAM_TIMEOUT)
+            .await
+            .expect("proxy bind");
+        drop(PendingRecord::accept(&proxy));
+        assert!(proxy.settle(SETTLE_WITHIN).await);
+        assert!(!proxy.is_degraded());
+    }
 }
