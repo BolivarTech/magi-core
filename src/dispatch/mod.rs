@@ -19,6 +19,7 @@ use tokio::task::{AbortHandle, JoinError};
 
 use crate::error::{MagiError, PartialRun};
 use crate::orchestrator::{DispatchMode, QuorumFailure, SerialOrder, quorum_reachable};
+use crate::provider::EndpointId;
 use crate::schema::AgentName;
 
 #[cfg(test)]
@@ -32,6 +33,8 @@ mod tests;
 pub(crate) struct SeatJob<T> {
     /// The seat this job runs.
     pub(crate) name: AgentName,
+    /// The endpoint of the seat's primary provider, when it reports one.
+    pub(crate) endpoint: Option<EndpointId>,
     /// The seat's whole dispatch, boxed so both paths' futures share one type.
     pub(crate) run: Pin<Box<dyn Future<Output = T> + Send + 'static>>,
 }
@@ -84,6 +87,9 @@ pub(crate) trait SeatCollector<T> {
     /// [`QuorumFailure::Insufficient`] explicitly. It is `async` for the same reason as
     /// [`SeatCollector::absorb`]: the rotating path reads its registry with `.await`.
     fn quorum_failure(&mut self) -> impl Future<Output = QuorumFailure> + Send;
+
+    /// Asked by [`SeatDispatcher::run`], in serial only, before it spawns `name`.
+    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>) -> bool;
 }
 
 /// Why a run stopped with an error instead of returning its verdicts.
@@ -321,10 +327,15 @@ impl<'a> SeatDispatcher<'a> {
                 continue;
             };
             let job = jobs.swap_remove(position);
-            let handle = tokio::spawn(job.run);
-            guard.0.push(handle.abort_handle());
             let pending = jobs.len();
-            let stop = match collector.absorb(seat, handle.await, pending).await {
+            let after = if collector.try_skip(seat, job.endpoint.as_ref()) {
+                AfterSeat::Continue
+            } else {
+                let handle = tokio::spawn(job.run);
+                guard.0.push(handle.abort_handle());
+                collector.absorb(seat, handle.await, pending).await
+            };
+            let stop = match after {
                 AfterSeat::Abort(err) => Stop::Abort(err),
                 AfterSeat::Continue
                     if !quorum_reachable(collector.succeeded(), pending, self.min_agents) =>

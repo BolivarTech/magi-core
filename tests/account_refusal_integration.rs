@@ -1044,3 +1044,45 @@ async fn a_refusal_through_retry_provider_is_still_account_refused() {
         other => panic!("expected AccountRefused, got {other:?}"),
     }
 }
+
+/// No fallback pool (plain path), serial: Caspar is refused on A; Melchior's primary is also on A, so it
+/// must NOT send its request; the quorum (min_agents = 2) is unreachable and Balthasar is never dispatched.
+#[allow(clippy::field_reassign_with_default)]
+#[tokio::test(start_paused = true)]
+async fn serial_later_seat_on_a_refused_endpoint_sends_no_request() {
+    let mut cc = ConsensusConfig::default();
+    cc.min_agents = 2;
+    let c = on(A, "c-a", vec![Beh::PaymentRequired]);
+    let m = on(A, "m-a", vec![Beh::Ok]);
+    let b = on(B, "b-b", vec![Beh::Ok]);
+    let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(AgentName::Caspar, c.clone(), Lineage::new("deepseek"))
+        .with_agent(AgentName::Melchior, m.clone(), Lineage::new("alibaba"))
+        .with_agent(AgentName::Balthasar, b.clone(), Lineage::new("moonshot"))
+        .with_consensus_config(cc)
+        .with_dispatch_mode(DispatchMode::Serial(SerialOrder::default()))
+        .build()
+        .unwrap();
+    // counts BEFORE `unwrap_err`: in Red the run succeeds (two verdicts), and an
+    // `unwrap_err` first made the test fail on the unwrap instead of on the declared `m.calls()` assertion.
+    let result = magi.analyze(&Mode::CodeReview, "content").await;
+    assert_eq!(
+        (c.calls(), m.calls(), b.calls()),
+        (1, 0, 0),
+        "the second seat must send zero requests"
+    );
+    let err = result.unwrap_err();
+    match err {
+        MagiError::AccountRefused {
+            endpoints, partial, ..
+        } => {
+            assert_eq!(endpoints, vec!["https://a.example:443".to_string()]);
+            assert_eq!(
+                partial.not_dispatched,
+                BTreeSet::from([AgentName::Balthasar])
+            );
+            // T6 assert!(partial.causes[&AgentName::Melchior].contains("already refused this account"));
+        }
+        other => panic!("expected AccountRefused, got {other:?}"),
+    }
+}

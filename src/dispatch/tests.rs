@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use super::{AfterSeat, SeatCollector, SeatDispatcher, SeatJob};
 use crate::error::{MagiError, PartialRun, ProviderError};
 use crate::orchestrator::{DispatchMode, Magi, MagiBuilder, QuorumFailure, SerialOrder};
-use crate::provider::{Completion, CompletionConfig, LlmProvider};
+use crate::provider::{Completion, CompletionConfig, EndpointId, LlmProvider};
 use crate::rotation::{FallbackPool, Lineage, ProviderProbe};
 use crate::schema::{AgentName, Mode};
 use crate::test_support::valid_verdict_for_current_agent;
@@ -1500,6 +1500,9 @@ impl SeatCollector<bool> for AbortFirst {
     async fn quorum_failure(&mut self) -> QuorumFailure {
         QuorumFailure::Insufficient
     }
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+        false
+    }
 }
 
 fn creation_order_jobs() -> Vec<SeatJob<bool>> {
@@ -1507,9 +1510,58 @@ fn creation_order_jobs() -> Vec<SeatJob<bool>> {
         .into_iter()
         .map(|name| SeatJob {
             name,
+            endpoint: None,
             run: Box::pin(async { true }),
         })
         .collect()
+}
+
+/// Counts how often the dispatcher asks whether to skip a seat; never skips.
+#[derive(Default)]
+struct SkipProbe {
+    queries: usize,
+    ok: usize,
+}
+
+impl SeatCollector<bool> for SkipProbe {
+    async fn absorb(
+        &mut self,
+        _name: AgentName,
+        joined: Result<bool, tokio::task::JoinError>,
+        _pending: usize,
+    ) -> AfterSeat {
+        if matches!(joined, Ok(true)) {
+            self.ok += 1;
+        }
+        AfterSeat::Continue
+    }
+    fn succeeded(&self) -> usize {
+        self.ok
+    }
+    async fn quorum_failure(&mut self) -> QuorumFailure {
+        QuorumFailure::Insufficient
+    }
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+        self.queries += 1;
+        false
+    }
+}
+
+#[tokio::test]
+async fn try_skip_is_asked_once_per_seat_in_serial_and_never_in_parallel() {
+    let mut probe = SkipProbe::default();
+    let _ = SeatDispatcher::new(&serial(), 2)
+        .run(creation_order_jobs(), &mut probe)
+        .await;
+    assert_eq!(probe.queries, 3, "serial asks before each launch");
+    let mut probe = SkipProbe::default();
+    let _ = SeatDispatcher::new(&DispatchMode::Parallel, 2)
+        .run(creation_order_jobs(), &mut probe)
+        .await;
+    assert_eq!(
+        probe.queries, 0,
+        "parallel never asks: the skip must not leak into the parallel arm"
+    );
 }
 
 #[tokio::test(start_paused = true)]

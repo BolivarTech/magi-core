@@ -1645,6 +1645,7 @@ impl Magi {
             .into_iter()
             .map(|agent| SeatJob {
                 name: agent.name(),
+                endpoint: agent.provider().endpoint(),
                 run: Box::pin(dispatch_one_agent(
                     agent,
                     user_prompt.to_string(),
@@ -1826,6 +1827,7 @@ impl Magi {
                     .unwrap_or_else(|| Lineage::new("__primary::unknown"));
                 SeatJob {
                     name,
+                    endpoint: agent.provider().endpoint(),
                     run: Box::pin(dispatch_one_agent_rotating(
                         agent,
                         user_prompt.to_string(),
@@ -2429,6 +2431,10 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
         // Moved, not cloned: the dispatcher calls this once, when the run has already ended.
         classify_quorum_failure(std::mem::take(&mut self.refused), None)
     }
+
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+        false
+    }
 }
 
 impl PlainCollector {
@@ -2576,6 +2582,10 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
             None
         };
         classify_quorum_failure(refused, endpoint_down)
+    }
+
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+        false
     }
 }
 
