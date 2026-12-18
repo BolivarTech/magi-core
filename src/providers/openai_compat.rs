@@ -708,6 +708,7 @@ impl OpenAiCompatibleProvider {
             // 401/403 -> Auth: no header carried (not a rate-limit path).
             401 | 403 => ProviderError::Auth {
                 message: body.to_string(),
+                status: None,
             },
             _ => ProviderError::Http {
                 status,
@@ -1862,5 +1863,44 @@ mod tests {
             .into_completion(4096, false, ReasoningControl::Default, false)
             .unwrap();
         assert_eq!(c.telemetry.reasoning, ReasoningState::NotMeasured);
+    }
+
+    #[test]
+    fn status_401_maps_to_auth_carrying_401() {
+        let err = OpenAiCompatibleProvider::map_status_to_error(401, "bad key", vec![], None);
+        assert!(
+            matches!(
+                err,
+                ProviderError::Auth {
+                    status: Some(401),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn status_403_maps_to_auth_carrying_403() {
+        let err = OpenAiCompatibleProvider::map_status_to_error(403, "no access", vec![], None);
+        assert!(
+            matches!(
+                err,
+                ProviderError::Auth {
+                    status: Some(403),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn status_402_stays_http_402() {
+        let err = OpenAiCompatibleProvider::map_status_to_error(402, "credits", vec![], None);
+        assert!(
+            matches!(err, ProviderError::Http { status: 402, .. }),
+            "{err:?}"
+        );
     }
 }

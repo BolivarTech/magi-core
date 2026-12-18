@@ -587,6 +587,15 @@ pub enum Beh {
     Network,
     /// Surface `ProviderError::Http { status: 503 }` (transport, NON-connection).
     Http5xx,
+    /// Surface `ProviderError::Auth` as a server answering `401` would: the status travels in
+    /// the error and the body (`"unauthorized"`) stays in its field.
+    Unauthorized,
+    /// Surface `ProviderError::Auth` as a server answering `403` would, with the body
+    /// `"forbidden"`.
+    Forbidden,
+    /// Surface `ProviderError::Http { status: 402 }` with the body `"payment required"`: an
+    /// account refusal that stays an `Http` error.
+    PaymentRequired,
     /// Panic the task (never rotates — surfaces as a failure).
     Panic,
     /// Return a correctly delimited block whose content is **not JSON** (`InvalidJson`
@@ -730,6 +739,20 @@ impl LlmProvider for ScriptProvider {
             Beh::Http5xx => Err(ProviderError::Http {
                 status: 503,
                 body: String::new(),
+                retry_after_raw: vec![],
+                received_at: None,
+            }),
+            Beh::Unauthorized => Err(ProviderError::Auth {
+                message: "unauthorized".into(),
+                status: Some(401),
+            }),
+            Beh::Forbidden => Err(ProviderError::Auth {
+                message: "forbidden".into(),
+                status: Some(403),
+            }),
+            Beh::PaymentRequired => Err(ProviderError::Http {
+                status: 402,
+                body: "payment required".into(),
                 retry_after_raw: vec![],
                 received_at: None,
             }),

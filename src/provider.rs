@@ -1095,6 +1095,7 @@ pub fn resolve_claude_alias(model: &str) -> Result<String, ProviderError> {
         m if m.contains("claude-") => Ok(m.to_string()),
         _ => Err(ProviderError::Auth {
             message: format!("unknown model alias: {model}"),
+            status: None,
         }),
     }
 }
@@ -2751,7 +2752,8 @@ mod tests {
             }));
         }
         assert!(!is_retryable(&ProviderError::Auth {
-            message: String::new()
+            message: String::new(),
+            status: None
         }));
     }
 
@@ -3152,7 +3154,8 @@ mod tests {
         );
         assert_eq!(
             classify(&ProviderError::Auth {
-                message: "a".into()
+                message: "a".into(),
+                status: None
             }),
             RetryClass::Auth
         );
@@ -3638,6 +3641,7 @@ mod tests {
             "m",
             vec![Err(ProviderError::Auth {
                 message: "bad key".into(),
+                status: None,
             })],
         ));
         let retry = RetryProvider::with_config(
@@ -3803,6 +3807,15 @@ mod tests {
         let retry = RetryProvider::new(mock);
         assert_eq!(retry.config().max_retries, 3);
         assert_eq!(retry.config().base_delay, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn an_unknown_alias_is_auth_without_an_http_status() {
+        let err = resolve_claude_alias("unknown").unwrap_err();
+        assert!(
+            matches!(err, ProviderError::Auth { status: None, .. }),
+            "{err:?}"
+        );
     }
 
     #[test]

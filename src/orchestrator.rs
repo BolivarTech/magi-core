@@ -5715,6 +5715,7 @@ mod tests {
             }),
             Err(ProviderError::Auth {
                 message: "auth".to_string(),
+                status: None,
             }),
         ];
         let provider = Arc::new(MockProvider::mixed("mock", "test-model", responses));
@@ -6480,6 +6481,7 @@ mod tests {
             AgentName::Balthasar,
             vec![Err(ProviderError::Auth {
                 message: "401".to_string(),
+                status: None,
             })],
         ));
         let agent = Agent::new(AgentName::Balthasar, provider as Arc<dyn LlmProvider>);
@@ -9829,6 +9831,7 @@ mod characterization_tests {
             },
             ProviderError::Auth {
                 message: "a".to_string(),
+                status: None,
             },
             ProviderError::Process {
                 exit_code: Some(1),

@@ -435,6 +435,7 @@ pub(crate) fn native_error(
         // `map_status_to_error` makes the same call for the same reason.
         401 | 403 => ProviderError::Auth {
             message: body.to_string(),
+            status: None,
         },
         _ => {
             let message = serde_json::from_str::<NativeError>(body)
@@ -1061,5 +1062,44 @@ mod tests {
         // this body.
         let e: NativeError = serde_json::from_str(FIX_E_404).unwrap();
         assert!(!e.error.contains(":cloud"));
+    }
+
+    #[test]
+    fn status_401_maps_to_auth_carrying_401() {
+        let err = native_error(401, "bad key", vec![], Instant::now());
+        assert!(
+            matches!(
+                err,
+                ProviderError::Auth {
+                    status: Some(401),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn status_403_maps_to_auth_carrying_403() {
+        let err = native_error(403, "no access", vec![], Instant::now());
+        assert!(
+            matches!(
+                err,
+                ProviderError::Auth {
+                    status: Some(403),
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn status_402_stays_http_402() {
+        let err = native_error(402, "credits", vec![], Instant::now());
+        assert!(
+            matches!(err, ProviderError::Http { status: 402, .. }),
+            "{err:?}"
+        );
     }
 }

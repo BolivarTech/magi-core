@@ -277,7 +277,7 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 /// let _ = magi_core::error::ProviderError::Timeout { message: String::new() };
 /// ```
 /// ```compile_fail,E0639
-/// let _ = magi_core::error::ProviderError::Auth { message: String::new() };
+/// let _ = magi_core::error::ProviderError::Auth { message: String::new(), status: None };
 /// ```
 /// ```compile_fail,E0639
 /// let _ = magi_core::error::ProviderError::Process { exit_code: None, stderr: String::new() };
@@ -372,6 +372,8 @@ pub enum ProviderError {
     Auth {
         /// Description of the authentication failure.
         message: String,
+        /// The HTTP status the failure came from, if there was a response.
+        status: Option<u16>,
     },
 
     /// CLI subprocess provider failed.
@@ -697,7 +699,11 @@ impl ProviderError {
             Self::Timeout { message } => {
                 f.debug_struct("Timeout").field("message", message).finish()
             }
-            Self::Auth { message } => f.debug_struct("Auth").field("message", message).finish(),
+            Self::Auth { message, status } => f
+                .debug_struct("Auth")
+                .field("message", message)
+                .field("status", status)
+                .finish(),
             Self::Process { exit_code, stderr } => f
                 .debug_struct("Process")
                 .field("exit_code", exit_code)
@@ -1756,6 +1762,7 @@ mod tests {
                 "Auth",
                 ProviderError::Auth {
                     message: MARKER.to_string(),
+                    status: Some(401),
                 }
                 .to_string(),
             ),
@@ -1776,6 +1783,49 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "README and Display disagree: {wrong:#?}");
+    }
+
+    #[test]
+    fn auth_with_an_http_status_does_not_display_the_server_body() {
+        let err = ProviderError::Auth {
+            message: "sk-ant-MARKER-401".into(),
+            status: Some(401),
+        };
+        assert_eq!(err.to_string(), "auth error 401");
+    }
+
+    #[test]
+    fn auth_without_an_http_status_displays_the_crate_message() {
+        let err = ProviderError::Auth {
+            message: "unknown model alias".into(),
+            status: None,
+        };
+        assert_eq!(err.to_string(), "auth error: unknown model alias");
+    }
+
+    // `Debug` follows the same rule as `Display`:
+    // text a server chose travels only as its length; text the crate wrote is shown.
+    #[test]
+    fn auth_debug_with_an_http_status_shows_the_message_length_not_the_text() {
+        let err = ProviderError::Auth {
+            message: "sk-ant-MARKER-401".into(),
+            status: Some(401),
+        };
+        let dbg = format!("{err:?}");
+        assert!(!dbg.contains("MARKER"), "{dbg}");
+        assert_eq!(dbg, "Auth { message_len: 17, status: Some(401) }");
+    }
+
+    #[test]
+    fn auth_debug_without_an_http_status_shows_the_crate_message() {
+        let err = ProviderError::Auth {
+            message: "unknown model alias".into(),
+            status: None,
+        };
+        assert_eq!(
+            format!("{err:?}"),
+            r#"Auth { message: "unknown model alias", status: None }"#
+        );
     }
 
     /// A server-chosen Retry-After value reaches the typed field, never the text.
@@ -1916,7 +1966,7 @@ mod tests {
         let cases: Vec<(String, String)> = vec![
             (format!("{:?}", ProviderError::Network { message: "m".into() }), r#"Network { message: "m" }"#.into()),
             (format!("{:?}", ProviderError::Timeout { message: "t".into() }), r#"Timeout { message: "t" }"#.into()),
-            (format!("{:?}", ProviderError::Auth { message: "a".into() }), r#"Auth { message: "a" }"#.into()),
+            (format!("{:?}", ProviderError::Auth { message: "a".into(), status: None }), r#"Auth { message: "a", status: None }"#.into()),
             (
                 format!("{:?}", ProviderError::Process { exit_code: Some(2), stderr: "e".into() }),
                 r#"Process { exit_code: Some(2), stderr: "e" }"#.into(),
@@ -1996,6 +2046,7 @@ mod tests {
     fn test_provider_error_auth_display_contains_message() {
         let err = ProviderError::Auth {
             message: "invalid api key".to_string(),
+            status: None,
         };
         let display = format!("{err}");
         assert!(
