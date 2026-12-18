@@ -823,14 +823,22 @@ pub enum MagiError {
     Provider(#[from] ProviderError),
 
     /// Fewer agents completed successfully than the minimum threshold.
+    ///
+    /// In serial dispatch this can arrive before every seat has run: once the seats that
+    /// failed leave too few possible verdicts, no further seat is dispatched, and those seats
+    /// are named in [`PartialRun::not_dispatched`]. The variant is `#[non_exhaustive]`:
+    /// match it with `..`. Its `Display` text does not include `partial`.
     #[error("insufficient agents: {succeeded} succeeded, {required} required")]
     #[non_exhaustive]
     InsufficientAgents {
         /// Number of agents that completed successfully.
         succeeded: usize,
-        /// Minimum number of agents required.
+        /// Minimum number of agents required (the effective `min_agents`: a configured `0`
+        /// counts as `1`).
         required: usize,
-        /// What the run still knows per seat.
+        /// What the run still knows per seat. Empty when the error comes from
+        /// [`crate::consensus::ConsensusEngine::determine`], which does not know how the
+        /// seats were dispatched.
         partial: Box<PartialRun>,
     },
 
@@ -890,16 +898,36 @@ pub enum MagiError {
     /// flight can no longer reach the consensus quorum. The run aborts **before**
     /// consensus rather than degrade; a run whose seats rotated and recovered is
     /// never abandoned on the latch alone. Additive (enabled by `#[non_exhaustive]`).
+    ///
+    /// The variant is `#[non_exhaustive]` too, so it cannot be built with a literal outside
+    /// this crate; read it with `..`. None of `succeeded`, `required` or `partial` is part of
+    /// the `Display` text.
+    ///
+    /// ```
+    /// use magi_core::prelude::*;
+    /// fn undispatched(err: &MagiError) -> Option<&std::collections::BTreeSet<AgentName>> {
+    ///     match err {
+    ///         MagiError::EndpointDown { partial, .. } | MagiError::CrateDefect { partial, .. } => {
+    ///             Some(&partial.not_dispatched)
+    ///         }
+    ///         _ => None,
+    ///     }
+    /// }
+    /// # let _ = undispatched;
+    /// ```
     #[error("endpoint down: no lineage reachable ({})", .lineages.iter().map(|l| l.as_str()).collect::<Vec<_>>().join(", "))]
     #[non_exhaustive]
     EndpointDown {
         /// The connection-failed lineages that tripped the fast-fail.
         lineages: Vec<crate::rotation::Lineage>,
-        /// Seats that had produced a valid verdict when the run was cut.
+        /// Seats that held a valid verdict when the run was cut, with the same meaning as
+        /// in [`MagiError::InsufficientAgents`].
         succeeded: usize,
-        /// The effective quorum (`min_agents`).
+        /// The effective `min_agents` the run needed (a configured `0` counts as `1`), as in
+        /// [`MagiError::InsufficientAgents`].
         required: usize,
-        /// What the run still knows per seat.
+        /// What the run still knows per seat. In serial dispatch, `not_dispatched` names the
+        /// seats never launched; in parallel dispatch it is empty.
         partial: Box<PartialRun>,
     },
 
@@ -941,8 +969,14 @@ pub enum MagiError {
         /// got that far, which is what tells you the defect is not simply "the run never
         /// started". Empty is the common case, because the discriminant is that no generation
         /// happened, so the backend answers in fractions of a second.
+        ///
+        /// It never includes the seat that hit the defect (that one is `agent`), and together
+        /// with `partial.not_dispatched` it does not cover every seat: in parallel dispatch, a
+        /// seat dispatched and aborted before it was joined appears in neither.
         joined_before_abort: Vec<crate::schema::AgentName>,
-        /// What the run still knows per seat.
+        /// What the run still knows per seat. In serial dispatch, `not_dispatched` names the
+        /// seats never launched; in parallel dispatch it is empty. Not a complement of
+        /// `joined_before_abort`: see that field for the seats neither list names.
         partial: Box<PartialRun>,
     },
 
@@ -990,16 +1024,46 @@ pub enum MagiError {
     },
 }
 
-/// What a run that fell below `min_agents` still knows, per seat.
+/// What a run cut short still knows, per seat.
+///
+/// Carried by [`MagiError::InsufficientAgents`], [`MagiError::EndpointDown`] and
+/// [`MagiError::CrateDefect`]. A run stopped because its quorum became unreachable in serial
+/// dispatch always ends in one of these errors, never in a report, so this is where the seats
+/// it did not send are named.
+///
+/// The type is `#[non_exhaustive]` and may gain fields; read it by field. It derives
+/// `Serialize` and deliberately not `Deserialize`: it travels inside a [`MagiError`], which
+/// is never deserialized, so reading one back is not part of the contract.
+///
+/// ```
+/// use magi_core::prelude::*;
+/// fn undispatched(err: &MagiError) -> Option<&std::collections::BTreeSet<AgentName>> {
+///     match err {
+///         MagiError::InsufficientAgents { partial, .. } => Some(&partial.not_dispatched),
+///         _ => None,
+///     }
+/// }
+/// # let _ = undispatched;
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PartialRun {
-    /// Seats never dispatched because the quorum was already unreachable (serial only).
+    /// Seats a serial run never dispatched: the quorum was already unreachable, or the run
+    /// was aborted before their turn. Always empty in parallel dispatch, where every seat is
+    /// launched up front.
     pub not_dispatched: BTreeSet<AgentName>,
 }
 
 impl MagiError {
-    /// Attaches `partial` to the variants that carry one.
+    /// Attaches `partial` to the variants that carry one (`InsufficientAgents`,
+    /// `EndpointDown`, `CrateDefect`); any other variant is returned unchanged, and the
+    /// variants' other fields are never touched. Total: never panics. The variants hold a
+    /// `Box<PartialRun>`, whose content is replaced.
+    ///
+    /// The `match` is exhaustive, one arm per variant and no catch-all. That absence is the
+    /// guard: a variant added later does not compile until someone writes its arm, so a new
+    /// error that should carry a `PartialRun` cannot lose it in silence. The
+    /// `wildcard_enum_match_arm` lint rejects a catch-all written as `_` or as a binding.
     #[deny(clippy::wildcard_enum_match_arm)]
     pub(crate) fn with_partial(mut self, partial: PartialRun) -> MagiError {
         match &mut self {

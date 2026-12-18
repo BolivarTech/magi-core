@@ -70,7 +70,7 @@ pub(crate) trait SeatCollector<T> {
     fn succeeded(&self) -> usize;
 }
 
-/// Why a run stopped before reaching its end-of-run verdict count.
+/// Why a run stopped with an error instead of returning its verdicts.
 enum Stop {
     /// The collector abandoned the run with this error.
     Abort(MagiError),
@@ -78,7 +78,11 @@ enum Stop {
     QuorumUnreachable,
 }
 
-/// A run cut short: why, and which seats were never launched.
+/// A run that ends in error: why, and which seats were never launched.
+///
+/// Built by the two join loops (and by the end-of-run check) and turned into the returned
+/// error in one place, [`SeatDispatcher::run`], so every error exit carries the same
+/// [`PartialRun`].
 struct Cut {
     /// The reason the run stopped.
     stop: Stop,
@@ -97,7 +101,8 @@ impl Drop for AbortGuard {
     }
 }
 
-/// Launches a run's seats, joins them, and enforces the quorum at the end of the run.
+/// Launches a run's seats, joins them, and enforces the quorum: after each seat in serial
+/// mode, and at the end of the run in both modes.
 pub(crate) struct SeatDispatcher<'a> {
     /// How seats are launched: all at once, or one at a time in a given order.
     mode: &'a DispatchMode,
@@ -125,14 +130,45 @@ impl<'a> SeatDispatcher<'a> {
     /// returned future aborts the seat (or seats) still running; in serial, no later seat
     /// starts.
     ///
+    /// # The quorum cut (serial only)
+    ///
+    /// In serial mode the quorum is checked again after every seat, once the collector has
+    /// folded it in. By then the seat has spent its retries and rotations, so a primary that
+    /// failed and then recovered on a fallback counts as a success. When
+    /// `succeeded + pending < min_agents` no seat still to come can rescue the run: nothing
+    /// more is dispatched, the seats left are named in [`PartialRun::not_dispatched`], and the
+    /// run returns [`MagiError::InsufficientAgents`] right away. The time those seats would
+    /// have taken is saved, which is why the serial wall-clock formula on
+    /// [`DispatchMode::Serial`] is an upper bound.
+    ///
+    /// The cut is arithmetic and nothing else. It can still dispatch a seat whose remaining
+    /// lineages are all condemned, as long as the count says the quorum is reachable: that
+    /// costs at most the wall clock of that seat, and telling it apart would couple the
+    /// dispatcher to the rotation state.
+    ///
+    /// `min_agents` arrives already effective, so a configured `0` counts as `1`: with every
+    /// seat failing, all three are dispatched and the error says `1 required`.
+    ///
+    /// A run whose quorum is unreachable before any seat runs never gets here in serial
+    /// mode: [`SeatDispatcher::refuse_unreachable_quorum`] refuses it first. Parallel mode has
+    /// no cut at all: every seat is already in flight, and the end-of-run check gives the
+    /// same error.
+    ///
+    /// # Precedence
+    ///
+    /// A collector's [`AfterSeat::Abort`] is returned before the quorum cut is considered, in
+    /// both modes. Either way the error leaves through one place, which attaches the
+    /// [`PartialRun`] with [`MagiError::with_partial`].
+    ///
     /// Cost: O(seats) spawns and joins; the collector decides what each join costs.
     ///
     /// # Errors
-    /// - the collector's [`AfterSeat::Abort`] error, the moment it is returned;
-    /// - [`MagiError::InsufficientAgents`] `{ succeeded, required: min_agents }` when the
-    ///   run ends with `collector.succeeded() < min_agents`: the only construction site of
-    ///   that error on the dispatch path. The test is `!quorum_reachable(succeeded, 0,
-    ///   min_agents)`, the crate's single statement of the quorum rule.
+    /// - the collector's [`AfterSeat::Abort`] error, the moment it is returned, with its
+    ///   `partial` filled: in serial, the seats not yet spawned; in parallel, none;
+    /// - [`MagiError::InsufficientAgents`] `{ succeeded, required: min_agents, partial }`
+    ///   when the quorum is cut in serial mode (see above) or when the run ends with
+    ///   `collector.succeeded() < min_agents`. Both tests are `!quorum_reachable(..)`, the
+    ///   crate's single statement of the quorum rule.
     ///
     /// # Precondition
     /// `jobs` holds exactly one job per seat, in creation order (Melchior, Balthasar,
@@ -173,6 +209,22 @@ impl<'a> SeatDispatcher<'a> {
     }
 
     /// Refuses a serial run whose quorum is unreachable before anything is spent.
+    ///
+    /// In serial mode, when `min_agents` exceeds the seats the run can dispatch, returns
+    /// [`MagiError::InsufficientAgents`] `{ succeeded: 0, required: min_agents, partial }`
+    /// with every seat of the serial order in `partial.not_dispatched`. Both dispatch paths
+    /// call it first: before building any job and, on the rotating path, before the
+    /// preflight, so a refused run sends no probe and no completion. In parallel mode it
+    /// always returns `Ok(())`: an unreachable quorum still runs the preflight and every
+    /// seat, and fails at the end of the run.
+    ///
+    /// The seats are counted with [`SerialOrder::seats`], because no job exists yet. That is
+    /// exact while every run builds one job per seat of the order; if it ever stopped being
+    /// true, the cut inside [`SeatDispatcher::run`] would still return the right error, only
+    /// after the preflight.
+    ///
+    /// # Errors
+    /// [`MagiError::InsufficientAgents`], as above. O(1); no I/O.
     pub(crate) fn refuse_unreachable_quorum(&self) -> Result<(), MagiError> {
         let DispatchMode::Serial(order) = self.mode else {
             return Ok(());
@@ -192,8 +244,10 @@ impl<'a> SeatDispatcher<'a> {
 
     /// Spawns every job up front and joins them in the order given.
     ///
-    /// # Errors
-    /// The collector's [`AfterSeat::Abort`] error, the moment it is returned.
+    /// # Returns
+    /// `Some` with the collector's [`AfterSeat::Abort`] error the moment it is returned
+    /// (nothing is undispatched: every seat was already spawned); `None` once every seat
+    /// was folded in.
     async fn join_all_at_once<T, C>(jobs: Vec<SeatJob<T>>, collector: &mut C) -> Option<Cut>
     where
         T: Send + 'static,
@@ -224,11 +278,14 @@ impl<'a> SeatDispatcher<'a> {
     /// panic is isolated and a dropped run aborts the seat in flight. Awaiting the seat's
     /// future inline would lose both.
     ///
+    /// After each seat, an [`AfterSeat::Abort`] stops the run first; otherwise the quorum
+    /// cut stops it when `!quorum_reachable(succeeded, pending, min_agents)`.
+    ///
     /// Cost: O(seats²) to find each seat's job among at most three.
     ///
-    /// # Errors
-    /// The collector's [`AfterSeat::Abort`] error, the moment it is returned; the seats
-    /// not yet spawned are dropped without having run.
+    /// # Returns
+    /// `Some` with the reason and the seats not yet spawned (dropped without having run)
+    /// when the run stops early; `None` once every seat was folded in.
     async fn join_one_at_a_time<T, C>(
         &self,
         order: &SerialOrder,

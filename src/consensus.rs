@@ -248,7 +248,8 @@ impl ConsensusEngine {
     ///
     /// # Errors
     ///
-    /// - [`MagiError::InsufficientAgents`] if fewer than `min_agents` are provided.
+    /// - [`MagiError::InsufficientAgents`] if fewer than `min_agents` are provided. Its
+    ///   `partial` is empty: the engine does not know how the seats were dispatched.
     /// - [`MagiError::Validation`] if duplicate agent names are detected.
     pub fn determine(&self, agents: &[AgentOutput]) -> Result<ConsensusResult, MagiError> {
         // 1. Validate input count

@@ -122,7 +122,10 @@ pub enum DispatchMode {
     /// (`timeout * calls_per_model * (1 + max_rotations)`) and covers no probe: the
     /// preflight runs before the first seat and is added on its own. It is an upper bound,
     /// not a prediction; a run that can no longer reach its quorum may stop dispatching
-    /// early and finish sooner.
+    /// early and finish sooner. A `min_agents` larger than the number of seats is refused
+    /// before the preflight, so that run sends nothing and its clock is zero, probe term
+    /// included. In parallel mode the same configuration still runs the preflight and every
+    /// seat before it fails.
     ///
     /// # Preflight
     ///
@@ -2957,8 +2960,9 @@ async fn resolve_endpoint_down(
 /// of one seat that is no longer reachable is exactly the case the abort exists to catch.
 ///
 /// This is the crate's ONLY statement of the rule "valid + pending >= `min_agents`". Its
-/// readers: [`resolve_endpoint_down`] (the endpoint-down abort) and the end-of-run check of
-/// [`SeatDispatcher::run`] (with nothing pending). A comparison against `min_agents`
+/// readers: [`resolve_endpoint_down`] (the endpoint-down abort), the serial quorum cut and
+/// the end-of-run check of [`SeatDispatcher::run`] (with nothing pending), and
+/// [`SeatDispatcher::refuse_unreachable_quorum`] (with nothing done). A comparison against `min_agents`
 /// written anywhere else is a second copy of the rule that can drift from this one.
 pub(crate) fn quorum_reachable(successful: usize, remaining: usize, min_agents: usize) -> bool {
     successful + remaining >= min_agents
