@@ -284,8 +284,8 @@ Neither a `401` nor a `402` is retried by `RetryProvider`, and a `402` is still
 **What you do.** `Auth` was already `#[non_exhaustive]`, so a pattern that names `message` with
 `..` keeps compiling, and a literal never did outside the crate. To tell a rejected credential
 from a forbidden one, read `status`. To see the server's text, read `message` from the error that
-`complete` returns, as for the `Http` body above; inside a run that reaches its quorum only the
-message is kept, so the text is not in the report. Anything that searched `failed_agents` for the
+`complete` returns, as for the `Http` body above; inside a run only the message is kept, so the
+text is not in the report, and not in `partial.causes` when the run fails. Anything that searched `failed_agents` for the
 body of a `401` or `403` has to look for `auth error 401` or `auth error 403` instead.
 
 ## New: `LlmProvider::endpoint` names the endpoint a provider talks to
