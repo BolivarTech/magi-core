@@ -112,16 +112,31 @@ async fn golden_run(path: GoldenPath) -> MagiReport {
         .expect("the golden run has no failure")
 }
 
-// Red stub: identity in practice (no row ever declares `usize::MAX` occurrences). It reads every
-// field so the `test:` commit passes `clippy -D warnings` (`dead_code` on `KeyRename`). Green writes
-// the contract above.
+/// Applies the declared key renames to a golden, textually and in place.
+///
+/// Each row replaces every `"<from>":` token with `"<to>":` and panics unless the number of
+/// occurrences is exactly the declared one. The substitution is textual on purpose: a renamed field
+/// keeps its position in serde's output, so the result stays comparable byte for byte (re-serializing
+/// a `serde_json::Value` would reorder keys).
+///
+/// The input must be compact `serde_json::to_string` output. There every quote inside a value is
+/// escaped, so the token can only match at a key position; input with spaces after `:` never matches
+/// and the count check fails loudly.
+///
+/// # Panics
+///
+/// When a row's occurrence count differs from `occurrences` (test-only helper).
 fn apply_report_transforms(golden: &str, table: &[KeyRename]) -> String {
     table.iter().fold(golden.to_string(), |acc, row| {
-        if row.occurrences == usize::MAX {
-            acc.replace(row.from, row.to)
-        } else {
-            acc
-        }
+        let from = format!("\"{}\":", row.from);
+        let to = format!("\"{}\":", row.to);
+        let found = acc.matches(&from).count();
+        assert_eq!(
+            found, row.occurrences,
+            "declared {} occurrence(s) of \"{}\", found {found}",
+            row.occurrences, row.from
+        );
+        acc.replace(&from, &to)
     })
 }
 
