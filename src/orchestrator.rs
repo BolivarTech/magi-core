@@ -22,9 +22,9 @@ use crate::reporting::{
 };
 use crate::rotation::{
     ActiveEntry, AgentRotation, AgentRotationState, AgentSlotGuard, CandidateEligibility,
-    CrateDefectRecord, FallbackPool, Lineage, LineageRegistry, ModelCapability, ProviderProbe,
-    RotationConfig, RotationEvent, RotationKind, RotationPolicy, digest_collision, run_preflight,
-    strict_guard_is_inert,
+    CrateDefectRecord, DEFAULT_PREFLIGHT_TIMEOUT, FallbackPool, Lineage, LineageRegistry,
+    MAX_PREFLIGHT_CONCURRENCY, ModelCapability, ProviderProbe, RotationConfig, RotationEvent,
+    RotationKind, RotationPolicy, digest_collision, run_preflight_within, strict_guard_is_inert,
 };
 use crate::schema::{AgentName, AgentOutput, Mode};
 use crate::user_prompt::{FastrandSource, RngLike, build_retry_prompt, build_user_prompt};
@@ -125,6 +125,18 @@ pub enum DispatchMode {
     ///
     /// Cost: O(seats) sequential completion calls.
     Serial(SerialOrder),
+}
+
+impl DispatchMode {
+    /// How many probe calls the preflight may keep in flight under this mode.
+    pub(crate) fn preflight_concurrency(&self) -> usize {
+        MAX_PREFLIGHT_CONCURRENCY
+    }
+
+    /// The order the primaries' probes run in under this mode.
+    pub(crate) fn primary_probe_order(&self) -> [AgentName; 3] {
+        [AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior]
+    }
 }
 
 /// The order seats are dispatched in under [`DispatchMode::Serial`].
@@ -1667,14 +1679,25 @@ impl Magi {
         // the pure rotation policy reads them with zero I/O and never under the lock.
         // A failed/timed-out probe degrades to unmeasured (fail-open, G3) — never an
         // abort. Providers without a probe contribute nothing (no window/digest).
-        let probe_targets = collect_probe_targets(&agent_models, &rotation);
+        let probe_targets = collect_probe_targets(
+            &agent_models,
+            &rotation,
+            self.config.dispatch.primary_probe_order(),
+        );
         // Latched like the inert-guard warning below, and for a stronger reason: what these
         // name is decided when the builder runs, so a second telling would describe a state
         // that provably has not changed since the first.
         self.warn_once(WarnOnce::ProbeDeclaration {
             targets: &probe_targets,
         });
-        let capabilities = Arc::new(run_preflight(probe_targets).await);
+        let capabilities = Arc::new(
+            run_preflight_within(
+                probe_targets,
+                DEFAULT_PREFLIGHT_TIMEOUT,
+                self.config.dispatch.preflight_concurrency(),
+            )
+            .await,
+        );
         // G2: warn (never error) if two primaries resolve to the SAME weights digest
         // — reduced ensemble diversity, but the run proceeds. Diversity never blocks
         // the run; only a PROVEN collision during rotation (R5a) rejects a candidate.
@@ -2467,6 +2490,7 @@ const CHARS_PER_TOKEN_EST: usize = 4;
 fn collect_probe_targets(
     agent_models: &BTreeMap<AgentName, String>,
     rotation: &RotationConfig,
+    _primary_order: [AgentName; 3],
 ) -> Vec<(String, Arc<dyn ProviderProbe>)> {
     let mut targets = Vec::new();
     for (agent, probe) in &rotation.primary_probes {
@@ -3819,9 +3843,35 @@ mod input_threshold_tests {
     }
 }
 
+// Re-exported so `rotation`'s tests can capture events with the same collector. The test module
+// itself stays private: two source guards search for the text `mod tests {` and would stop
+// finding it if the module became `pub(crate)`.
+#[cfg(test)]
+pub(crate) use self::tests::EventLog;
+
 #[cfg(test)]
 mod tests {
     use crate::provider::{FinishReason, ReasoningState};
+
+    #[test]
+    fn preflight_pacing_follows_the_mode() {
+        assert_eq!(
+            DispatchMode::Parallel.preflight_concurrency(),
+            crate::rotation::MAX_PREFLIGHT_CONCURRENCY
+        );
+        assert_eq!(
+            DispatchMode::Serial(SerialOrder::default()).preflight_concurrency(),
+            1
+        );
+        assert_eq!(
+            DispatchMode::Parallel.primary_probe_order(),
+            [AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior]
+        );
+        assert_eq!(
+            DispatchMode::Serial(SerialOrder::default()).primary_probe_order(),
+            [AgentName::Caspar, AgentName::Melchior, AgentName::Balthasar]
+        );
+    }
 
     // ---- Task 3b: the arms are proved HERE, not seventeen tasks later ----
 
@@ -4242,10 +4292,10 @@ mod tests {
     /// milestone adds no dependency, dev or otherwise, and the six no-op methods below are the
     /// whole price of that.
     #[derive(Clone, Default)]
-    struct EventLog(Arc<std::sync::Mutex<Vec<String>>>);
+    pub(crate) struct EventLog(Arc<std::sync::Mutex<Vec<String>>>);
 
     impl EventLog {
-        fn lines(&self) -> Vec<String> {
+        pub(crate) fn lines(&self) -> Vec<String> {
             self.0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -4422,7 +4472,11 @@ mod tests {
         let agent_models =
             BTreeMap::from([(AgentName::Melchior, provider_b().model().to_string())]);
 
-        let targets = collect_probe_targets(&agent_models, &rotation);
+        let targets = collect_probe_targets(
+            &agent_models,
+            &rotation,
+            DispatchMode::Parallel.primary_probe_order(),
+        );
         assert!(
             targets
                 .iter()
@@ -7502,11 +7556,15 @@ mod tests {
             strict_context_guard: false,
         };
 
-        let targets = collect_probe_targets(&BTreeMap::new(), &rotation);
+        let targets = collect_probe_targets(
+            &BTreeMap::new(),
+            &rotation,
+            DispatchMode::Parallel.primary_probe_order(),
+        );
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].0, "m1"); // the key is the provider's model, never the probe's
 
-        let caps = run_preflight(targets).await;
+        let caps = crate::rotation::run_preflight(targets).await;
         let entry = caps.get("m1").expect("filed under the provider's model");
         // ...while the measurement came from a probe that speaks for a different model.
         assert_eq!(entry.digest.as_deref(), Some("sha256:measured-elsewhere"));

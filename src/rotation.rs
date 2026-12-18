@@ -1214,7 +1214,7 @@ pub struct ModelCapability {
 /// this is treated as unmeasured (window/digest `None`), never an abort (G3).
 pub const DEFAULT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Max probes hitting the shared endpoint at once (its agent cap is small).
-const MAX_PREFLIGHT_CONCURRENCY: usize = 4;
+pub(crate) const MAX_PREFLIGHT_CONCURRENCY: usize = 4;
 
 /// Probes every `(model_id, probe)` pair CONCURRENTLY (bounded by
 /// `MAX_PREFLIGHT_CONCURRENCY`) and returns `model_id -> ModelCapability`.
@@ -1234,7 +1234,7 @@ const MAX_PREFLIGHT_CONCURRENCY: usize = 4;
 pub async fn run_preflight(
     probes: Vec<(String, Arc<dyn ProviderProbe>)>,
 ) -> BTreeMap<String, ModelCapability> {
-    run_preflight_within(probes, DEFAULT_PREFLIGHT_TIMEOUT).await
+    run_preflight_within(probes, DEFAULT_PREFLIGHT_TIMEOUT, MAX_PREFLIGHT_CONCURRENCY).await
 }
 
 /// [`run_preflight`] with the per-candidate budget injected.
@@ -1250,6 +1250,7 @@ pub async fn run_preflight(
 pub(crate) async fn run_preflight_within(
     probes: Vec<(String, Arc<dyn ProviderProbe>)>,
     budget: Duration,
+    _concurrency: usize,
 ) -> BTreeMap<String, ModelCapability> {
     let sem = Arc::new(tokio::sync::Semaphore::new(MAX_PREFLIGHT_CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
@@ -2583,8 +2584,12 @@ mod tests {
             .digest_after(Duration::from_secs(60))
             .into_arc();
 
-        let caps =
-            run_preflight_within(vec![(MODEL.to_string(), probe)], Duration::from_secs(1)).await;
+        let caps = run_preflight_within(
+            vec![(MODEL.to_string(), probe)],
+            Duration::from_secs(1),
+            MAX_PREFLIGHT_CONCURRENCY,
+        )
+        .await;
 
         let cap = &caps[MODEL];
         assert!(
@@ -2611,8 +2616,12 @@ mod tests {
             .digest_after(Duration::from_millis(10))
             .into_arc();
 
-        let caps =
-            run_preflight_within(vec![(MODEL.to_string(), probe)], Duration::from_secs(1)).await;
+        let caps = run_preflight_within(
+            vec![(MODEL.to_string(), probe)],
+            Duration::from_secs(1),
+            MAX_PREFLIGHT_CONCURRENCY,
+        )
+        .await;
 
         let cap = &caps[MODEL];
         assert!(
@@ -2641,8 +2650,279 @@ mod tests {
     #[tokio::test]
     async fn an_absurd_preflight_budget_does_not_panic() {
         let probe = InstrumentedProbe::new().into_arc();
-        let caps = run_preflight_within(vec![(MODEL.to_string(), probe)], Duration::MAX).await;
+        let caps = run_preflight_within(
+            vec![(MODEL.to_string(), probe)],
+            Duration::MAX,
+            MAX_PREFLIGHT_CONCURRENCY,
+        )
+        .await;
         assert!(caps.contains_key(MODEL), "it answers rather than panicking");
+    }
+
+    // ---- Serial preflight: pacing, order, per-probe deadline ----
+
+    use crate::orchestrator::EventLog; // re-exported; the test module stays private
+    use std::sync::Mutex;
+
+    /// Counts probe calls in flight and remembers the peak.
+    #[derive(Default)]
+    struct GaugeForTest {
+        now: AtomicUsize,
+        max: AtomicUsize,
+    }
+
+    impl GaugeForTest {
+        fn enter(&self) {
+            let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max.fetch_max(n, Ordering::SeqCst);
+        }
+        fn leave(&self) {
+            self.now.fetch_sub(1, Ordering::SeqCst);
+        }
+        fn max(&self) -> usize {
+            self.max.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A probe that logs each half when it starts and holds it for a short while.
+    struct RecordingProbe {
+        model: String,
+        log: Arc<Mutex<Vec<String>>>,
+        gauge: Arc<GaugeForTest>,
+    }
+
+    impl RecordingProbe {
+        fn new(model: &str, log: &Arc<Mutex<Vec<String>>>, gauge: &Arc<GaugeForTest>) -> Arc<Self> {
+            Arc::new(Self {
+                model: model.to_string(),
+                log: Arc::clone(log),
+                gauge: Arc::clone(gauge),
+            })
+        }
+
+        async fn half(&self, half: &str) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("{half}:{}", self.model));
+            self.gauge.enter();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            self.gauge.leave();
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ProviderProbe for RecordingProbe {
+        async fn window(&self) -> Result<Option<usize>, ProviderError> {
+            self.half("window").await;
+            Ok(Some(4096))
+        }
+        async fn digest(&self) -> Result<Option<String>, ProviderError> {
+            self.half("digest").await;
+            Ok(Some("d".repeat(64)))
+        }
+    }
+
+    /// The probe targets, the shared start log and the in-flight gauge.
+    type RecordedProbes = (
+        Vec<(String, Arc<dyn ProviderProbe>)>,
+        Arc<Mutex<Vec<String>>>,
+        Arc<GaugeForTest>,
+    );
+
+    fn recording_probes(models: &[&str]) -> RecordedProbes {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let gauge = Arc::new(GaugeForTest::default());
+        let probes = models
+            .iter()
+            .map(|m| {
+                (
+                    m.to_string(),
+                    RecordingProbe::new(m, &log, &gauge) as Arc<dyn ProviderProbe>,
+                )
+            })
+            .collect();
+        (probes, log, gauge)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_concurrency_of_one_runs_one_probe_call_at_a_time_in_the_given_order() {
+        let (probes, log, gauge) = recording_probes(&["a", "b", "c"]);
+        let caps = run_preflight_within(probes, Duration::from_secs(5), 1).await;
+        assert_eq!(caps.len(), 3);
+        assert_eq!(gauge.max(), 1);
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "window:a", "digest:a", "window:b", "digest:b", "window:c", "digest:c"
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_zero_concurrency_preflight_still_probes_every_target() {
+        let (probes, _log, _gauge) = recording_probes(&["a"]);
+        let caps = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_preflight_within(probes, Duration::from_secs(5), 0),
+        )
+        .await
+        .expect("a zero concurrency must not deadlock");
+        assert_eq!(caps.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_default_concurrency_keeps_probes_concurrent() {
+        let (probes, _log, gauge) = recording_probes(&["a", "b", "c", "d"]);
+        run_preflight_within(probes, Duration::from_secs(5), MAX_PREFLIGHT_CONCURRENCY).await;
+        assert!(
+            gauge.max() >= 2,
+            "4.2.0 ran probes concurrently and parallel mode must still"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn in_series_a_window_that_answered_survives_a_digest_that_timed_out() {
+        let probe = InstrumentedProbe::new()
+            .window_after(Duration::from_millis(10))
+            .digest_after(Duration::from_secs(60))
+            .into_arc();
+        let caps =
+            run_preflight_within(vec![(MODEL.to_string(), probe)], Duration::from_secs(1), 1).await;
+        assert!(
+            caps[MODEL].window.is_some(),
+            "the paid half survives in series too"
+        );
+        assert!(caps[MODEL].digest.is_none());
+    }
+
+    /// The cost accepted for serial probing, pinned so nobody reads it as a regression: in
+    /// series a window that consumes the whole deadline leaves the digest no time to run.
+    #[tokio::test(start_paused = true)]
+    async fn in_series_a_window_that_eats_the_deadline_leaves_the_digest_unmeasured() {
+        let probe = InstrumentedProbe::new()
+            .window_after(Duration::from_secs(60))
+            .digest_after(Duration::from_millis(10))
+            .into_arc();
+        let caps =
+            run_preflight_within(vec![(MODEL.to_string(), probe)], Duration::from_secs(1), 1).await;
+        assert!(caps[MODEL].window.is_none());
+        assert!(
+            caps[MODEL].digest.is_none(),
+            "the digest shares the one deadline and never got its turn"
+        );
+    }
+
+    // `set_default` installs a thread-local subscriber: these tests only see events because
+    // `start_paused` already forces the current-thread runtime. Do not switch them to
+    // `multi_thread`.
+
+    const STARVED: &str = "window probe used the whole preflight deadline";
+
+    fn starved_lines(log: &EventLog) -> Vec<String> {
+        log.lines()
+            .into_iter()
+            .filter(|l| l.contains(STARVED))
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn in_series_a_digest_starved_by_its_window_is_warned_by_name() {
+        let log = EventLog::default();
+        let _guard = tracing::subscriber::set_default(log.clone());
+        let probe = InstrumentedProbe::new()
+            .window_after(Duration::from_secs(60))
+            .into_arc();
+        let caps = run_preflight_within(
+            vec![("m-slow".to_string(), probe)],
+            Duration::from_secs(1),
+            1,
+        )
+        .await;
+        assert!(
+            caps["m-slow"].digest.is_none(),
+            "the digest never got its turn"
+        );
+        let lines = starved_lines(&log);
+        assert_eq!(
+            lines.len(),
+            1,
+            "one warning per starved probe: {:?}",
+            log.lines()
+        );
+        assert!(
+            lines[0].starts_with("WARN") && lines[0].contains("m-slow"),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_digest_that_ran_is_not_warned_as_starved() {
+        let log = EventLog::default();
+        let _guard = tracing::subscriber::set_default(log.clone());
+        // In series, the window answers and the digest STARTS but runs out the deadline: it
+        // ran, it was not starved.
+        let late_digest = InstrumentedProbe::new()
+            .window_after(Duration::from_millis(10))
+            .digest_after(Duration::from_secs(60))
+            .into_arc();
+        let caps = run_preflight_within(
+            vec![("m-late".to_string(), late_digest)],
+            Duration::from_secs(1),
+            1,
+        )
+        .await;
+        assert!(caps["m-late"].digest.is_none(), "the digest did time out");
+        // In parallel the halves run together: a hung window takes nothing from the digest.
+        let hung_window = InstrumentedProbe::new()
+            .window_after(Duration::from_secs(60))
+            .into_arc();
+        run_preflight_within(
+            vec![("m-hung".to_string(), hung_window)],
+            Duration::from_secs(1),
+            MAX_PREFLIGHT_CONCURRENCY,
+        )
+        .await;
+        assert!(starved_lines(&log).is_empty(), "{:?}", log.lines());
+    }
+
+    /// In series each probe gets its own deadline: a probe whose window eats its whole
+    /// budget takes nothing from the next one, which still measures both halves and is not
+    /// warned as starved. A single deadline for the whole preflight would starve every later
+    /// probe.
+    #[tokio::test(start_paused = true)]
+    async fn in_series_each_probe_gets_its_own_deadline() {
+        let log = EventLog::default();
+        let _guard = tracing::subscriber::set_default(log.clone());
+        let slow = InstrumentedProbe::new()
+            .window_after(Duration::from_secs(60))
+            .into_arc();
+        let fast = InstrumentedProbe::new()
+            .window_after(Duration::from_millis(10))
+            .digest_after(Duration::from_millis(10))
+            .into_arc();
+        let probes = vec![("m-slow".to_string(), slow), ("m-fast".to_string(), fast)];
+        let caps = run_preflight_within(probes, Duration::from_secs(1), 1).await;
+        assert!(
+            caps["m-slow"].window.is_none(),
+            "the slow window ran out its own deadline"
+        );
+        assert!(
+            caps["m-fast"].window.is_some(),
+            "the next probe got a fresh deadline for its window"
+        );
+        assert!(caps["m-fast"].digest.is_some(), "and for its digest");
+        let lines = starved_lines(&log);
+        assert_eq!(
+            lines.len(),
+            1,
+            "only the slow probe is starved: {:?}",
+            log.lines()
+        );
+        assert!(
+            lines[0].contains("m-slow") && !lines[0].contains("m-fast"),
+            "{lines:?}"
+        );
     }
 
     /// A candidate whose digest is absent ROTATES; it is not discarded.

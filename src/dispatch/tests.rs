@@ -12,9 +12,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::error::ProviderError;
-use crate::orchestrator::{DispatchMode, MagiBuilder, SerialOrder};
+use crate::orchestrator::{DispatchMode, Magi, MagiBuilder, SerialOrder};
 use crate::provider::{Completion, CompletionConfig, LlmProvider};
-use crate::rotation::{FallbackPool, Lineage};
+use crate::rotation::{FallbackPool, Lineage, ProviderProbe};
 use crate::schema::{AgentName, Mode};
 use crate::test_support::valid_verdict_for_current_agent;
 
@@ -29,6 +29,8 @@ const DROP_AFTER: Duration = Duration::from_millis(250);
 enum Event {
     CompletionStart(String),
     CompletionEnd(String),
+    ProbeStart(String),
+    ProbeEnd(String),
 }
 
 #[derive(Default)]
@@ -54,10 +56,16 @@ impl Gauge {
 struct Timeline {
     events: Mutex<Vec<Event>>,
     completions: Gauge,
+    probes: Gauge,
+    probe_task_peak: AtomicUsize,
 }
 impl Timeline {
     fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+    /// Highest count of live runtime tasks seen when a probe half started.
+    fn probe_task_peak(&self) -> usize {
+        self.probe_task_peak.load(Ordering::SeqCst)
     }
     fn push(&self, e: Event) {
         self.events.lock().unwrap().push(e);
@@ -169,6 +177,41 @@ impl LlmProvider for GaugedSeat {
     }
     fn model(&self) -> &str {
         &self.model
+    }
+}
+
+#[async_trait]
+impl ProviderProbe for GaugedSeat {
+    async fn window(&self) -> Result<Option<usize>, ProviderError> {
+        self.probe_half("window").await;
+        Ok(Some(128_000))
+    }
+    async fn digest(&self) -> Result<Option<String>, ProviderError> {
+        self.probe_half("digest").await;
+        Ok(None)
+    }
+}
+
+impl GaugedSeat {
+    async fn probe_half(&self, half: &str) {
+        let id = format!("{half}:{}", self.model);
+        // How many tasks the runtime holds right now: a preflight that spawned every probe up
+        // front shows them all here, whatever the scheduler does.
+        let alive = tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks();
+        self.tl.probe_task_peak.fetch_max(alive, Ordering::SeqCst);
+        self.tl.push(Event::ProbeStart(id.clone()));
+        self.tl.probes.enter();
+        // A hanging seat hangs its probe too, armed, so a preflight torn down by a dropped
+        // `analyze()` shows up in `dropped`.
+        if let SeatBeh::Hang = self.beh {
+            let _armed = DropFlag(Some(Arc::clone(&self.dropped)));
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(HOLD).await;
+        self.tl.probes.leave();
+        self.tl.push(Event::ProbeEnd(id));
     }
 }
 
@@ -634,5 +677,215 @@ fn a_serial_order_names_every_seat_the_run_builds() {
             seen[slot(seat)] += 1;
         }
         assert_eq!(seen, [1, 1, 1], "every seat exactly once in {order:?}");
+    }
+}
+
+// ---- Task 5 ----
+
+fn probing_trio(tl: &Arc<Timeline>, caspar: SeatBeh, mode: DispatchMode) -> Magi {
+    probing_builder(tl, caspar, mode).build().unwrap()
+}
+
+/// The builder behind `probing_trio`, so a later test can set `min_agents` on the same probed
+/// fixture before building it.
+fn probing_builder(tl: &Arc<Timeline>, caspar: SeatBeh, mode: DispatchMode) -> MagiBuilder {
+    let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, tl);
+    let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, tl);
+    let c = GaugedSeat::new("m-caspar", caspar, tl);
+    let pool = FallbackPool::builder()
+        .push_probing(
+            GaugedSeat::new("p-zhipu", SeatBeh::Ok, tl),
+            Lineage::new("zhipu"),
+        )
+        .push_probing(
+            GaugedSeat::new("p-qwen", SeatBeh::Ok, tl),
+            Lineage::new("qwen"),
+        )
+        .max_rotations(2)
+        .build();
+    MagiBuilder::new(Arc::clone(&m) as Arc<dyn LlmProvider>)
+        .with_probing_agent(AgentName::Melchior, m, Lineage::new("alibaba"))
+        .with_probing_agent(AgentName::Balthasar, b, Lineage::new("moonshot"))
+        .with_probing_agent(AgentName::Caspar, c, Lineage::new("deepseek"))
+        .with_fallback_pool(pool)
+        .with_dispatch_mode(mode)
+}
+
+fn probe_starts(tl: &Timeline) -> Vec<String> {
+    tl.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ProbeStart(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+const SERIAL_PROBE_ORDER: [&str; 10] = [
+    "window:m-caspar",
+    "digest:m-caspar",
+    "window:m-melchior",
+    "digest:m-melchior",
+    "window:m-balthasar",
+    "digest:m-balthasar",
+    "window:p-zhipu",
+    "digest:p-zhipu",
+    "window:p-qwen",
+    "digest:p-qwen",
+];
+
+#[tokio::test(start_paused = true)]
+async fn serial_preflight_probes_one_call_at_a_time_primaries_first_in_serial_order() {
+    let tl = Timeline::new();
+    probing_trio(&tl, SeatBeh::Ok, serial())
+        .analyze(&Mode::CodeReview, "x")
+        .await
+        .unwrap();
+    assert_eq!(tl.probes.max(), 1);
+    assert_eq!(probe_starts(&tl), SERIAL_PROBE_ORDER);
+}
+
+/// A `Semaphore(1)` over a `JoinSet` keeps one probe CALL in flight, but it spawns every probe
+/// task up front and leaves their start order to the scheduler. On this paused, current-thread
+/// runtime that order happens to come out FIFO, so checking the order alone proves nothing; the
+/// tasks it spawned are visible every time. The serial preflight runs its probes one after the
+/// other, so a probe half never starts with more than one task alive.
+#[tokio::test(start_paused = true)]
+async fn serial_preflight_keeps_at_most_one_probe_task_alive() {
+    let tl = Timeline::new();
+    let before = tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks();
+    assert_eq!(before, 0, "the test spawns nothing before the run");
+    probing_trio(&tl, SeatBeh::Ok, serial())
+        .analyze(&Mode::CodeReview, "x")
+        .await
+        .unwrap();
+    assert_eq!(probe_starts(&tl), SERIAL_PROBE_ORDER);
+    assert!(
+        tl.probe_task_peak() <= 1,
+        "a probe started with {} tasks alive: the preflight spawned probes ahead of their turn",
+        tl.probe_task_peak()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_no_probe_runs_after_dispatch_starts_even_when_a_seat_rotates() {
+    let tl = Timeline::new();
+    let report = probing_trio(&tl, SeatBeh::Fail503, serial())
+        .analyze(&Mode::CodeReview, "x")
+        .await
+        .unwrap();
+    assert_eq!(
+        report.rotations[&AgentName::Caspar].model_used,
+        "p-zhipu",
+        "the seat really rotated"
+    );
+    let events = tl.events();
+    let first_completion = events
+        .iter()
+        .position(|e| matches!(e, Event::CompletionStart(_)))
+        .unwrap();
+    assert!(
+        events[first_completion..]
+            .iter()
+            .all(|e| !matches!(e, Event::ProbeStart(_) | Event::ProbeEnd(_))),
+        "a probe ran after dispatch began: {events:?}"
+    );
+}
+
+/// The parallel half of the same assumption: the preflight ends before the first seat starts in
+/// parallel too, and a seat that rotates probes nothing.
+#[tokio::test(start_paused = true)]
+async fn parallel_no_probe_runs_after_dispatch_starts_even_when_a_seat_rotates() {
+    let tl = Timeline::new();
+    let report = probing_trio(&tl, SeatBeh::Fail503, DispatchMode::Parallel)
+        .analyze(&Mode::CodeReview, "x")
+        .await
+        .unwrap();
+    assert_ne!(
+        report.rotations[&AgentName::Caspar].model_used,
+        "m-caspar",
+        "the seat really rotated"
+    );
+    let events = tl.events();
+    let first_completion = events
+        .iter()
+        .position(|e| matches!(e, Event::CompletionStart(_)))
+        .unwrap();
+    assert!(
+        events[first_completion..]
+            .iter()
+            .all(|e| !matches!(e, Event::ProbeStart(_) | Event::ProbeEnd(_))),
+        "a probe ran after dispatch began: {events:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_preflight_stays_concurrent() {
+    let tl = Timeline::new();
+    probing_trio(&tl, SeatBeh::Ok, DispatchMode::Parallel)
+        .analyze(&Mode::CodeReview, "x")
+        .await
+        .unwrap();
+    assert!(tl.probes.max() >= 2);
+}
+
+/// Dropping `analyze()` during the preflight, in both modes: the serial preflight runs its
+/// probes one by one, outside the seat dispatcher's `AbortGuard`, so dropping the future while a
+/// probe hangs must still tear it down and dispatch no seat. The trio is built inline (not with
+/// `probing_trio`) to keep Caspar's `Arc`.
+#[tokio::test(start_paused = true)]
+async fn serial_and_parallel_drop_during_the_preflight_tears_the_probe_down() {
+    for mode in [serial(), DispatchMode::Parallel] {
+        let tl = Timeline::new();
+        let m = GaugedSeat::new("m-melchior", SeatBeh::Ok, &tl);
+        let b = GaugedSeat::new("m-balthasar", SeatBeh::Ok, &tl);
+        let c = GaugedSeat::new("m-caspar", SeatBeh::Hang, &tl); // its probe hangs
+        let pool = FallbackPool::builder()
+            .push_probing(
+                GaugedSeat::new("p-zhipu", SeatBeh::Ok, &tl),
+                Lineage::new("zhipu"),
+            )
+            .max_rotations(1)
+            .build();
+        let magi = MagiBuilder::new(Arc::clone(&m) as Arc<dyn LlmProvider>)
+            .with_probing_agent(AgentName::Melchior, Arc::clone(&m), Lineage::new("alibaba"))
+            .with_probing_agent(
+                AgentName::Balthasar,
+                Arc::clone(&b),
+                Lineage::new("moonshot"),
+            )
+            .with_probing_agent(AgentName::Caspar, Arc::clone(&c), Lineage::new("deepseek"))
+            .with_fallback_pool(pool)
+            .with_dispatch_mode(mode.clone())
+            .build()
+            .unwrap();
+        let baseline = Arc::strong_count(&c);
+        // DROP_AFTER (250 ms) is far below the 30 s probe budget: the run is still in the
+        // preflight.
+        let _ = tokio::time::timeout(DROP_AFTER, magi.analyze(&Mode::CodeReview, "x")).await;
+        tokio::time::sleep(SETTLE).await;
+        assert!(
+            c.dropped() >= 1,
+            "the hanging probe must be torn down ({mode:?})"
+        );
+        assert_eq!(
+            Arc::strong_count(&c),
+            baseline,
+            "no task may still hold the probe ({mode:?})"
+        );
+        assert_eq!(
+            m.calls() + b.calls() + c.calls(),
+            0,
+            "no seat may start after a dropped preflight ({mode:?})"
+        );
+        assert_eq!(
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks(),
+            0,
+            "{mode:?}"
+        );
     }
 }
