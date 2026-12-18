@@ -134,6 +134,8 @@ ollama = ["openai-compat"]
 # covered by the crate's stability policy like any other public item (ADR 005), so
 # it moves on a minor at the earliest.
 test-utils = []
+# Unstable, outside SemVer, exists only for the `fuzz/` crate.
+fuzzing = []
 
 # docs.rs builds with the DEFAULT feature set, and this crate declares no `default`.
 # Without these two lines every provider module is `#[cfg]`-ed out of the published

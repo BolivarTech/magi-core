@@ -84,6 +84,9 @@
 //! sentinel. Staying on `2.x` is not the answer either — that is the version with the
 //! fabrication hole still open. Stop forcing structured output on that provider.
 
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod __fuzz;
 pub mod agent;
 pub mod backoff;
 pub mod consensus;
