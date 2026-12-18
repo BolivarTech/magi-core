@@ -258,6 +258,16 @@ const COMPAT_BACKEND_NAME: &str = "openai-compatible";
 pub(crate) const OPENAI_CONTEXT_LENGTH_EXCEEDED_CODE: &str = "context_length_exceeded";
 
 /// Whether `body` is an OpenAI context-length rejection.
+///
+/// True only when the body parses as JSON, its root holds an `error` object, and that object's
+/// `code` is the string [`OPENAI_CONTEXT_LENGTH_EXCEEDED_CODE`]. Nothing else counts: not the
+/// `message` text, not a `code` at the root, not a numeric `code` such as the `400` some gateways
+/// send. A body that does not parse, including one cut short by the error-body cap, is `false`,
+/// so the error keeps the plain [`ProviderError::Http`] route.
+///
+/// # Complexity
+///
+/// O(n) in the length of `body`, which is parsed once.
 pub(crate) fn is_context_length_exceeded(body: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return false;
@@ -779,9 +789,11 @@ impl OpenAiCompatibleProvider {
 
     /// Maps an HTTP status code to a [`ProviderError`].
     ///
-    /// 401 / 403 → [`ProviderError::Auth`]; all other codes →
-    /// [`ProviderError::Http`] (preserving `status`, `body`, and the raw
-    /// `Retry-After` header for the retry policy to interpret).
+    /// 401 / 403 → [`ProviderError::Auth`]; a 400 whose body
+    /// [`is_context_length_exceeded`] → [`ProviderError::ContextLengthExceeded`]; all other codes
+    /// → [`ProviderError::Http`] (preserving `status`, `body`, and the raw `Retry-After` header
+    /// for the retry policy to interpret). The context code under any status other than 400
+    /// stays `Http`.
     pub(crate) fn map_status_to_error(
         status: u16,
         body: &str,
@@ -860,6 +872,8 @@ impl LlmProvider for OpenAiCompatibleProvider {
     ///   default, or the value passed to [`Self::with_dialect`]) — it fires even
     ///   when the server returns headers and then hangs on the body.
     /// - `Network` on connection failures (and on a malformed `base_url`/client).
+    /// - [`ProviderError::ContextLengthExceeded`] on a 400 whose body carries the OpenAI
+    ///   `error.code` `"context_length_exceeded"`: the prompt does not fit the model's window.
     /// - `Auth` on 401/403; `Http` on any other non-2xx — and `Http` now carries
     ///   **only real HTTP statuses**. The synthetic `Http { status: 0 }` this method
     ///   used to return for a malformed body is gone: a contract failure wearing an

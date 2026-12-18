@@ -662,6 +662,25 @@ pub enum ProviderError {
 
     /// The server said, in a field meant for machines, that the prompt does not fit the model's
     /// context window.
+    ///
+    /// Only [`OpenAiCompatibleProvider`](crate::providers::openai_compat::OpenAiCompatibleProvider)
+    /// produces it, for a `400` whose body carries the OpenAI `error.code`
+    /// `"context_length_exceeded"`. Other backends do not say it in a field a machine can read,
+    /// so their rejection keeps the [`ProviderError::Http`] route:
+    ///
+    /// - OpenRouter sends a numeric `code` (`400`) and the cause only in its message.
+    /// - Anthropic sends `invalid_request_error` with the cause in prose.
+    /// - Ollama's native API and its cloud models give the cause only in prose; its `/v1`
+    ///   endpoint sends `code: null`.
+    /// - A local Ollama server does not reject at all: it truncates the input to its effective
+    ///   context without an error.
+    /// - vLLM has not been measured.
+    ///
+    /// Not retryable (the same request fails the same way), not a connection failure, and not
+    /// mage-local: the orchestrator takes that model, on that endpoint, out of the run for every
+    /// seat, and keeps its lineage. Its `Display` shows only the status; `body` holds the
+    /// server's text, which this crate did not write, and its `Debug` shows only the body's
+    /// length in bytes.
     #[error("context length exceeded (http {status})")]
     #[non_exhaustive]
     ContextLengthExceeded {

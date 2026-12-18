@@ -410,9 +410,10 @@ was already sending its request when another seat got the refusal may still send
 request.
 
 `RotationKind` gains `scope() -> CondemnationScope`, a `#[non_exhaustive]` enum with `Mage`,
-`Lineage` and `Endpoint`. `is_mage_local()` stays, and is true exactly when `scope()` is
-`Mage`. Its `false` now covers two cases: a lineage condemned (`Transport`, `Timeout`) or an
-endpoint condemned (`AccountRefused`).
+`Lineage`, `Endpoint` and `Model`. `is_mage_local()` stays, and is true exactly when `scope()`
+is `Mage`. Its `false` now covers three cases: a lineage condemned (`Transport`, `Timeout`), an
+endpoint condemned (`AccountRefused`), or a model condemned on one endpoint
+(`ContextLengthExceeded`, below).
 
 **What you do.**
 
@@ -481,6 +482,40 @@ refusal wins, and the run ends once the seats still in flight have finished rath
 first endpoint-down signal. In a parallel run the refusal is seen once it has happened: if the
 endpoint-down cut is decided while a seat whose refusal has not arrived yet is still in flight,
 the run ends with `EndpointDown`.
+
+## New: a prompt too long for the model's window takes that model out of the run
+
+**Was.** A `400` meaning "the prompt does not fit this model's context window" was a plain
+`ProviderError::Http`: the rotation showed `"transport"` and the lineage was condemned for every
+seat, although the same lineage served by a model with a larger window would have answered.
+
+**Is.** `OpenAiCompatibleProvider` turns a `400` whose body carries the OpenAI `error.code`
+`"context_length_exceeded"` into the new `ProviderError::ContextLengthExceeded { status, body }`,
+with its own `RetryClass::ContextLengthExceeded`. It is not retried. Like `Http`, its `Display`
+does not include the body (`"context length exceeded (http 400)"`) and its `Debug` shows the
+body only as `body_len`. Both enums are `#[non_exhaustive]`, so for code that matches them this
+is a new diagnosis, not a break.
+
+The rotation records it as `RotationKind::ContextLengthExceeded`, serialized as
+`"context_length_exceeded"`, whose `scope()` is the new `CondemnationScope::Model`: that model,
+on that endpoint, leaves the run for every seat. Its lineage stays available, and so does the
+same model served on another endpoint. A later seat whose primary or next candidate is that
+model does not send the request; the attempt is recorded with a detail that starts
+`not attempted: this model already rejected the request size in this run`. Like the account
+refusal skip, it happens even with `max_rotations(0)`, and when both apply the account refusal
+wins.
+
+Only that one field is read. These backends keep the 4.2.0 route (`Http`, `transport`, the
+lineage condemned): OpenRouter (numeric `code`, cause in prose), Anthropic (cause in prose),
+Ollama's native API and cloud models (cause in prose), Ollama's `/v1` endpoint (`code: null`),
+a local Ollama server (it truncates the input without an error, so there is nothing to see),
+and vLLM (not measured). A `400` from `OpenAiCompatibleProvider` without that code keeps the
+4.2.0 route too.
+
+**What you do.** If you deserialize `RotationKind` into a closed enum of your own, add
+`context_length_exceeded` or a fallback arm such as `#[serde(other)]`. If you match
+`CondemnationScope` or `RetryClass`, your fallback arm already covers the new variants; give
+them their own arm if you report them.
 
 ## Changed: HTTP providers no longer follow redirects
 

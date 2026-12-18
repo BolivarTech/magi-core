@@ -167,6 +167,7 @@ pub(crate) struct Candidate {
 pub(crate) struct RunWideExclusions<'a> {
     pub(crate) lineages: &'a BTreeSet<Lineage>,
     pub(crate) endpoints: &'a BTreeSet<EndpointId>,
+    /// Models that rejected the request size, each on its endpoint (condition 8).
     pub(crate) models: &'a BTreeSet<ModelKey>,
 }
 
@@ -187,6 +188,16 @@ impl<'a> RunWideExclusions<'a> {
 
 /// A model served on one endpoint: the key of the run-wide set of models that rejected the
 /// request size.
+///
+/// The endpoint is part of the key because the same tag served elsewhere (a cloud endpoint and
+/// a local server, say) can have another context window: a rejection on one endpoint leaves the
+/// other eligible. A provider that reports no endpoint gives `None`, and then every provider
+/// without an endpoint that serves the same tag shares the key. The endpoint carries its
+/// credential fingerprint, so the same tag on the same host under another key is another
+/// entry.
+///
+/// Built from [`LlmProvider::endpoint`] and [`LlmProvider::model`], so a wrapper around a
+/// provider has to forward both, or its rejections are keyed wrongly.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) struct ModelKey {
     pub(crate) endpoint: Option<EndpointId>,
@@ -836,6 +847,11 @@ impl LineageRegistry {
     }
 
     /// Excludes the model `key` names for the rest of the run.
+    ///
+    /// Condemns neither the model's lineage nor its endpoint, and adds no cause to the
+    /// pool-eligibility snapshot: the exclusion is a fact of this run, not a property of the
+    /// candidate. The path without a pool keeps its own set (`PlainCollector`), because it has
+    /// no registry.
     pub(crate) async fn exclude_model(&self, key: ModelKey) {
         self.lock.lock().await.excluded_models.insert(key);
     }
@@ -939,9 +955,10 @@ const MAX_ROTATION_DETAIL_CHARS: usize = 600;
 
 /// Why a mage left a model — the cause that triggered a rotation hop.
 ///
-/// Each variant is either **run-wide** (the lineage is condemned for every
-/// mage in the pool) or **mage-local** (only the reporting mage stops using
-/// it) — each variant's doc says which. `#[non_exhaustive]` so a future cause
+/// Each variant condemns what failed at one scope: **run-wide** (the lineage,
+/// for every mage in the pool), **endpoint-wide**, **model-wide** or
+/// **mage-local** (only the reporting mage stops using it) — each variant's doc
+/// says which, and [`RotationKind::scope`] answers it in code. `#[non_exhaustive]` so a future cause
 /// gains its own variant instead of riding a `detail` string prefix, the way
 /// `3.1.0` had to smuggle `OversizedResponse`/`ExternalFailure` into
 /// `Transport`'s `detail` before this type had room for them.
@@ -968,6 +985,10 @@ pub enum RotationKind {
     AccountRefused,
     /// The server said the prompt does not fit the model's context window. **Model-wide**: that
     /// model, on that endpoint, leaves the run for every seat; its lineage stays available.
+    ///
+    /// A later seat whose next model was already excluded records this kind too, without
+    /// sending the request; its `detail` then starts with `not attempted: this model already
+    /// rejected the request size in this run`.
     ContextLengthExceeded,
     /// The model's response failed the verdict schema (after the corrective
     /// retry). **Mage-local**: the model answered — just not in the right
@@ -1044,7 +1065,8 @@ impl RotationKind {
 
 /// How far a rotation cause condemns what failed: [`CondemnationScope::Mage`] (only the
 /// reporting seat), [`CondemnationScope::Lineage`] (the lineage, for every seat) or
-/// [`CondemnationScope::Endpoint`] (every candidate behind one endpoint and credential).
+/// [`CondemnationScope::Endpoint`] (every candidate behind one endpoint and credential) or
+/// [`CondemnationScope::Model`] (one model on one endpoint, for every seat).
 ///
 /// Read it with [`RotationKind::scope`]. It is a closed list rather than a second boolean next
 /// to [`RotationKind::is_mage_local`]: two booleans would make "mage-local and endpoint-wide"
@@ -1061,6 +1083,7 @@ impl RotationKind {
 ///         CondemnationScope::Mage => "this seat",
 ///         CondemnationScope::Lineage => "the lineage, for every seat",
 ///         CondemnationScope::Endpoint => "the endpoint, for every seat",
+///         CondemnationScope::Model => "the model on that endpoint, for every seat",
 ///         _ => "a scope this code does not know yet",
 ///     }
 /// }
@@ -1078,6 +1101,7 @@ impl RotationKind {
 ///         CondemnationScope::Mage => "this seat",
 ///         CondemnationScope::Lineage => "the lineage, for every seat",
 ///         CondemnationScope::Endpoint => "the endpoint, for every seat",
+///         CondemnationScope::Model => "the model on that endpoint, for every seat",
 ///     }
 /// }
 /// ```
@@ -1090,7 +1114,8 @@ pub enum CondemnationScope {
     Lineage,
     /// Every seat stops using every candidate behind the endpoint and credential.
     Endpoint,
-    /// Every seat stops using the model, on that endpoint, for the rest of the run.
+    /// Every seat stops using the model, on that endpoint, for the rest of the run. Its lineage
+    /// and its endpoint stay available.
     Model,
 }
 

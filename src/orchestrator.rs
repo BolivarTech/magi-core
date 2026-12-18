@@ -2296,6 +2296,12 @@ fn account_refusal_mark(agent: &Agent, err: &ProviderError) -> Option<EndpointId
 }
 
 /// The model, on its endpoint, that rejected the request size, when `err` is that rejection.
+///
+/// Asks [`provider_err_outcome`] instead of matching the error itself, so the path without a
+/// pool and the rotating path cannot disagree on what a model rejection is.
+///
+/// # Complexity
+/// O(1), plus one clone of the error and of the provider's [`EndpointId`] and model name.
 fn model_rejection_mark(agent: &Agent, err: &ProviderError) -> Option<ModelKey> {
     match provider_err_outcome(err.clone(), None) {
         ModelOutcome::ModelRejected { .. } => Some(ModelKey::of(agent.provider().as_ref())),
@@ -2517,9 +2523,10 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
         classify_quorum_failure(std::mem::take(&mut self.refused), None)
     }
 
-    /// Skips a seat whose primary sits on an endpoint that already refused this account,
-    /// recording `not attempted: …` as its cause. No rotation on this path, so the seat simply
-    /// fails without sending anything.
+    /// Skips a seat whose primary sits on an endpoint that already refused this account, or
+    /// whose primary model, on its endpoint, already rejected the request size, recording
+    /// `not attempted: …` as its cause. The account refusal is checked first and wins when
+    /// both apply. No rotation on this path, so the seat simply fails without sending anything.
     fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>, model: &str) -> bool {
         if let Some(endpoint) = endpoint.filter(|e| self.refused.contains(*e)) {
             self.tally.failed.insert(
@@ -3734,6 +3741,16 @@ pub(crate) struct RotatingDispatch {
 /// request per seat and per condemned endpoint, never a chain of rotations against the same
 /// endpoint. In serial dispatch it is zero.
 ///
+/// The same skip covers a model that already rejected the request size: when the registry
+/// holds the provider's [`ModelKey`] (its model on its endpoint), the attempt is a
+/// [`ModelOutcome::ModelRejected`] whose detail starts with [`MODEL_REJECTED_NOT_ATTEMPTED`],
+/// recorded as [`RotationKind::ContextLengthExceeded`]. It also applies with `max_rotations = 0`
+/// and also uses up one rotation. When both apply, the account refusal wins: it names a cause
+/// the operator can fix, and it is the one that decides which error closes a run that falls
+/// below its quorum. In parallel, a seat already sending to that model when another seat
+/// registers the rejection may still send that one request, so at most one per other seat;
+/// in serial dispatch none.
+///
 /// The whole dispatch holds an [`AgentSlotGuard`]: success calls `mark_succeeded`
 /// (the mage keeps its lineage); a normal failure explicitly `release`s then
 /// `mark_released`; a panic/cancellation relies on the guard's `Drop`.
@@ -3791,6 +3808,8 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 .then_some(endpoint),
             None => None,
         };
+        // A model that already rejected the request size, on this endpoint, would reject it
+        // again. Checked after the account refusal, which wins when both apply.
         let model_key = ModelKey::of(current_provider.as_ref());
         let outcome = if let Some(endpoint) = refused_endpoint {
             ModelOutcome::AccountRefused {
