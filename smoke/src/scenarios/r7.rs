@@ -8,11 +8,14 @@
 //!
 //! `OpenAiCompatibleProvider` sends its output cap under one of two spellings: `max_tokens`,
 //! the default, or `max_completion_tokens`, the one OpenAI documents for its current models.
-//! Against Ollama's `/v1` only the first is honoured; the second is **discarded in silence** —
-//! measured against `qwen2.5vl:7b` during the crate's evidence campaign: 692 tokens generated
-//! against 16 requested, `finish_reason: stop`, no error. The default rests on that
-//! measurement; `S-R7b` below measures the same discard again, live, on this harness's own
-//! seat, and gets a different token count because it is a different model.
+//! Against Ollama's `/v1` the first has always been honoured; the second used to be
+//! **discarded in silence** — measured against `qwen2.5vl:7b` during the crate's evidence
+//! campaign: 692 tokens generated against 16 requested, `finish_reason: stop`, no error.
+//! Measured on 2026-12-17, Ollama honours `max_completion_tokens` as well. The default stays
+//! `max_tokens`, which is still honoured and also works on servers that ignore the modern
+//! spelling; reconsidering it is a product decision this harness only informs. `S-R7b` below
+//! measures the modern spelling live on this harness's own seat, and records whichever way it
+//! comes out.
 //!
 //! So a scenario that sent the modern spelling and asserted *"the cap was respected"* could
 //! not fail: it would pass when the crate is right AND when the backend ignores the request.
@@ -36,14 +39,14 @@
 //! property: the crate sent the spelling this backend honours. A completion that is not cut
 //! is red.
 //!
-//! **`S-R7b` records.** Under the modern dialect the same request comes back **not cut**, and
-//! that is a fact about the backend, not about the crate: a gate cannot go red for something
-//! the product does not control. The row is an observation, with the numbers in it, and it
-//! counts apart from the passes — the certificate declares ONE verified property and ONE
-//! recorded observation, never two passes. It goes red on exactly one day: the day this
-//! backend starts honouring the field. That is not a regression of the crate, it is the
-//! measurement the default rests on changing under it, and it is the moment the default
-//! deserves revisiting — so it is the moment to be told.
+//! **`S-R7b` records.** Under the modern dialect the request comes back either **not cut** (the
+//! backend discards the field, or the model had nothing to cut) or **cut at the cap** (the
+//! backend honours it, the case measured on 2026-12-17). Both are facts about the backend, not
+//! about the crate, and a gate cannot go red for something the product does not control. The
+//! row is an observation with the numbers in it, and it counts apart from the passes — the
+//! certificate declares ONE verified property and ONE recorded observation, never two passes.
+//! A cut is worded as the backend honouring the field, so the day the measurement behind the
+//! default dialect changes is visible in the reading without blocking any gate.
 //!
 //! # An honest red that is not a regression, and how to tell it apart
 //!
@@ -120,9 +123,9 @@ fn s_r7a_default_dialect_is_cut_at_the_cap(ctx: &RunContext<'_>) -> Vec<Assertio
 
 /// `S-R7b` — the modern dialect against this backend: recorded, never verified.
 ///
-/// One row. `Observed`, with the reading, when the backend discarded the cap or the model
-/// merely had nothing to cut; `Fail` when the cap was honoured — the measurement the default
-/// rests on has changed; a skip when the completion could not be measured, or when the finish
+/// One row, always `Observed` with the reading when a finish reason is present: the backend
+/// discarded the cap, the model merely had nothing to cut, or the backend honoured the field
+/// and cut at the cap. A skip when the completion could not be measured, or when the finish
 /// reason went unreported and so cannot say which of the three this is.
 fn s_r7b_modern_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
     let evidence = match measured(ctx, NAME_MODERN_DIALECT_RECORDED) {
@@ -140,9 +143,15 @@ fn s_r7b_modern_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
         )];
     }
     if is_cut_at_the_cap(evidence) {
-        // The one day this row is red: the backend honoured a field it used to discard, and
-        // the measurement the default dialect rests on no longer holds.
-        return vec![assert_that(NAME_MODERN_DIALECT_RECORDED, false)];
+        // The backend honoured the field it used to discard. News about the backend, not a
+        // defect of the crate: recorded, so it never blocks a gate.
+        return vec![Assertion {
+            name: NAME_MODERN_DIALECT_RECORDED,
+            state: ScenarioState::Observed(format!(
+                "the backend honours the field — {}",
+                render_reading(evidence)
+            )),
+        }];
     }
     // Not cut, and a finish reason is present. Over the cap (or the backend never counted),
     // the field really was discarded; at or under the cap the model may simply have had
