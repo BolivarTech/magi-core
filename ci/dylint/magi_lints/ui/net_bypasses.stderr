@@ -43,7 +43,7 @@ LL | #[cfg_attr(clippy, allow(clippy::all))] fn h() {} // BAD: a group that cove
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: the safety-net allow must appear once, in `providers::provider_url`
-  --> $DIR/net_bypasses.rs:25:1
+  --> $DIR/net_bypasses.rs:26:1
    |
 LL | hide!(allow(clippy::disallowed_methods)); // BAD: unreadable, so reported
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

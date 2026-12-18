@@ -15,6 +15,7 @@
 #[cfg_attr(any(), cfg_attr(all(), expect(clippy::disallowed_method)))] fn g() {} // BAD: nested
 #[cfg_attr(clippy, allow(clippy::all))] fn h() {} // BAD: a group that covers the net
 #[cfg_attr(clippy, allow(clippy::needless_return))] fn i() {} // OK: not a net lint
+#[cfg_attr(all(), cfg_attr(all(), allow(dead_code)))] fn l() {} // OK: nested, read back, no net lint
 
 // A `cfg_attr` whose arguments arrive as a macro fragment cannot be read back from its source text.
 macro_rules! hide {
