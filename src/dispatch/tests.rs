@@ -1738,6 +1738,72 @@ async fn take_partial_is_called_once_on_every_error_exit_and_never_on_success() 
     }
 }
 
+/// A collector whose verdict count lives in the state `take_partial` drains, as the trait
+/// allows: after the drain it reports zero verdicts.
+#[derive(Default)]
+struct DrainsCount {
+    ok: usize,
+}
+
+impl SeatCollector<bool> for DrainsCount {
+    async fn absorb(
+        &mut self,
+        _name: AgentName,
+        joined: Result<bool, tokio::task::JoinError>,
+        _pending: usize,
+    ) -> AfterSeat {
+        if matches!(joined, Ok(true)) {
+            self.ok += 1;
+        }
+        AfterSeat::Continue
+    }
+    fn succeeded(&self) -> usize {
+        self.ok
+    }
+    async fn quorum_failure(&mut self) -> QuorumFailure {
+        QuorumFailure::Insufficient
+    }
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>, _model: &str) -> bool {
+        false
+    }
+    fn take_partial(&mut self) -> PartialRun {
+        self.ok = 0;
+        PartialRun::default()
+    }
+}
+
+// The quorum error reports the verdicts counted BEFORE the partial run is taken: a collector
+// may drain its state in `take_partial`, so reading `succeeded()` afterwards would report zero.
+// Parallel, one verdict out of three, `min_agents = 2`: the end-of-run check fails with 1 verdict.
+#[tokio::test(start_paused = true)]
+async fn the_quorum_error_counts_verdicts_before_the_partial_run_is_taken() {
+    let jobs: Vec<SeatJob<bool>> = [
+        (AgentName::Melchior, true),
+        (AgentName::Balthasar, false),
+        (AgentName::Caspar, false),
+    ]
+    .into_iter()
+    .map(|(name, verdict)| SeatJob {
+        name,
+        endpoint: None,
+        model: String::new(),
+        run: Box::pin(async move { verdict }),
+    })
+    .collect();
+    let err = SeatDispatcher::new(&DispatchMode::Parallel, 2)
+        .run(jobs, &mut DrainsCount::default())
+        .await
+        .unwrap_err();
+    match err {
+        MagiError::InsufficientAgents {
+            succeeded,
+            required,
+            ..
+        } => assert_eq!((succeeded, required), (1, 2)),
+        other => panic!("expected InsufficientAgents, got {other:?}"),
+    }
+}
+
 // ---- Rotation across seats in serial ----
 
 #[tokio::test(start_paused = true)]
