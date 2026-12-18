@@ -787,9 +787,14 @@ pub struct SpyProxy {
 /// pushes its record, the path that legitimately records nothing, or the [`RecordingBody`]
 /// that pushes when the relayed body ends. Its `Drop` lowers the count and wakes
 /// [`SpyProxy::settle`], so the count goes down exactly once per request, a panic included.
+///
+/// A drop during a panic also marks the proxy degraded: the relay died before it could push,
+/// so the registry is missing a record, and a scenario must skip rather than judge a registry
+/// that reads as complete.
 struct PendingRecord {
     pending: Arc<AtomicUsize>,
     resolved: Arc<tokio::sync::Notify>,
+    degraded: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl PendingRecord {
@@ -805,12 +810,18 @@ impl PendingRecord {
         PendingRecord {
             pending: Arc::clone(&proxy.pending),
             resolved: Arc::clone(&proxy.resolved),
+            degraded: Arc::clone(&proxy.degraded),
         }
     }
 }
 
 impl Drop for PendingRecord {
     fn drop(&mut self) {
+        // Latched BEFORE the count goes down, so a `settle` woken by this drop already sees it.
+        if std::thread::panicking() {
+            self.degraded
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         self.pending
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         self.resolved.notify_waiters();
@@ -891,8 +902,13 @@ impl hyper::body::Body for RecordingBody {
         polled
     }
 
+    /// Always `false`, whatever the upstream body says.
+    ///
+    /// hyper stops polling a body that reports its end and drops it instead, so delegating would
+    /// let the record be stamped in `Drop`, possibly after the end reached the client. Saying
+    /// `false` costs one more poll, which returns the end and stamps it in `poll_frame`.
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        false
     }
 
     fn size_hint(&self) -> hyper::body::SizeHint {
