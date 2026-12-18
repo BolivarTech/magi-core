@@ -679,7 +679,9 @@ impl LineageRegistry {
     }
 
     /// Condemns `endpoint` for the rest of the run after it refused the account.
-    pub(crate) async fn register_account_refusal(&self, _endpoint: EndpointId) {}
+    pub(crate) async fn register_account_refusal(&self, endpoint: EndpointId) {
+        self.lock.lock().await.condemned_endpoints.insert(endpoint);
+    }
 
     /// `true` iff `endpoint` already refused the account during this run.
     pub(crate) async fn is_endpoint_refused(&self, endpoint: &EndpointId) -> bool {

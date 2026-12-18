@@ -3490,10 +3490,9 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 // `pub(crate)` registry, so a second caller can legitimately land in
                 // `rotation.rs`, which is where that registry lives.
                 //   grep -rnE '\.register_transport_failure\(' src/
-                //     11 hits today, and TWO are production: this arm and the
-                //     `AccountRefused` arm above, which only a 401 or 402 reaches -- never a
-                //     mage-local class, so the derivation still holds. The other nine sit
-                //     below `#[cfg(test)]` in orchestrator.rs and rotation.rs.
+                //     10 hits today, and exactly ONE is production: this arm. The other nine
+                //     sit below `#[cfg(test)]` in orchestrator.rs and rotation.rs. The
+                //     `AccountRefused` arm above condemns an endpoint, never a lineage.
                 //   grep -nE '\bis_connection\(' src/orchestrator.rs
                 //     2 above this file's test module: one definition, one use. THIS one stays
                 //     file-scoped on purpose -- `is_connection` is a private `fn` here, so no
