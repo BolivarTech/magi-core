@@ -35,7 +35,7 @@ mod providers {
                 todo!()
             }
 
-            pub(crate) fn response(&self) -> ProviderResponse { // OK: declared here, its fields are watched
+            pub(crate) fn response(&self) -> ProviderResponse { // OK: declared here; only its outside-visible fields are watched, the private one is not
                 todo!()
             }
         }

@@ -21,11 +21,14 @@
 //! (`impl Trait`, or the future of an `async fn`), through the types its bounds project
 //! (`impl Future<Output = reqwest::Url>`), and into the fields of every struct, enum or union of
 //! the crate declared outside the module (a struct declared inside it is not entered: the field
-//! clause watches its fields). Text wrapped in another type (`Result<String, _>`, `Option<String>`,
+//! clause watches only the fields of it that are visible outside the module, and a private field
+//! is how the module keeps the URL to itself). Text wrapped in another type (`Result<String, _>`, `Option<String>`,
 //! `Vec<String>`) is not text for this lint.
 //!
 //! What the lint does not see, so that nobody reads it as a proof that nothing escapes: text
-//! wrapped in another type; a type-erased output (`Box<dyn Display>`); an output that is a generic
+//! wrapped in another type; a struct, enum or union from another crate (the field walk enters only
+//! types of the linted crate, so a foreign type that holds a URL-carrying value in a field is not
+//! seen); a type-erased output (`Box<dyn Display>`); an output that is a generic
 //! parameter; a type alias or a `static` handed out by the module. Outside `provider_url` none of
 //! these can hold the URL unless the module hands it out, and inside it the URL is at hand: what
 //! the module returns is decided by reviewing the module itself, the one owner of the URL, not by
