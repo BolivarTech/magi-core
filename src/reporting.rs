@@ -314,10 +314,13 @@ pub struct InputSize {
 /// # Text this crate did not write
 ///
 /// The failure reasons in [`MagiReport::failed_agents`], and the `detail` of a rotation, are
-/// error messages, and two kinds of them carry text written outside this crate: the message of a
+/// error messages, and three kinds of them carry text written outside this crate: the `message`
+/// of a [`ProviderError::Auth`](crate::error::ProviderError::Auth) (the body a server sends with a
+/// 401 or 403, which its `Display` still shows; a later change moves it out of the message, as was
+/// done for the HTTP body), the message of a
 /// [`ProviderError::External`](crate::error::ProviderError::External) (from a provider you
 /// implemented) and the `stderr` of a
-/// [`ProviderError::Process`](crate::error::ProviderError::Process). Both are capped; neither is
+/// [`ProviderError::Process`](crate::error::ProviderError::Process). All three are capped; none is
 /// redacted. The body of an HTTP error is not part of any of them: see
 /// [`ProviderError::Http`](crate::error::ProviderError::Http) for where it goes.
 #[non_exhaustive]
@@ -337,8 +340,9 @@ pub struct MagiReport {
     /// (e.g., `"parse: no valid JSON"`, `"validation: confidence out of range"`).
     ///
     /// The reason is built from the error's `Display`. It can contain text written outside this
-    /// crate: the message of an external provider's error and the `stderr` of a CLI process,
-    /// both capped and neither redacted. It never contains the body of an HTTP error, which
+    /// crate: the body of a 401 or 403 carried by an authentication error (a later change moves it
+    /// out of the message), the message of an external provider's error and the `stderr` of a CLI
+    /// process, all capped and none redacted. It never contains the body of an HTTP error, which
     /// shows here as `http error {status}`; and that body is not kept anywhere else either. When
     /// a seat fails in a run that still reaches its quorum, no field of this report and no error
     /// returned by `analyze()` carries it. To keep it, wrap the provider in an `LlmProvider` of

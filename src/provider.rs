@@ -146,9 +146,10 @@ pub struct CompletionConfig {
     ///    here vouches for it.
     /// 2. **It does not pass the `Validator`.** The verdict and the findings do — length limits,
     ///    invisible-codepoint stripping, NaN rejection. This does not.
-    /// 3. **It is not redacted.** It is a third channel of the open backlog item *"text this
-    ///    crate did not author is NOT redacted"*, alongside an external provider's message and a
-    ///    server's echoed error body. A secret a model repeats back lands in the report verbatim.
+    /// 3. **It is not redacted.** It is one more channel of text this crate did not author,
+    ///    alongside the message of an external provider's error, the body of a 401 or 403 carried
+    ///    by an authentication error, and the `stderr` of a CLI process. A secret a model repeats
+    ///    back lands in the report verbatim.
     /// 4. **It has no cap, and how big it gets is a formula, not a number.** Every completion is
     ///    recorded, so a seat that rotates accumulates one trace per model: worst case
     ///    `(1 + max_rotations) x calls_per_model` traces **per agent**, times three agents —
