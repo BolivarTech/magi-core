@@ -9,8 +9,20 @@ LL |             pub(crate) fn render(&self) -> String { // BAD
 error: `provider_url` returns text other than `redacted` or `read_diagnostic_body`
   --> $DIR/surface_string.rs:24:13
    |
+LL |             pub(super) fn to_parent(&self) -> String { // BAD: visible to `providers`
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `provider_url` returns text other than `redacted` or `read_diagnostic_body`
+  --> $DIR/surface_string.rs:28:13
+   |
+LL |             pub(in crate::providers) fn to_path(&self) -> String { // BAD: visible to `providers`
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `provider_url` returns text other than `redacted` or `read_diagnostic_body`
+  --> $DIR/surface_string.rs:50:13
+   |
 LL |             pub(crate) fn redacted(&self) -> String { // BAD
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 2 previous errors
+error: aborting due to 4 previous errors
 
