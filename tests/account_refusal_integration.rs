@@ -680,6 +680,8 @@ impl LlmProvider for OpensGate {
 /// (its only candidate answers bad JSON), so it ends without a verdict and its refusal decides the error.
 /// The test runs twice: once with the refused seat FIRST in the parallel join order (Melchior) and once LAST
 /// (Caspar). Reading the per-seat refusal only at absorb time made the Caspar case return EndpointDown.
+/// The opener reports no endpoint on purpose: on A, the pre-attempt skip would hide it from the refused
+/// seat, the gate would never open, and the test would end in its timeout instead of a clear failure.
 #[allow(clippy::field_reassign_with_default)]
 #[tokio::test]
 async fn parallel_closing_error_does_not_depend_on_which_seat_saw_the_refusal() {

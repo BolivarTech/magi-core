@@ -1326,6 +1326,8 @@ pub enum MagiError {
         /// account refusal outranked. Same type and order as `EndpointDown::lineages`. Empty when no
         /// endpoint-down condition was set. Read it before acting on the refusal: a non-empty list is a
         /// second, independent cause (lost connections) that topping up the account will not clear.
+        /// A single lost lineage does not set that condition, so it is not listed here: an empty
+        /// list does not rule out a lost connection; `partial.causes` and `partial.rotations` show it.
         lineages: Vec<crate::rotation::Lineage>,
         /// Seats that produced a valid verdict before the run stopped (as in `InsufficientAgents`).
         succeeded: usize,

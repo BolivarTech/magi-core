@@ -454,7 +454,9 @@ causes give.
   fingerprint.
 - `lineages`: the lineages that had lost their connection when the account refusal took
   precedence over `EndpointDown`; empty otherwise. A non-empty list is a second cause that
-  topping up the account will not clear.
+  topping up the account will not clear. One lost lineage alone does not make an `EndpointDown`,
+  so it is not listed; an empty list does not rule it out. `partial.causes` and
+  `partial.rotations` show it.
 - `succeeded` and `required`: the same meaning as in `InsufficientAgents`.
 - `partial`: a `Box<PartialRun>`, as in the other three variants that carry one. Reading it with
   `..` or `partial.not_dispatched` is unchanged, since the box dereferences on its own; code that
