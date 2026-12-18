@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::alias::magi_core::error::{MagiError, ProviderError};
-use crate::alias::magi_core::orchestrator::{Magi, MagiBuilder, MagiConfig};
+use crate::alias::magi_core::orchestrator::{DispatchMode, Magi, MagiBuilder, MagiConfig};
 use crate::alias::magi_core::prompts;
 use crate::alias::magi_core::provider::{
     CompletionConfig, CompletionTelemetry, LlmProvider, ReasoningControl, RetryConfig,
@@ -41,6 +41,21 @@ use crate::external;
 use crate::outcome::{run_catching, RunOutcome, ScenarioState};
 use crate::payload::{self, Payload, PayloadError};
 use crate::proxy::{Injection, RequestRecord, SpyProxy};
+
+/// How long a reader of the proxy's records waits, after `analyze()` returned, for the last
+/// record to land.
+///
+/// It does not bound the completion, which has already ended for the client. What may still be
+/// pending is the proxy seeing the end of a body the client already read in full, so the value
+/// is slack over that, not over the length of a completion, and is not derived from the run's
+/// budget.
+///
+/// What running short costs: [`SpyProxy::settle`] returns `false`, the runner marks the run
+/// `proxy_degraded` and `records_unsettled`, and its scenarios SKIP — exit 2, inconclusive,
+/// re-run — never PASS and never FAIL. A certifying run needs PASS, so a false SKIP cannot pass
+/// for green. If a real run skips for this reason, record it and raise it before touching the
+/// value.
+const RECORD_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One assertion's result, with the sentence it was asserting.
 ///
@@ -267,6 +282,12 @@ pub struct RunContext<'a> {
     /// means "the proxy has been degraded since some run at or before this one". A reader
     /// attributing it to the run in hand would be looking for a fault in the wrong place.
     pub proxy_degraded: bool,
+    /// Whether a proxy record was still unresolved when [`RECORD_SETTLE_TIMEOUT`] ran out.
+    ///
+    /// `proxy_degraded` also turns true in that case, so every scenario already reading it
+    /// skips; this field keeps the CAUSE, so a scenario can say why its records are not
+    /// evidence instead of blaming a degraded proxy.
+    pub records_unsettled: bool,
     /// `Some` only when the run hit its time cap: the cap itself, so a reader
     /// can tell a TIME failure from an assertion failure and knows which number
     /// to raise. Never an overrun — the run was cut, so no overrun was measured.
@@ -345,6 +366,7 @@ impl RunContext<'static> {
             reported_endpoint_down: false,
             records: &[],
             proxy_degraded: false,
+            records_unsettled: false,
             budget_exceeded: None,
             direct_probe_body: None,
             direct_probe_status: None,
@@ -495,6 +517,8 @@ pub struct RunSpec {
     /// — with the flag off the report carries the length alone, with it on it carries both
     /// — and a single global setting shows one side of that and calls it certified.
     pub trace: bool,
+    /// How the crate dispatches this run's seats: all at once, or one after another.
+    pub dispatch: DispatchMode,
 }
 
 /// Everything one shared run produced.
@@ -531,6 +555,9 @@ pub struct RunResult {
     /// means "the proxy has been degraded since some run at or before this one". A reader
     /// attributing it to the run in hand would be looking for a fault in the wrong place.
     pub proxy_degraded: bool,
+    /// Whether a proxy record was still unresolved when [`RECORD_SETTLE_TIMEOUT`] ran out —
+    /// see [`RunContext::records_unsettled`].
+    pub records_unsettled: bool,
     /// How many attempts were spent. At most two, and two only for an
     /// inconclusive first attempt.
     pub attempts: u32,
@@ -545,6 +572,8 @@ pub struct RunResult {
     pub injected_agent: Option<AgentName>,
     /// What a single-completion run measured — see [`RunContext::completion`].
     pub completion: Option<CompletionEvidence>,
+    /// The wall clock the dispatch loop measured for this run.
+    pub wall_clock: Option<Duration>,
 }
 
 impl RunResult {
@@ -571,10 +600,12 @@ impl RunResult {
             reported_endpoint_down: false,
             records: Vec::new(),
             proxy_degraded: false,
+            records_unsettled: false,
             attempts: 1,
             budget_exceeded: None,
             injected_agent: None,
             completion: None,
+            wall_clock: None,
         }
     }
 }
@@ -630,6 +661,7 @@ pub fn build_magi_against(
     kind: ProviderKind,
     reasoning: ReasoningControl,
     trace: bool,
+    _dispatch: DispatchMode,
 ) -> Result<Magi, String> {
     let first = seats.first().ok_or("no seats configured")?;
     // The dispatch is on the BUILDER call, not on an erased Arc, because the two
@@ -744,6 +776,21 @@ pub fn build_magi_against(
     }
 }
 
+/// The time cap of a run dispatched in serial mode.
+///
+/// # Parameters
+///
+/// * `_worst_case_per_seat` — the crate's worst case for one seat.
+/// * `_seats` — how many seats the run dispatches.
+/// * `_probes` — how many probes its preflight sends.
+pub fn serial_dispatch_budget(
+    _worst_case_per_seat: Duration,
+    _seats: usize,
+    _probes: usize,
+) -> Duration {
+    Duration::ZERO
+}
+
 /// The ids [`RunSpec::all`] produces, without generating a payload.
 ///
 /// It exists because the cost announcement is printed by the PREFLIGHT, before
@@ -846,6 +893,7 @@ impl RunSpec {
             providers: ProviderKind::ExternalStub,
             reasoning: ReasoningControl::Default,
             trace: false,
+            dispatch: DispatchMode::Parallel,
         };
         if no_backend {
             return Ok(vec![no_backend_spec]);
@@ -885,6 +933,7 @@ impl RunSpec {
                 providers: ProviderKind::Ollama,
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::Rotation,
@@ -898,6 +947,7 @@ impl RunSpec {
                 providers: ProviderKind::Ollama,
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::Degradation,
@@ -917,6 +967,7 @@ impl RunSpec {
                 providers: ProviderKind::Ollama,
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::Large62kNoReasoning,
@@ -932,6 +983,7 @@ impl RunSpec {
                 // payload is paid for twice.
                 reasoning: ReasoningControl::Disabled,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::PoolEligibility,
@@ -972,6 +1024,7 @@ impl RunSpec {
                 providers: ProviderKind::Ollama,
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::MixedTrio,
@@ -986,6 +1039,7 @@ impl RunSpec {
                 // the entire property.
                 reasoning: ReasoningControl::Disabled,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::Large62k,
@@ -1002,6 +1056,7 @@ impl RunSpec {
                 // having: a model burning a large budget is the case somebody turns this on
                 // to understand. On a small run it would only show the field is not empty.
                 trace: true,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::CrateDefect,
@@ -1020,6 +1075,7 @@ impl RunSpec {
                 providers: ProviderKind::Ollama,
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::EndpointBlip,
@@ -1045,6 +1101,7 @@ impl RunSpec {
                 providers: ProviderKind::Ollama,
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::EndpointDown,
@@ -1068,6 +1125,7 @@ impl RunSpec {
                 providers: ProviderKind::Ollama,
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             // The two dialect runs differ in NOTHING but the spelling of the cap: same seat,
             // same payload, same cap, nothing injected, nowhere to rotate. One direct
@@ -1082,6 +1140,7 @@ impl RunSpec {
                 providers: ProviderKind::SingleCompletion(Dialect::MaxTokens),
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::DialectMaxCompletionTokens,
@@ -1092,6 +1151,7 @@ impl RunSpec {
                 providers: ProviderKind::SingleCompletion(Dialect::MaxCompletionTokens),
                 reasoning: ReasoningControl::Default,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             // The two native-reasoning-control runs, one completion each, on the model the
             // property was measured against — never a configured seat. See
@@ -1106,6 +1166,7 @@ impl RunSpec {
                 providers: ProviderKind::SingleCompletionNative,
                 reasoning: ReasoningControl::Disabled,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             RunSpec {
                 id: RunId::NativeReasoningEnabled,
@@ -1116,6 +1177,7 @@ impl RunSpec {
                 providers: ProviderKind::SingleCompletionNative,
                 reasoning: ReasoningControl::Enabled,
                 trace: false,
+                dispatch: DispatchMode::Parallel,
             },
             no_backend_spec,
         ])
@@ -1319,6 +1381,11 @@ impl Runner {
             // difference that says nothing about transparency.
             return;
         };
+        // A record still unresolved is half a probe too: leaving every field `None` makes `S2b`
+        // skip, never judge a comparison whose proxied term may be missing.
+        if !self.proxy.settle(RECORD_SETTLE_TIMEOUT).await {
+            return;
+        }
         self.probe.sent_body = Some(body);
         self.probe.record = self.proxy.records_since(mark).into_iter().next();
         self.probe.direct_response = Some(direct_body);
@@ -1409,7 +1476,15 @@ impl Runner {
         // reading that used to sit beside it was what the timeout arm reported,
         // and a reading taken when `tokio::time::timeout` fires IS the cap —
         // presented as an overrun it claimed a run had taken twice its budget.
-        let cap = self.config.budget(spec.id);
+        let cap = if spec.id == RunId::SerialDispatch {
+            serial_dispatch_budget(
+                Duration::ZERO,
+                spec.seats.len(),
+                spec.seats.len() + spec.fallbacks.len(),
+            )
+        } else {
+            self.config.budget(spec.id)
+        };
         match tokio::time::timeout(cap, run_catching(Self::run_once(&mut self.proxy, spec))).await {
             // The run finished within its cap and did not panic.
             Ok(Ok(result)) => result,
@@ -1425,10 +1500,12 @@ impl Runner {
                 reported_endpoint_down: false,
                 records: Vec::new(),
                 proxy_degraded: false,
+                records_unsettled: false,
                 attempts: 1,
                 budget_exceeded: None,
                 injected_agent: injected_agent(spec),
                 completion: None,
+                wall_clock: None,
             },
             // It ran out of time. A TIME failure is NOT a verdict about the
             // crate: it says the deployment is slower than the cap someone chose.
@@ -1460,6 +1537,7 @@ impl Runner {
             spec.providers,
             spec.reasoning,
             spec.trace,
+            spec.dispatch.clone(),
         ) {
             Ok(m) => m,
             // A build failure is a CONFIG fault of ours, not a verdict: it must
@@ -1484,6 +1562,9 @@ impl Runner {
                     is_endpoint_down(&e),
                 ),
             };
+        // The crate has returned, so it sends nothing more; what may still be pending is the
+        // proxy noticing the end of a body the client already read.
+        let settled = proxy.settle(RECORD_SETTLE_TIMEOUT).await;
         RunResult {
             run: spec.id,
             outcome: RunOutcome::Complete,
@@ -1492,11 +1573,13 @@ impl Runner {
             error_class,
             reported_endpoint_down,
             records: proxy.records_since(mark),
-            proxy_degraded: proxy.is_degraded(),
+            proxy_degraded: proxy.is_degraded() || !settled,
+            records_unsettled: !settled,
             attempts: 1,
             budget_exceeded: None,
             injected_agent: injected_agent(spec),
             completion: None,
+            wall_clock: None,
         }
     }
 
@@ -1590,6 +1673,9 @@ impl Runner {
             // one completion is not distinguished from a transport failure, on purpose.
             Err(e) => (None, Some(e.to_string()), Some(ErrorClass::Environment)),
         };
+        // Same wait as `run_once`: the record of the completion's body may land a moment after
+        // the client read its last byte.
+        let settled = proxy.settle(RECORD_SETTLE_TIMEOUT).await;
         RunResult {
             run: spec.id,
             outcome: RunOutcome::Complete,
@@ -1598,11 +1684,13 @@ impl Runner {
             error_class,
             reported_endpoint_down: false,
             records: proxy.records_since(mark),
-            proxy_degraded: proxy.is_degraded(),
+            proxy_degraded: proxy.is_degraded() || !settled,
+            records_unsettled: !settled,
             attempts: 1,
             budget_exceeded: None,
             injected_agent: None,
             completion,
+            wall_clock: None,
         }
     }
 
@@ -1668,6 +1756,9 @@ impl Runner {
             // failure nor a genuine crate defect answers it.
             Err(e) => (None, Some(e.to_string()), Some(ErrorClass::Environment)),
         };
+        // Same wait as `run_once`: the record of the completion's body may land a moment after
+        // the client read its last byte.
+        let settled = proxy.settle(RECORD_SETTLE_TIMEOUT).await;
         RunResult {
             run: spec.id,
             outcome: RunOutcome::Complete,
@@ -1676,11 +1767,13 @@ impl Runner {
             error_class,
             reported_endpoint_down: false,
             records: proxy.records_since(mark),
-            proxy_degraded: proxy.is_degraded(),
+            proxy_degraded: proxy.is_degraded() || !settled,
+            records_unsettled: !settled,
             attempts: 1,
             budget_exceeded: None,
             injected_agent: None,
             completion,
+            wall_clock: None,
         }
     }
 }
@@ -1828,9 +1921,11 @@ fn timed_out(run: RunId, cap: Duration, injected_agent: Option<AgentName>) -> Ru
         reported_endpoint_down: false,
         records: Vec::new(),
         proxy_degraded: false,
+        records_unsettled: false,
         attempts: 1,
         injected_agent,
         completion: None,
+        wall_clock: None,
     }
 }
 
@@ -2427,5 +2522,50 @@ mod tests {
     fn assert_that_names_the_property_on_both_sides() {
         assert_eq!(assert_that("it held", true).state, ScenarioState::Pass);
         assert_eq!(assert_that("it did not", false).state, ScenarioState::Fail);
+    }
+
+    #[test]
+    fn the_serial_budget_is_every_seat_ceiling_plus_every_probe() {
+        assert_eq!(
+            serial_dispatch_budget(Duration::from_secs(2_640), 3, 5),
+            Duration::from_secs(2_640 * 3 + 5 * 30)
+        );
+    }
+
+    #[test]
+    fn the_serial_budget_saturates_instead_of_wrapping() {
+        assert_eq!(serial_dispatch_budget(Duration::MAX, 3, 5), Duration::MAX);
+    }
+
+    /// A count that does not fit in `u32` must saturate, never truncate: `(1 << 32) as u32` is 0,
+    /// which would turn an absurd configuration into a budget that reads as safe.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_serial_budget_never_shrinks_when_a_count_exceeds_u32() {
+        let huge = usize::try_from(u64::from(u32::MAX) + 1).expect("64-bit target");
+        let floor = Duration::from_secs(u64::from(u32::MAX));
+        assert!(serial_dispatch_budget(Duration::from_secs(1), huge, 0) >= floor);
+        assert!(serial_dispatch_budget(Duration::ZERO, 0, huge) >= floor);
+    }
+
+    #[test]
+    fn the_serial_run_is_announced_and_launched() {
+        assert!(stage_e1_run_ids(false).contains(&RunId::SerialDispatch));
+    }
+
+    /// S-D1 skips below `REQUIRED_SEATS` completions, so the serial run must carry exactly that
+    /// many seats: one source of truth for the count the scenario expects.
+    #[test]
+    fn the_serial_dispatch_run_has_the_seats_s_d1_counts() {
+        let cfg = Config::default();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the manifest dir always has a parent");
+        let specs = RunSpec::all(&cfg, root, false).expect("payload generation");
+        let serial = specs
+            .iter()
+            .find(|s| s.id == RunId::SerialDispatch)
+            .expect("the serial run is specified");
+        assert_eq!(serial.seats.len(), crate::preflight::REQUIRED_SEATS);
     }
 }

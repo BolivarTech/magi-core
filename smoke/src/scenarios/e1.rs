@@ -1594,6 +1594,8 @@ mod tests {
             response_recorded: false,
             response_sha256: String::new(),
             response_body: Vec::new(),
+            started_at: std::time::Instant::now(),
+            finished_at: std::time::Instant::now(),
         }
     }
 

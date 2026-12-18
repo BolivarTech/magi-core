@@ -251,6 +251,7 @@ async fn main() -> std::process::ExitCode {
     scenarios.extend(scenarios::r5_scenarios());
     scenarios.extend(scenarios::r7_scenarios());
     scenarios.extend(scenarios::ee_scenarios());
+    scenarios.extend(scenarios::d_scenarios());
 
     // 1. Config, printed BEFORE anything runs: a run whose configuration is
     //    unstated cannot be read afterwards.
@@ -403,6 +404,10 @@ async fn main() -> std::process::ExitCode {
     if cli.json {
         println!("{}", report.render_json());
     }
+    // Informational only, and on stderr beside the table: never a row, never in the JSON or the
+    // certificate, never part of the exit code. Printed even when both runs are missing, so a
+    // silence cannot be mistaken for a line that was forgotten.
+    eprintln!("magi-smoke — {}", scenarios::serial_clock_line(&results));
     report.emit()
 }
 
@@ -639,6 +644,7 @@ fn evaluate(
                         ctx.reported_endpoint_down = r.reported_endpoint_down;
                         ctx.records = &r.records;
                         ctx.proxy_degraded = r.proxy_degraded;
+                        ctx.records_unsettled = r.records_unsettled;
                         ctx.budget_exceeded = r.budget_exceeded;
                         ctx.direct_probe_body = probe.direct_response.as_deref();
                         ctx.direct_probe_status = probe.direct_status;
@@ -732,6 +738,7 @@ fn absent_context<'a>(run: config::RunId) -> runner::RunContext<'a> {
         reported_endpoint_down: false,
         records: &[],
         proxy_degraded: false,
+        records_unsettled: false,
         budget_exceeded: None,
         direct_probe_body: None,
         direct_probe_status: None,
@@ -1610,6 +1617,27 @@ mod tests {
             .expect("the stage's payload must be generatable from the real tree")
     }
 
+    /// The S-D1 clock line reads `wall_clock`, and only the dispatch loop stamps it: the double
+    /// returns `cannot_test` results, which carry `None`, so every `Some` below was put there by
+    /// the loop, on backend and offline runs alike.
+    #[tokio::test]
+    async fn the_dispatch_loop_stamps_a_wall_clock_on_every_run_it_executes() {
+        let cfg = config::Config::default();
+        let specs = stage_specs();
+        let mut ledger = preflight::CostLedger::new();
+        ledger.announce(&cfg, false);
+        let mut double = RecordingRunner::default();
+        let results = dispatch_measured(&mut ledger, &specs, &mut double).await;
+        assert_eq!(results.len(), specs.len());
+        for r in &results {
+            assert!(
+                r.wall_clock.is_some(),
+                "{:?} came back without a wall clock",
+                r.run
+            );
+        }
+    }
+
     #[tokio::test]
     async fn the_dispatch_loop_bills_one_interval_per_backend_run() {
         // THE GUARD THAT DID NOT EXIST. `CostLedger` is thoroughly tested on
@@ -1747,13 +1775,17 @@ mod tests {
                     response_recorded: true,
                     response_sha256: String::new(),
                     response_body: Vec::new(),
+                    started_at: std::time::Instant::now(),
+                    finished_at: std::time::Instant::now(),
                 })
                 .collect(),
             proxy_degraded: false,
+            records_unsettled: false,
             attempts: 1,
             budget_exceeded: None,
             injected_agent: None,
             completion: None,
+            wall_clock: None,
         }
     }
 

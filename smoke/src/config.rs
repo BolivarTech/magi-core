@@ -303,6 +303,10 @@ pub enum RunId {
     /// only when asked — asking `ReasoningControl::Enabled`. `S-EE10` reads whether the forced
     /// channel comes back measured.
     NativeReasoningEnabled,
+    /// The happy run's shape — small payload, nothing injected, the configured seats and
+    /// fallbacks — dispatched in SERIAL mode, one seat after another. `S-D1` reads whether two
+    /// completion requests were ever in flight at once.
+    SerialDispatch,
     NoBackend,
 }
 
@@ -325,6 +329,7 @@ impl RunId {
             Self::DialectMaxCompletionTokens => "dialect_max_completion_tokens",
             Self::NativeReasoningDisabled => "native_reasoning_disabled",
             Self::NativeReasoningEnabled => "native_reasoning_enabled",
+            Self::SerialDispatch => "serial_dispatch",
             Self::NoBackend => "no_backend",
         }
     }
@@ -349,7 +354,8 @@ impl RunId {
             | Self::DialectMaxTokens
             | Self::DialectMaxCompletionTokens
             | Self::NativeReasoningDisabled
-            | Self::NativeReasoningEnabled => true,
+            | Self::NativeReasoningEnabled
+            | Self::SerialDispatch => true,
             Self::NoBackend => false,
         }
     }
@@ -541,6 +547,13 @@ impl Config {
             | RunId::DialectMaxCompletionTokens
             | RunId::NativeReasoningDisabled
             | RunId::NativeReasoningEnabled => self.budgets.happy_secs,
+            // NOT USED for this run: `Runner::attempt` caps it with a budget DERIVED from the
+            // crate's own worst case per seat (`runner::serial_dispatch_budget`), because a
+            // serial run lasts the SUM of its seats and no configured number tracks that. The
+            // arm exists because the match is exhaustive; it borrows the happy budget, which is
+            // also what keeps `longest_backend_budget` honest — one forwarded request of this
+            // run is no longer than one of the happy run's.
+            RunId::SerialDispatch => self.budgets.happy_secs,
             RunId::NoBackend => self.budgets.no_backend_secs,
         };
         Duration::from_secs(secs)

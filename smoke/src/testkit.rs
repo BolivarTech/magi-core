@@ -1150,3 +1150,87 @@ pub fn source_emits(src: &str, marker: &str) -> bool {
     }
     false
 }
+
+/// The body [`stub_that_delays_its_body`] sends: whitespace padding at once, then the JSON.
+///
+/// The shape measured against OpenRouter on 2026-12-03: the headers arrive at once, the body
+/// opens with keep-alive whitespace and the JSON comes at the end of the generation. A client
+/// that parses JSON accepts the leading whitespace.
+pub const DELAYED_BODY: &[u8] = b"\n         \n{}";
+
+/// The part of [`DELAYED_BODY`] sent with the headers; the rest waits for the delay.
+const DELAYED_BODY_FIRST_FRAME: &[u8] = b"\n         \n";
+
+/// A stub backend whose response body arrives in two frames separated by a delay.
+pub struct DelayedBodyStub {
+    addr: std::net::SocketAddr,
+}
+
+impl DelayedBodyStub {
+    /// The base URL a client (or a proxy under test) should send requests to.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+/// Binds on an ephemeral port and answers every request with `200 application/json`, sending
+/// the first frame of [`DELAYED_BODY`] at once and the rest only after `delay`.
+///
+/// Each connection is served by its own task, so two bodies can be in flight at once.
+///
+/// # Parameters
+///
+/// * `delay` — how long the body's last frame is held back after the first.
+///
+/// # Panics
+///
+/// Panics if the ephemeral port cannot be bound: `#[cfg(test)]`-only fixture setup.
+pub async fn stub_that_delays_its_body(delay: Duration) -> DelayedBodyStub {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind delayed-body stub");
+    let addr = listener
+        .local_addr()
+        .expect("delayed-body stub local address");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                continue;
+            };
+            tokio::spawn(async move {
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let svc = hyper::service::service_fn(
+                    move |req: hyper::Request<hyper::body::Incoming>| async move {
+                        let _ = http_body_util::BodyExt::collect(req.into_body()).await;
+                        // `unfold` rather than `iter(..).then(..)`: the latter does not
+                        // satisfy hyper's higher-ranked bound on the closure.
+                        let frames = futures_util::stream::unfold(0u8, move |step| async move {
+                            let chunk: &'static [u8] = match step {
+                                0 => DELAYED_BODY_FIRST_FRAME,
+                                1 => {
+                                    tokio::time::sleep(delay).await;
+                                    &DELAYED_BODY[DELAYED_BODY_FIRST_FRAME.len()..]
+                                }
+                                _ => return None,
+                            };
+                            let frame =
+                                hyper::body::Frame::data(hyper::body::Bytes::from_static(chunk));
+                            Some((Ok::<_, std::convert::Infallible>(frame), step + 1))
+                        });
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .status(200)
+                                .header("content-type", "application/json")
+                                .body(http_body_util::StreamBody::new(frames))
+                                .expect("a fixed response always builds"),
+                        )
+                    },
+                );
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, svc)
+                    .await;
+            });
+        }
+    });
+    DelayedBodyStub { addr }
+}

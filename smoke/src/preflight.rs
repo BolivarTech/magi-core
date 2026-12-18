@@ -297,7 +297,7 @@ pub async fn run(
 /// TRIO — one asserts three agents answered, another asserts exactly two did
 /// once a seat is taken down — so a run with a different number of seats
 /// contradicts them by arithmetic rather than by defect.
-const REQUIRED_SEATS: usize = 3;
+pub(crate) const REQUIRED_SEATS: usize = 3;
 
 /// Where the reader is sent, in every seat-related refusal.
 const SEAT_FIX: &str = "Copy magi-smoke.toml.example to magi-smoke.toml and edit it, or drop \
@@ -1327,6 +1327,7 @@ fn output_cap_for(run: RunId) -> usize {
         | RunId::EndpointDown
         | RunId::NativeReasoningDisabled
         | RunId::NativeReasoningEnabled
+        | RunId::SerialDispatch
         | RunId::NoBackend => CompletionConfig::default().max_tokens as usize,
     }
 }
@@ -1359,6 +1360,7 @@ fn is_single_completion(run: RunId) -> bool {
         | RunId::PoolEligibility
         | RunId::EndpointBlip
         | RunId::EndpointDown
+        | RunId::SerialDispatch
         | RunId::NoBackend => false,
     }
 }
@@ -2271,6 +2273,7 @@ mod tests {
             RunId::DialectMaxCompletionTokens,
             RunId::NativeReasoningDisabled,
             RunId::NativeReasoningEnabled,
+            RunId::SerialDispatch,
             RunId::NoBackend,
         ];
         for id in all {
@@ -2289,6 +2292,7 @@ mod tests {
                 | RunId::DialectMaxCompletionTokens
                 | RunId::NativeReasoningDisabled
                 | RunId::NativeReasoningEnabled
+                | RunId::SerialDispatch
                 | RunId::NoBackend => {}
             }
         }

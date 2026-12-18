@@ -79,7 +79,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody};
@@ -607,6 +607,14 @@ pub struct RequestRecord {
     pub response_recorded: bool,
     pub response_sha256: String,
     pub response_body: Vec<u8>,
+    /// When the proxy accepted the request: the start of its interval on the wire.
+    pub started_at: Instant,
+    /// When the response finished reaching the client: the end of its interval on the wire.
+    ///
+    /// For a streamed response that is when the BODY ended, not when the headers arrived: a
+    /// backend may answer the headers at once and then hold the body for the whole
+    /// generation, so a stamp at the headers records a fraction of the completion.
+    pub finished_at: Instant,
 }
 
 impl RequestRecord {
@@ -679,7 +687,22 @@ impl RequestRecord {
             response_recorded: false,
             response_sha256: String::new(),
             response_body: Vec::new(),
+            started_at: Instant::now(),
+            finished_at: Instant::now(),
         }
+    }
+
+    /// Replaces the record's interval, so a test can lay requests out on a timeline.
+    ///
+    /// # Parameters
+    ///
+    /// * `started` — the new [`RequestRecord::started_at`].
+    /// * `finished` — the new [`RequestRecord::finished_at`].
+    #[cfg(test)]
+    pub fn with_interval(mut self, started: Instant, finished: Instant) -> RequestRecord {
+        self.started_at = started;
+        self.finished_at = finished;
+        self
     }
 
     /// Completes a record whose response WAS buffered (probe paths only).
@@ -885,7 +908,17 @@ impl SpyProxy {
         }
     }
 
-    fn push(&self, rec: RequestRecord) {
+    /// Waits until every request accepted so far has its record resolved.
+    ///
+    /// # Parameters
+    ///
+    /// * `_within` — how long to wait at most.
+    pub async fn settle(&self, _within: Duration) -> bool {
+        true
+    }
+
+    fn push(&self, mut rec: RequestRecord) {
+        rec.finished_at = Instant::now();
         // The only critical section is this push: taken and released within
         // one line, with no `await` in between. With hyper each connection is
         // served by its own task, so this is the only shared point.
@@ -2796,5 +2829,169 @@ mod tests {
             "the proxy's own bound must be what ends the forward, but it took {elapsed:?} — \
              which is the stub answering, not the timeout firing"
         );
+    }
+
+    const BODY_DELAY: Duration = Duration::from_millis(300);
+    const SLOW_BODY_DELAY: Duration = Duration::from_secs(2);
+    const SETTLE_WITHIN: Duration = Duration::from_secs(5);
+    // Separates the END of the two bodies of
+    // `settle_also_waits_for_a_request_accepted_while_it_waits` by far more than one timer tick.
+    const LATE_REQUEST_GAP: Duration = Duration::from_millis(300);
+
+    /// Measured 2026-12-03 against OpenRouter: headers at 3.1 s, whitespace keep-alive every 3 s,
+    /// the JSON at 40.7 s. A stamp taken at the headers recorded 3 s of a 41 s completion.
+    #[tokio::test]
+    async fn a_streamed_completion_is_stamped_when_its_body_ends_not_when_its_headers_arrive() {
+        let upstream = crate::testkit::stub_that_delays_its_body(BODY_DELAY).await;
+        let proxy = SpyProxy::start(upstream.url(), 250_000, TEST_UPSTREAM_TIMEOUT)
+            .await
+            .expect("proxy bind");
+        let r = reqwest::Client::new()
+            .post(format!("{}/api/chat", proxy.base_url()))
+            .body("{}")
+            .send()
+            .await
+            .expect("the stub answers");
+        let body = r.bytes().await.expect("the relayed body arrives whole");
+        assert_eq!(
+            body.as_ref(),
+            crate::testkit::DELAYED_BODY,
+            "the relay must deliver the padding and the JSON verbatim"
+        );
+        assert!(
+            proxy.settle(SETTLE_WITHIN).await,
+            "the record must land once the body ended"
+        );
+        let recs = proxy.records();
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        let span = recs[0].finished_at.duration_since(recs[0].started_at);
+        assert!(
+            span >= BODY_DELAY,
+            "stamped after {span:?}, before the body ended ({BODY_DELAY:?})"
+        );
+    }
+
+    #[tokio::test]
+    async fn settle_reports_a_body_still_streaming_as_unsettled() {
+        let upstream = crate::testkit::stub_that_delays_its_body(SLOW_BODY_DELAY).await;
+        let proxy = SpyProxy::start(upstream.url(), 250_000, TEST_UPSTREAM_TIMEOUT)
+            .await
+            .expect("proxy bind");
+        let url = format!("{}/api/chat", proxy.base_url());
+        // A signal, not a sleep: the client says when its headers are back, which proves the
+        // proxy accepted the request and is relaying the body.
+        let (headers_back, headers_seen) = tokio::sync::oneshot::channel::<()>();
+        let client = tokio::spawn(async move {
+            let r = reqwest::Client::new()
+                .post(url)
+                .body("{}")
+                .send()
+                .await
+                .expect("headers arrive");
+            let _ = headers_back.send(());
+            r.bytes().await.expect("the body arrives")
+        });
+        // The headers are back long before the body: the request was accepted and is still streaming.
+        headers_seen
+            .await
+            .expect("the client task reports its headers");
+        assert!(
+            !proxy.settle(Duration::from_millis(100)).await,
+            "a body still in flight is not settled"
+        );
+        client.await.expect("client task");
+        assert!(
+            proxy.settle(SETTLE_WITHIN).await,
+            "it settles once the body ends"
+        );
+    }
+
+    /// The count is re-read on every wake, not photographed on entry: a request accepted while
+    /// `settle` waits must be waited for too, or `settle` returns before that record lands.
+    // `current_thread` is spelled out, not left to the default:
+    // the ordering below rests on it (see the comment before `watch`).
+    #[tokio::test(flavor = "current_thread")]
+    async fn settle_also_waits_for_a_request_accepted_while_it_waits() {
+        let upstream = crate::testkit::stub_that_delays_its_body(SLOW_BODY_DELAY).await;
+        let proxy = SpyProxy::start(upstream.url(), 250_000, TEST_UPSTREAM_TIMEOUT)
+            .await
+            .expect("proxy bind");
+        let url = format!("{}/api/chat", proxy.base_url());
+        let fetch = |u: String| async move {
+            reqwest::Client::new()
+                .post(u)
+                .body("{}")
+                .send()
+                .await
+                .expect("headers arrive")
+                .bytes()
+                .await
+                .expect("the body arrives")
+        };
+        // The first request reports its headers through a signal instead of a 200 ms sleep, and
+        // the late one needs no sleep at all.
+        // Why, precisely: NOT the order in which `join!` polls its futures (that order is an
+        // implementation detail of the macro). It is the single-threaded runtime: the proxy's
+        // accept loop is another task on this same thread, so it cannot accept the late request
+        // until this task yields, and `settle` reads the in-flight count (1: the first body)
+        // before its first yield, whichever branch `join!` polls first. The late request is
+        // therefore accepted while `settle` is already parked, and the first body still has its
+        // whole `SLOW_BODY_DELAY` to go.
+        let (headers_back, headers_seen) = tokio::sync::oneshot::channel::<()>();
+        let first_url = url.clone();
+        let first = tokio::spawn(async move {
+            let r = reqwest::Client::new()
+                .post(first_url)
+                .body("{}")
+                .send()
+                .await
+                .expect("headers arrive");
+            let _ = headers_back.send(());
+            r.bytes().await.expect("the body arrives")
+        });
+        // The first request is accepted and streaming before `settle` starts.
+        headers_seen
+            .await
+            .expect("the first client reports its headers");
+        let watch = async {
+            let settled = proxy.settle(SETTLE_WITHIN).await;
+            (settled, proxy.records().len())
+        };
+        // A gap, not an ordering device: the late body must END measurably after the first one.
+        // Without it both bodies end inside the same timer tick (about 15 ms on Windows) and a
+        // `settle` that waited only for the first still reads two records.
+        let late = async {
+            tokio::time::sleep(LATE_REQUEST_GAP).await;
+            fetch(url.clone()).await
+        };
+        let ((settled, records_at_return), _late_body) = tokio::join!(watch, late);
+        first.await.expect("client task");
+        assert!(settled, "both bodies ended well inside the window");
+        assert_eq!(
+            records_at_return, 2,
+            "settle returned before the request accepted during its wait had landed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_that_abandons_a_streamed_body_still_leaves_one_record() {
+        let upstream = crate::testkit::stub_that_delays_its_body(SLOW_BODY_DELAY).await;
+        let proxy = SpyProxy::start(upstream.url(), 250_000, TEST_UPSTREAM_TIMEOUT)
+            .await
+            .expect("proxy bind");
+        let r = reqwest::Client::new()
+            .post(format!("{}/api/chat", proxy.base_url()))
+            .body("{}")
+            .send()
+            .await
+            .expect("headers arrive");
+        drop(r); // the client walks away before the body
+        assert!(
+            proxy.settle(SETTLE_WITHIN).await,
+            "an abandoned relay must still resolve its record"
+        );
+        let recs = proxy.records();
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert!(recs[0].finished_at >= recs[0].started_at);
     }
 }
