@@ -121,6 +121,11 @@ pub(crate) trait SeatCollector<T> {
     /// runs before any collector exists. An implementation may drain its state, so a second
     /// call would hand over an empty value: that is why `run` has a single call site.
     /// No default: a collector that tracked nothing returns `PartialRun::default()` explicitly.
+    ///
+    /// The "once per error exit" count is pinned by a test, not by the type: a new error exit
+    /// of `run` adds its case to the counting test in the same change. Without it, the new
+    /// exit would build its error with an empty `PartialRun`, which reads as "unknown" rather
+    /// than failing loudly.
     fn take_partial(&mut self) -> PartialRun;
 }
 

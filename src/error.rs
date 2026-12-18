@@ -1376,10 +1376,29 @@ pub enum MagiError {
 
 /// What a run cut short still knows, per seat.
 ///
-/// Carried by [`MagiError::InsufficientAgents`], [`MagiError::EndpointDown`] and
-/// [`MagiError::CrateDefect`]. A run stopped because its quorum became unreachable in serial
-/// dispatch always ends in one of these errors, never in a report, so this is where the seats
-/// it did not send are named.
+/// Carried by [`MagiError::InsufficientAgents`], [`MagiError::AccountRefused`],
+/// [`MagiError::EndpointDown`] and [`MagiError::CrateDefect`]. A run stopped because its quorum
+/// became unreachable in serial dispatch always ends in one of these errors, never in a report,
+/// so this is where the seats it did not send are named.
+///
+/// The four per-seat maps hold the same values, with the same types, that the matching fields
+/// of [`MagiReport`](crate::reporting::MagiReport) would have held had the run succeeded, built
+/// by the same code: a consumer renders a failed run with the code it already has for a
+/// successful one. They are moved out of the dispatch once, never copied.
+///
+/// **A hint, not a census.** When the run was cut with seats still in flight (an abort in
+/// parallel dispatch), those seats were cancelled before reporting and appear in no map; the
+/// same contract as `CrateDefect::joined_before_abort`.
+///
+/// **No HTTP body.** `causes` are the strings `failed_agents` carries, and those never include
+/// the body of an HTTP error or the server's text of an `Auth` error with a status: that text
+/// stays in the typed field of the [`ProviderError`] and is not reachable from here.
+///
+/// **Empty does not mean clean.** An empty `partial` here means *unknown to the engine*, never
+/// *no seat failed*: the engine sees only the outputs it was given, not the dispatch. Inside
+/// `Magi::analyze` the dispatcher cuts before the engine can return this error. That is the
+/// case of [`ConsensusEngine::determine`](crate::consensus::ConsensusEngine::determine), which
+/// returns [`MagiError::InsufficientAgents`] with every field empty.
 ///
 /// The type is `#[non_exhaustive]` and may gain fields; read it by field. It derives
 /// `Serialize` and deliberately not `Deserialize`: it travels inside a [`MagiError`], which
@@ -1395,20 +1414,52 @@ pub enum MagiError {
 /// }
 /// # let _ = undispatched;
 /// ```
+///
+/// Reading the per-seat causes of any of the four variants, with `..` so later fields do not
+/// break the pattern:
+///
+/// ```
+/// use magi_core::prelude::*;
+/// fn causes(err: &MagiError) -> Option<&std::collections::BTreeMap<AgentName, String>> {
+///     match err {
+///         MagiError::InsufficientAgents { partial, .. }
+///         | MagiError::AccountRefused { partial, .. }
+///         | MagiError::EndpointDown { partial, .. }
+///         | MagiError::CrateDefect { partial, .. } => Some(&partial.causes),
+///         _ => None,
+///     }
+/// }
+/// # let _ = causes;
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PartialRun {
-    /// Per failed seat, the cause `MagiReport::failed_agents` would have carried.
+    /// Per failed seat, the cause [`MagiReport::failed_agents`](crate::reporting::MagiReport::failed_agents)
+    /// would have carried: the same strings, built by the same code, so they never carry an
+    /// HTTP body. A seat the dispatcher skipped before sending anything (its endpoint had
+    /// already refused the account) is here, with a `not attempted` cause.
     pub causes: BTreeMap<AgentName, String>,
-    /// Per seat, the rotation record `MagiReport::rotations` would have carried.
+    /// Per seat, the rotation record [`MagiReport::rotations`](crate::reporting::MagiReport::rotations)
+    /// would have carried. Empty on the non-rotating path, which records no rotation. On the
+    /// rotating path every seat is seeded with a chain-empty record before dispatch, so a seat
+    /// in [`PartialRun::not_dispatched`] keeps that record: `model_used` equal to
+    /// `model_configured`, no hop. It says the seat never rotated, not that it ran.
     pub rotations: BTreeMap<AgentName, AgentRotation>,
-    /// Per seat, the completion records `MagiReport::completions` would have carried.
+    /// Per seat, the completion records [`MagiReport::completions`](crate::reporting::MagiReport::completions)
+    /// would have carried. Absent for a seat that made no attempt.
     pub completions: BTreeMap<AgentName, Vec<CompletionRecord>>,
-    /// Per seat, the extraction failures `MagiReport::extraction_failures` would have carried.
+    /// Per seat, the extraction failures
+    /// [`MagiReport::extraction_failures`](crate::reporting::MagiReport::extraction_failures)
+    /// would have carried. Kept for parity with the report although no consumer has asked for
+    /// it yet.
     pub extraction_failures: BTreeMap<AgentName, Vec<ExtractionFailure>>,
     /// Seats a serial run never dispatched: the quorum was already unreachable, or the run
     /// was aborted before their turn. Always empty in parallel dispatch, where every seat is
     /// launched up front.
+    ///
+    /// "Dispatched" means the seat entered the dispatch. A seat the dispatcher stopped before
+    /// it sent a request, because its endpoint had already refused the account, did enter it:
+    /// it is listed in [`PartialRun::causes`], not here.
     pub not_dispatched: BTreeSet<AgentName>,
 }
 

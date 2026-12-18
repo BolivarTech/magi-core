@@ -248,8 +248,11 @@ impl ConsensusEngine {
     ///
     /// # Errors
     ///
-    /// - [`MagiError::InsufficientAgents`] if fewer than `min_agents` are provided. Its
-    ///   `partial` is empty: the engine does not know how the seats were dispatched.
+    /// - [`MagiError::InsufficientAgents`] if fewer than `min_agents` are provided, with
+    ///   every field of its `partial` empty. An empty `partial` here means *unknown to the
+    ///   engine*, never *no seat failed*: the engine sees only the outputs it was given, not
+    ///   the dispatch. Inside `Magi::analyze` the dispatcher cuts before the engine can return
+    ///   this error.
     /// - [`MagiError::Validation`] if duplicate agent names are detected.
     pub fn determine(&self, agents: &[AgentOutput]) -> Result<ConsensusResult, MagiError> {
         // 1. Validate input count

@@ -101,6 +101,45 @@ which only happens in serial mode. A third group appears in neither list: in par
 that were dispatched and then aborted before they were joined. So "every seat except these" is not
 the set of seats that ran.
 
+### `PartialRun` carries what each seat did
+
+Besides `not_dispatched`, `PartialRun` now has four per-seat maps, with the same types as the
+matching fields of `MagiReport`:
+
+- `causes`: the failure strings `failed_agents` would have held. They never include the body of
+  an HTTP error.
+- `rotations`: the rotation records `rotations` would have held. Empty when the run has no
+  fallback pool. With a pool, a seat that was never dispatched keeps its chain-empty record.
+- `completions`: the completion records `completions` would have held.
+- `extraction_failures`: the extraction failures `extraction_failures` would have held.
+
+The change is additive. Read the fields by name, with `..` in patterns, and a failed run can be
+rendered with the code that already renders a report:
+
+```rust
+use magi_core::prelude::*;
+
+fn causes(err: &MagiError) -> Option<&std::collections::BTreeMap<AgentName, String>> {
+    match err {
+        MagiError::InsufficientAgents { partial, .. }
+        | MagiError::AccountRefused { partial, .. }
+        | MagiError::EndpointDown { partial, .. }
+        | MagiError::CrateDefect { partial, .. } => Some(&partial.causes),
+        _ => None,
+    }
+}
+# let _ = causes;
+```
+
+When a run is cut with seats still in flight (an abort in parallel mode), those seats appear in no
+map: treat the maps as a hint, not a census. `ConsensusEngine::determine` returns every map empty,
+because the engine never sees the dispatch; empty there means unknown, not clean.
+
+### `AgentRotation` and `RotationEvent` derive `PartialEq` and `Eq`
+
+Both types gain `PartialEq` and `Eq`, so two rotation maps can be compared directly. The change is
+additive.
+
 ## Changed: the default request dialect of `OpenAiCompatibleProvider`
 
 `Dialect::default()` is now `Dialect::MaxCompletionTokens`. A provider built with the default
