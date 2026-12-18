@@ -1,0 +1,80 @@
+# Author: Julian Bolivar
+# Version: 5.0.0
+# Date: 2027-03-30
+
+# Fuzz targets for the parsers that read text this crate did not write. Not part of the
+# published package and not part of the main build: it has its own workspace and lockfile.
+[package]
+name = "magi-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+magi-core = { path = "..", features = ["fuzzing", "claude-api", "claude-cli", "openai-compat", "ollama"] }
+
+[[bin]]
+name = "verdict_extract"
+path = "fuzz_targets/verdict_extract.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "parse_agent_response"
+path = "fuzz_targets/parse_agent_response.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "claude_parse_completion"
+path = "fuzz_targets/claude_parse_completion.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cli_parse_envelope"
+path = "fuzz_targets/cli_parse_envelope.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cli_parse_completion"
+path = "fuzz_targets/cli_parse_completion.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "openai_into_completion"
+path = "fuzz_targets/openai_into_completion.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "native_into_completion"
+path = "fuzz_targets/native_into_completion.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ollama_show_window"
+path = "fuzz_targets/ollama_show_window.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ollama_tags_digest"
+path = "fuzz_targets/ollama_tags_digest.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "parse_retry_after"
+path = "fuzz_targets/parse_retry_after.rs"
+test = false
+doc = false

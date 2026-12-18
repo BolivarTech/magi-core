@@ -155,6 +155,12 @@ CARGO_TARGET_DIR="$ALL_DIR" cargo test --doc --all-features
 step "doctests (default features)"
 CARGO_TARGET_DIR="$DEF_DIR" cargo test --doc
 
+# The hardening script itself is NOT run here (it needs a pinned nightly and minutes of fuzzing),
+# but its self-test is: it compiles nothing, needs no nightly, and fixes the exit-code
+# classification, the evidence line and the wiring preflight on temporary fixtures.
+step "hardening script self-test"
+sh ci/run_hardening.sh --self-test
+
 step "verdict-search rule"
 bash ci/check_r0.sh
 

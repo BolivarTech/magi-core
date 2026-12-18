@@ -75,6 +75,10 @@ smoke/target/
 # The bare `Cargo.lock` pattern above matches at any depth and would swallow it.
 !smoke/Cargo.lock
 
+# The fuzz crate is a BINARY too, and its lock is the shared pin of the fuzzing
+# dependency for the same reason: a lock that is not tracked is not a pin.
+!fuzz/Cargo.lock
+
 # The real, operator-supplied config. `magi-smoke.toml.example` documents the WHY
 # of each key and IS tracked; this is the copy someone actually edits.
 smoke/magi-smoke.toml
