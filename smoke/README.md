@@ -45,7 +45,8 @@ Ollama under the default `max_completion_tokens` comes back cut, which is a pass
 crate. Sent under the classic `max_tokens`, what comes back is a fact about the backend: Ollama
 honours it, and a server that ignored it would let the model run past the cap. Reporting that
 second reading as `PASS` would certify a backend property as a property of the product;
-reporting it as `SKIP` would make every healthy run exit `2` over a reading that was made. The certificate counts observations on their own line item, apart from the passes.
+reporting it as `SKIP` would make every healthy run exit `2` over a reading that was made.
+The certificate counts observations on their own line item, apart from the passes.
 
 ## 2. Two dependency modes
 

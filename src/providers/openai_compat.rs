@@ -44,8 +44,9 @@ pub(crate) struct OpenAiRequest {
     pub(crate) temperature: f64,
     /// The reasoning key, under whatever spelling the consumer declared — or no key at all.
     ///
-    /// Last, so a body built with no declared spelling stays byte-identical to `4.0.0`: flattening
-    /// a `None` emits nothing, and every field ahead of this one keeps its position.
+    /// Last, so a body built with no declared spelling stays byte-identical to the body of its
+    /// dialect (equal to `4.2.0` under [`Dialect::MaxTokens`]): flattening a `None` emits nothing,
+    /// and every field ahead of this one keeps its position.
     #[serde(flatten)]
     pub(crate) reasoning: Option<ReasoningField>,
 }
@@ -261,7 +262,7 @@ const COMPAT_BACKEND_NAME: &str = "openai-compatible";
 ///
 /// | Backend | `max_completion_tokens` | `max_tokens` | Measured |
 /// |---|---|---|---|
-/// | Ollama `/v1` | discarded without an error (2026-09); honoured (2026-12-17) | honoured | smoke harness, cap 16 |
+/// | Ollama `/v1` | discarded without an error (2026-09); honoured (2026-12-17, Ollama 0.40.22) | honoured | smoke harness, cap 16 |
 /// | OpenRouter | honoured | honoured | 2026-12-17, cap 16: `finish_reason: length`, 16 completion tokens with either spelling |
 /// | OpenAI | documented for its current models | not measured | OpenAI API reference |
 /// | vLLM, llama.cpp-server, LM Studio, LocalAI | **not measured** | not measured | — |
@@ -426,9 +427,9 @@ pub(crate) fn reasoning_field(
 /// use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
 /// use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
 ///
-/// // A local server that ignores `max_completion_tokens`: declare the classic field.
+/// // A server measured to ignore `max_completion_tokens`: declare the classic field.
 /// let local = OpenAiCompatibleProvider::with_dialect(
-///     "http://localhost:11434/v1",
+///     "http://localhost:8000/v1",
 ///     "phi4-mini",
 ///     None,
 ///     Dialect::MaxTokens,
@@ -576,9 +577,9 @@ impl OpenAiCompatibleProvider {
     /// )
     /// .expect("valid url");
     ///
-    /// // A local server that ignores `max_completion_tokens`: declare the classic field.
+    /// // A server measured to ignore `max_completion_tokens`: declare the classic field.
     /// let local = OpenAiCompatibleProvider::with_dialect(
-    ///     "http://localhost:11434/v1",
+    ///     "http://localhost:8000/v1",
     ///     "phi4-mini",
     ///     None,
     ///     Dialect::MaxTokens,

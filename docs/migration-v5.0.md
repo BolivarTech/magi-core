@@ -127,7 +127,7 @@ affected, and neither are the deprecated `new` and `with_timeout`, which always 
 What has been measured, and when:
 
 - Ollama's `/v1` endpoint discarded `max_completion_tokens` without an error in 2026-09. It
-  honours the field as of a measurement on 2026-12-17.
+  honours the field as of a measurement on 2026-12-17 against Ollama 0.40.22.
 - OpenRouter honours both fields (2026-12-17: with a cap of 16, `finish_reason: length` and 16
   completion tokens under either one).
 - OpenAI documents `max_completion_tokens` for its current models.
@@ -135,7 +135,7 @@ What has been measured, and when:
 
 The risk is a server that ignores `max_completion_tokens`. It still answers `200`, but nothing
 caps the generation, and no error tells you so. If your server is one of the unmeasured ones, or
-an Ollama older than the one measured, check that a low cap actually cuts the answer. If it does
+an Ollama older than 0.40.22, check that a low cap actually cuts the answer. If it does
 not, go back to the classic field:
 
 ```rust
