@@ -178,7 +178,7 @@ impl ClaudeCliProvider {
 /// Split out so a caller that also wants the envelope's `usage` does not pay for a second full
 /// parse of the same bytes into the same type — which is what it did, and the envelope carries a
 /// whole completion's worth of text.
-fn parse_envelope(raw: &str) -> Result<CliOutput, ProviderError> {
+pub(crate) fn parse_envelope(raw: &str) -> Result<CliOutput, ProviderError> {
     let output: CliOutput = serde_json::from_str(raw).map_err(|e| ProviderError::Process {
         exit_code: None,
         // CAPPED, and this is the producer that made the field's guarantee false:
@@ -434,7 +434,7 @@ where
 
 /// Outer JSON envelope from the Claude CLI tool.
 #[derive(Debug, Deserialize)]
-struct CliOutput {
+pub(crate) struct CliOutput {
     is_error: bool,
     result: String,
     /// Why the backend stopped, when it said. Absent on envelopes that do not
@@ -601,7 +601,10 @@ pub(crate) fn label_reap_diagnosis(err: &dyn std::fmt::Display) -> String {
 ///
 /// # Errors
 /// Shares its error path with [`parse_envelope`], which owns the envelope's convention.
-fn parse_completion(raw: &str, reasoning: ReasoningControl) -> Result<Completion, ProviderError> {
+pub(crate) fn parse_completion(
+    raw: &str,
+    reasoning: ReasoningControl,
+) -> Result<Completion, ProviderError> {
     let output = parse_envelope(raw)?;
     let text = strip_code_fences(&output.result).to_string();
 

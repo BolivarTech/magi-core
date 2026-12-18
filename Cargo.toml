@@ -91,6 +91,8 @@ exclude = [
     "tests/support/",
     ".github/",
     "ci/",
+    "fuzz/",
+    "clippy.toml",
 ]
 
 [dependencies]

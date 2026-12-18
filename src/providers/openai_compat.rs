@@ -87,7 +87,7 @@ pub(crate) struct OpenAiMessage {
 /// cloud, LocalAI, vLLM, LM Studio and llama.cpp-server, and they do not agree on which optional
 /// members they send. A server that omits one must still parse.
 #[derive(Debug, Deserialize)]
-struct OpenAiResponse {
+pub(crate) struct OpenAiResponse {
     choices: Vec<OpenAiChoice>,
     #[serde(default)]
     usage: Option<OpenAiUsage>,
@@ -159,7 +159,7 @@ impl OpenAiResponse {
     /// # Complexity
     ///
     /// O(n) in the length of the reasoning trace, which is counted once for its character length.
-    fn into_completion(
+    pub(crate) fn into_completion(
         self,
         cap: u32,
         trace: bool,

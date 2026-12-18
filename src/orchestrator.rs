@@ -3511,7 +3511,7 @@ impl ParseFailure {
 ///
 /// [`ParseFailure`] whose `cause` says which stage failed and whose `error` is the
 /// variant pinned for it.
-fn parse_agent_response(raw: &str) -> Result<AgentOutput, ParseFailure> {
+pub(crate) fn parse_agent_response(raw: &str) -> Result<AgentOutput, ParseFailure> {
     let block = crate::verdict_markers::extract(raw)
         .map_err(|e| ParseFailure::new(e.cause(), e.to_string()))?;
 
