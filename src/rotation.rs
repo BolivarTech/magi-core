@@ -357,10 +357,10 @@ impl RotationPolicy {
 
 /// Why a fallback candidate was **not eligible** for a seat.
 ///
-/// **Seven conditions, NINE variants**: one per condition of the rotation policy's
-/// candidate filter except the seventh, plus the gate the filter applies *before* them
-/// ([`RotationBudgetExhausted`](Self::RotationBudgetExhausted)), plus the split of
-/// the window condition — it turns a candidate down for **three** different reasons:
+/// **Eight conditions, NINE variants**: one per condition of the rotation policy's
+/// candidate filter except the seventh and the eighth, plus the gate the filter applies
+/// *before* them ([`RotationBudgetExhausted`](Self::RotationBudgetExhausted)), plus the split
+/// of the window condition — it turns a candidate down for **three** different reasons:
 /// a measured window below the input estimate, a measured window that covers the input
 /// but not the input plus the output cap (strict guard only), and an unmeasured window
 /// under a strict guard. A consumer diagnosing an inert pool needs to know which.
@@ -372,6 +372,11 @@ impl RotationPolicy {
 /// the refused endpoints, and the snapshot is taken before dispatch, when no endpoint has
 /// refused anything yet. A variant that no code constructs is not shipped. To see a refusal,
 /// read `rotations`, where it shows up as [`RotationKind::AccountRefused`].
+///
+/// The eighth condition, a model that rejected the request size on its endpoint during the
+/// run, has no variant for the same reason: the snapshot does not read the excluded models,
+/// and none is excluded before dispatch. To see a rejection, read `rotations`, where it shows
+/// up as [`RotationKind::ContextLengthExceeded`].
 ///
 /// # Why the variants this crate never emits are here anyway
 ///
@@ -411,7 +416,7 @@ impl RotationPolicy {
 pub enum IneligibilityCause {
     /// The rotation budget is spent, so no candidate is claimable at all.
     ///
-    /// The gate the filter applies **before** its seven conditions. With a pool
+    /// The gate the filter applies **before** its eight conditions. With a pool
     /// declared and `max_rotations` at zero, every candidate would otherwise be
     /// reported eligible for a run in which none can ever be claimed — an inert
     /// pool described as a healthy one, which is the failure this telemetry exists
@@ -610,7 +615,7 @@ pub(crate) fn pool_eligibility_snapshot(
             .map(|c| {
                 let model = c.provider.model().to_string();
                 let mut causes = Vec::new();
-                // Condition #0 — the gate `next_model` applies BEFORE any of the seven,
+                // Condition #0 — the gate `next_model` applies BEFORE any of the eight,
                 // and the reason it is modelled: with a pool declared and this cap at
                 // zero, every candidate is filterable but unclaimable, and a snapshot
                 // reporting them all eligible would describe an inert pool as a healthy
@@ -4396,7 +4401,7 @@ mod tests {
 
     /// A spent rotation budget makes every candidate ineligible, and says which.
     ///
-    /// The gate the filter applies BEFORE its seven conditions. With a pool declared
+    /// The gate the filter applies BEFORE its eight conditions. With a pool declared
     /// and the cap at zero, a snapshot that ignored it would report every candidate
     /// eligible for a run in which none can ever be claimed — an inert pool
     /// described as a healthy one.
@@ -4529,7 +4534,7 @@ mod tests {
             );
         }
 
-        // THE SET, not only the spellings. The header of this enum asserts "seven
+        // THE SET, not only the spellings. The header of this enum asserts "eight
         // conditions, NINE variants" in prose, and pinning the strings does not pin
         // the count: a tenth variant would leave that sentence stale with every test
         // green, which is exactly the defect a previous review found in this file and
