@@ -820,6 +820,12 @@ pub fn build_magi_against(
 ///   of probes or how each is bounded changes, this formula changes in the same commit, or the
 ///   cap falls short and a legitimate serial run times out.
 ///
+/// # The settle wait is not in it
+///
+/// The record-settle wait runs inside every run's timed region, so it is added once, for every
+/// run, by `timed_region_cap`. A caller that times a serial run wraps this budget with that
+/// function rather than using it bare.
+///
 /// # Not clamped to the configured ceiling
 ///
 /// The four-hour ceiling on configured budgets (`MAX_BUDGET_SECS` in `config.rs`) validates what

@@ -788,9 +788,10 @@ pub struct SpyProxy {
 /// that pushes when the relayed body ends. Its `Drop` lowers the count and wakes
 /// [`SpyProxy::settle`], so the count goes down exactly once per request, a panic included.
 ///
-/// A drop during a panic also marks the proxy degraded: the relay died before it could push,
-/// so the registry is missing a record, and a scenario must skip rather than judge a registry
-/// that reads as complete.
+/// A drop during a panic also marks the proxy degraded: the relay died mid-request, so the
+/// registry may be missing that request's record, or hold one whose interval does not describe
+/// the completion. Either way a scenario must skip rather than judge a registry that reads as
+/// complete.
 struct PendingRecord {
     pending: Arc<AtomicUsize>,
     resolved: Arc<tokio::sync::Notify>,
