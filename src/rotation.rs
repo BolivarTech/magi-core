@@ -713,6 +713,13 @@ impl LineageRegistry {
     /// There is no way to take an endpoint out. Once condemned, filter condition 7 and the
     /// pre-attempt skip of the rotating dispatch see it until the run ends. The registry is
     /// built per `analyze()` call, so a condemnation never outlives the run.
+    ///
+    /// # The second site
+    ///
+    /// A run without a fallback pool has no registry and keeps the same fact in the `refused`
+    /// set of the orchestrator's `PlainCollector`, which skips a later serial seat on a refused
+    /// endpoint. Only one of the two lives in a run. A change of meaning here (normalisation, an
+    /// exemption, the cause text) goes to that set in the same change.
     pub(crate) async fn register_account_refusal(&self, endpoint: EndpointId) {
         self.lock.lock().await.condemned_endpoints.insert(endpoint);
     }

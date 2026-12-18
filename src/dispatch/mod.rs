@@ -33,7 +33,9 @@ mod tests;
 pub(crate) struct SeatJob<T> {
     /// The seat this job runs.
     pub(crate) name: AgentName,
-    /// The endpoint of the seat's primary provider, when it reports one.
+    /// The endpoint of the seat's primary provider, when it reports one
+    /// ([`LlmProvider::endpoint`](crate::provider::LlmProvider::endpoint)). Read only by the
+    /// serial loop, which hands it to [`SeatCollector::try_skip`] before launching the seat.
     pub(crate) endpoint: Option<EndpointId>,
     /// The seat's whole dispatch, boxed so both paths' futures share one type.
     pub(crate) run: Pin<Box<dyn Future<Output = T> + Send + 'static>>,
@@ -89,6 +91,26 @@ pub(crate) trait SeatCollector<T> {
     fn quorum_failure(&mut self) -> impl Future<Output = QuorumFailure> + Send;
 
     /// Asked by [`SeatDispatcher::run`], in serial only, before it spawns `name`.
+    ///
+    /// # Parameters
+    /// - `name`: the seat about to be launched.
+    /// - `endpoint`: the endpoint of that seat's primary provider ([`SeatJob::endpoint`]).
+    ///
+    /// # Returns
+    /// `false`: launch the seat as usual. `true`: the collector has ALREADY folded the seat in
+    /// as failed, with its cause and its refusal mark recorded in the collector's own typed
+    /// state (no synthetic `T` is built). The job is then dropped without being polled, and
+    /// `run` counts the seat as joined and failed: `pending` drops by one exactly as after
+    /// [`SeatCollector::absorb`], and only then does the early quorum check run. A skipped seat
+    /// counts as failed, never as [`PartialRun::not_dispatched`].
+    ///
+    /// Never asked in parallel: every seat is already in flight before the first one is
+    /// joined, so there is no later launch to save.
+    ///
+    /// No default, like [`SeatCollector::quorum_failure`], but for a different reason. There
+    /// the missing default is load-bearing: a forgotten `Insufficient` would misreport an
+    /// account refusal. Here it is uniformity only: a default `false` would be conservative,
+    /// since it skips nothing.
     fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>) -> bool;
 }
 
@@ -327,6 +349,10 @@ impl<'a> SeatDispatcher<'a> {
                 continue;
             };
             let job = jobs.swap_remove(position);
+            // Counted AFTER the job left `jobs`, on both branches below: a skipped seat is a
+            // joined, failed seat, so the quorum check sees one pending seat fewer. Passing the
+            // count from before the skip would let the check dispatch one seat too many. The
+            // skip is asked here, inside the serial loop only (see `SeatCollector::try_skip`).
             let pending = jobs.len();
             let after = if collector.try_skip(seat, job.endpoint.as_ref()) {
                 AfterSeat::Continue

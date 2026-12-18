@@ -2384,6 +2384,17 @@ struct PlainCollector {
     /// [`PlainDispatch::account_refused`]. Lives and dies with the run, only grows, and is
     /// handed to [`classify_quorum_failure`] when the quorum fails; this path has no
     /// endpoint-down latch, so a non-empty set always yields `AccountRefused`.
+    ///
+    /// In serial dispatch it also decides [`SeatCollector::try_skip`]: a later seat whose
+    /// primary is on one of these endpoints sends no request.
+    ///
+    /// This is the second site of "this endpoint refused the account". The rotating path keeps
+    /// the same fact in the registry's `condemned_endpoints` (see
+    /// [`LineageRegistry::register_account_refusal`]). Only one of the two lives in a run,
+    /// because the path is chosen by whether a fallback pool is configured, and they are not
+    /// merged because the registry only exists with rotation. A change of meaning in one
+    /// (normalisation, an exemption, the cause text) goes to the other in the same change;
+    /// both build the cause from [`ACCOUNT_REFUSED_NOT_ATTEMPTED`].
     refused: BTreeSet<EndpointId>,
 }
 
@@ -2432,6 +2443,9 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
         classify_quorum_failure(std::mem::take(&mut self.refused), None)
     }
 
+    /// Skips a seat whose primary sits on an endpoint that already refused this account,
+    /// recording `not attempted: …` as its cause. No rotation on this path, so the seat simply
+    /// fails without sending anything.
     fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>) -> bool {
         let Some(endpoint) = endpoint.filter(|e| self.refused.contains(*e)) else {
             return false;
@@ -2592,6 +2606,10 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
         classify_quorum_failure(refused, endpoint_down)
     }
 
+    /// Never skips. On this path the registry already stops a seat on a refused endpoint
+    /// before each attempt (the pre-attempt skip of [`dispatch_one_agent_rotating`]), and the
+    /// seat must stay free to rotate to a candidate on another endpoint; skipping it here would
+    /// take that away.
     fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
         false
     }
@@ -2872,12 +2890,16 @@ enum ModelOutcome {
     Unexpected(String),
 }
 
-/// The cause of an attempt the rotating dispatch did not send, because the provider's endpoint
-/// already refused this account during the run.
+/// The cause of an attempt that was not sent, because the provider's endpoint already refused
+/// this account during the run.
 ///
-/// The skipped attempt's `detail` is this text followed by the endpoint in parentheses, so a
-/// seat left with no candidate reports
+/// Used by both sites that know a refused endpoint. On the rotating path the skipped attempt's
+/// `detail` is this text followed by the endpoint in parentheses, so a seat left with no
+/// candidate reports
 /// `no_fitting_candidate: not attempted: the endpoint already refused this account (https://host:443)`.
+/// On the path without a fallback pool, a serial seat skipped by `PlainCollector::try_skip`
+/// reports the same text and endpoint without the `no_fitting_candidate:` prefix, since there
+/// was no rotation to run out of.
 const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
     "not attempted: the endpoint already refused this account";
 
