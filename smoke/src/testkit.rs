@@ -984,6 +984,7 @@ pub async fn stub_that_holds_no_model() -> NotFoundStub {
 /// A stub that answers one fixed HTTP status to everything; see [`stub_that_answers_status`].
 pub struct StatusStub {
     addr: std::net::SocketAddr,
+    authorizations: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl StatusStub {
@@ -991,13 +992,31 @@ impl StatusStub {
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
     }
+
+    /// How many requests have arrived. Counted when a request arrives, before its body is
+    /// read, as [`EchoServer`] counts.
+    pub fn received(&self) -> usize {
+        self.authorizations
+            .lock()
+            .expect("authorizations lock")
+            .len()
+    }
+
+    /// The `Authorization` header of every request, in arrival order; an empty string for a
+    /// request that carried none, so a request without a credential still counts as an entry.
+    pub fn authorizations(&self) -> Vec<String> {
+        self.authorizations
+            .lock()
+            .expect("authorizations lock")
+            .clone()
+    }
 }
 
 /// Binds on an ephemeral port and answers `status` to everything, with the JSON body
 /// `{"error":"stub"}`.
 ///
 /// It is the shape of a backend that refuses every request the same way, such as an account
-/// out of credits (`402`).
+/// out of credits (`402`) or a key the vendor does not know (`401`).
 ///
 /// # Panics
 ///
@@ -1010,25 +1029,40 @@ pub async fn stub_that_answers_status(status: u16) -> StatusStub {
         .await
         .expect("bind status stub");
     let addr = listener.local_addr().expect("status stub local address");
+    let authorizations = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = std::sync::Arc::clone(&authorizations);
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 continue;
             };
+            let seen = std::sync::Arc::clone(&seen);
             tokio::spawn(async move {
                 let io = hyper_util::rt::TokioIo::new(stream);
                 let svc = hyper::service::service_fn(
-                    move |req: hyper::Request<hyper::body::Incoming>| async move {
-                        let _ = http_body_util::BodyExt::collect(req.into_body()).await;
-                        let mut resp = hyper::Response::new(http_body_util::Full::new(
-                            hyper::body::Bytes::from_static(b"{\"error\":\"stub\"}"),
-                        ));
-                        *resp.status_mut() = code;
-                        resp.headers_mut().insert(
-                            hyper::header::CONTENT_TYPE,
-                            hyper::header::HeaderValue::from_static("application/json"),
-                        );
-                        Ok::<_, std::convert::Infallible>(resp)
+                    move |req: hyper::Request<hyper::body::Incoming>| {
+                        let seen = std::sync::Arc::clone(&seen);
+                        async move {
+                            let authorization = req
+                                .headers()
+                                .get(hyper::header::AUTHORIZATION)
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or_default()
+                                .to_string();
+                            seen.lock()
+                                .expect("authorizations lock")
+                                .push(authorization);
+                            let _ = http_body_util::BodyExt::collect(req.into_body()).await;
+                            let mut resp = hyper::Response::new(http_body_util::Full::new(
+                                hyper::body::Bytes::from_static(b"{\"error\":\"stub\"}"),
+                            ));
+                            *resp.status_mut() = code;
+                            resp.headers_mut().insert(
+                                hyper::header::CONTENT_TYPE,
+                                hyper::header::HeaderValue::from_static("application/json"),
+                            );
+                            Ok::<_, std::convert::Infallible>(resp)
+                        }
                     },
                 );
                 let _ = hyper::server::conn::http1::Builder::new()
@@ -1037,7 +1071,10 @@ pub async fn stub_that_answers_status(status: u16) -> StatusStub {
             });
         }
     });
-    StatusStub { addr }
+    StatusStub {
+        addr,
+        authorizations,
+    }
 }
 
 /// Runs the REAL preflight, end to end, with `break_proxy = true` — proves

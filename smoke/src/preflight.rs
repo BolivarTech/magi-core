@@ -1330,6 +1330,8 @@ fn output_cap_for(run: RunId) -> usize {
         | RunId::NativeReasoningEnabled
         | RunId::SerialDispatch
         | RunId::NoBackend => CompletionConfig::default().max_tokens as usize,
+        #[cfg(test)]
+        RunId::AccountRefusedInvalidKey => CompletionConfig::default().max_tokens as usize,
     }
 }
 
@@ -1363,6 +1365,8 @@ fn is_single_completion(run: RunId) -> bool {
         | RunId::EndpointDown
         | RunId::SerialDispatch
         | RunId::NoBackend => false,
+        #[cfg(test)]
+        RunId::AccountRefusedInvalidKey => false,
     }
 }
 
@@ -1958,6 +1962,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_invalid_key_run_is_priced_as_one_completion() {
+        let cfg = Config::default();
+        // The early quorum cut, with min_agents set to every seat, stops after the first answer
+        // that carries no verdict: one request while the vendor refuses the key. A vendor that
+        // accepted the key would get the three seats (row 2, OBSERVED); this prices the
+        // expected refusal, not that case.
+        assert_eq!(completions_for(&cfg, RunId::AccountRefusedInvalidKey), 1);
+    }
+
     /// The two dialect runs are priced as what they are: ONE completion each, and the one
     /// sending the verified default spelling at ITS cap, not the trio's default.
     ///
@@ -2288,6 +2302,7 @@ mod tests {
             RunId::NativeReasoningDisabled,
             RunId::NativeReasoningEnabled,
             RunId::SerialDispatch,
+            RunId::AccountRefusedInvalidKey,
             RunId::NoBackend,
         ];
         for id in all {
@@ -2307,6 +2322,7 @@ mod tests {
                 | RunId::NativeReasoningDisabled
                 | RunId::NativeReasoningEnabled
                 | RunId::SerialDispatch
+                | RunId::AccountRefusedInvalidKey
                 | RunId::NoBackend => {}
             }
         }
@@ -2487,6 +2503,8 @@ mod tests {
             Ok("native reasoning enabled"),
             // The serial dispatch run ends like the happy one.
             Ok("serial dispatch"),
+            // The invalid-key run ends in a typed refusal.
+            Err("account refused"),
         ];
         assert_eq!(outcomes.len(), announced, "one outcome per announced run");
         for outcome in outcomes {

@@ -252,6 +252,7 @@ async fn main() -> std::process::ExitCode {
     scenarios.extend(scenarios::r7_scenarios());
     scenarios.extend(scenarios::ee_scenarios());
     scenarios.extend(scenarios::d_scenarios());
+    scenarios.extend(scenarios::ar_scenarios());
 
     // 1. Config, printed BEFORE anything runs: a run whose configuration is
     //    unstated cannot be read afterwards.
@@ -650,6 +651,8 @@ fn evaluate(
                         ctx.error = r.error.as_deref();
                         ctx.error_class = r.error_class;
                         ctx.reported_endpoint_down = r.reported_endpoint_down;
+                        ctx.account_refusal = r.account_refusal.as_ref();
+                        ctx.vendor_probe_blocked = r.vendor_probe_blocked.as_ref();
                         ctx.records = &r.records;
                         ctx.proxy_degraded = r.proxy_degraded;
                         ctx.records_unsettled = r.records_unsettled;
@@ -744,6 +747,8 @@ fn absent_context<'a>(run: config::RunId) -> runner::RunContext<'a> {
         error: None,
         error_class: None,
         reported_endpoint_down: false,
+        account_refusal: None,
+        vendor_probe_blocked: None,
         records: &[],
         proxy_degraded: false,
         records_unsettled: false,
@@ -1775,6 +1780,8 @@ mod tests {
             error: None,
             error_class: None,
             reported_endpoint_down: false,
+            account_refusal: None,
+            vendor_probe_blocked: None,
             records: (0..n)
                 .map(|_| proxy::RequestRecord {
                     path: runner::COMPLETIONS_PATH.to_string(),

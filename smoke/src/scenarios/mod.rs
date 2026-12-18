@@ -35,9 +35,14 @@
 //!   no two completion requests are ever in flight at once. Only a run shows it — the crate's
 //!   own suite times its seats against mocks, never against a backend that holds a body open.
 //!
+//! - `ar` — the invalid-key account refusal scenario (`S-AR1`): a key that is invalid on
+//!   purpose, sent to the real vendor, must end the run in an account refusal after one
+//!   request. Only a real vendor shows what status it actually answers.
+//!
 //! Split per milestone rather than living directly here, so each has a sibling to land in
 //! without reshaping this file.
 
+mod ar;
 mod d;
 mod e;
 mod e1;
@@ -47,6 +52,7 @@ mod f;
 mod r5;
 mod r7;
 
+pub use ar::ar_scenarios;
 pub use d::{d_scenarios, serial_clock_line};
 pub use e::e_scenarios;
 pub use e1::e1_scenarios;

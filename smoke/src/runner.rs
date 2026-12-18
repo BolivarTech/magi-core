@@ -215,6 +215,35 @@ pub struct CompletionEvidence {
     pub telemetry: CompletionTelemetry,
 }
 
+/// What the invalid-key run read off the crate's typed error: by VARIANT, never by text.
+///
+/// The harness cannot build the error variants it reads (they are `#[non_exhaustive]`), so it
+/// keeps its own plain record of what each one said.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefusalReading {
+    /// Whether the error is `MagiError::AccountRefused`.
+    pub refused: bool,
+    /// The redacted endpoints that variant names; empty for any other.
+    pub endpoints: Vec<String>,
+    /// The per-seat causes the error carries, in seat order.
+    pub causes: Vec<String>,
+    /// How many seats the error says were never dispatched.
+    pub not_dispatched: usize,
+    /// The endpoint the run configured its providers with, rendered as the error renders it.
+    pub configured_endpoint: Option<String>,
+}
+
+/// Why the invalid-key run did not ask the vendor its question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VendorProbeBlock {
+    /// The credential-free probe got no HTTP answer; carries the transport error text.
+    #[cfg(test)]
+    NoAnswer(String),
+    /// The credential-free probe got a server error; carries the status.
+    #[cfg(test)]
+    ServerError(u16),
+}
+
 /// What a scenario gets to look at: everything a run produced, and NOTHING it
 /// did not.
 ///
@@ -270,6 +299,12 @@ pub struct RunContext<'a> {
     /// same `MagiError` as `error`, where it still exists as a type, never from the
     /// rendered text.
     pub reported_endpoint_down: bool,
+    /// What the invalid-key run read off its typed failure, by variant and never by text.
+    /// `Some` only on that run, and only when `analyze()` returned an error.
+    pub account_refusal: Option<&'a RefusalReading>,
+    /// Why the invalid-key run did not ask its question: the vendor never answered a
+    /// credential-free probe, or answered it with a server error. `Some` only on that run.
+    pub vendor_probe_blocked: Option<&'a VendorProbeBlock>,
     /// Everything the proxy saw on the wire during THIS run.
     pub records: &'a [RequestRecord],
     /// Whether the PROXY is degraded — a latch, not a fact about this run.
@@ -371,6 +406,8 @@ impl RunContext<'static> {
             error: None,
             error_class: None,
             reported_endpoint_down: false,
+            account_refusal: None,
+            vendor_probe_blocked: None,
             records: &[],
             proxy_degraded: false,
             records_unsettled: false,
@@ -492,6 +529,11 @@ pub enum ProviderKind {
     /// are fixed on the [`RunSpec`] rather than read from the configured seats: the property is
     /// per MODEL, not per profile.
     SingleCompletionNative,
+    /// The trio pointed straight at the vendor's OpenAI-compatible endpoint with a key that is
+    /// invalid on purpose; built by [`build_invalid_key_magi`], never by the proxy-bound
+    /// builder.
+    #[cfg(test)]
+    RemoteInvalidKey,
 }
 
 /// One shared run's configuration.
@@ -548,6 +590,12 @@ pub struct RunResult {
     /// `true` exactly when `error` is `MagiError::EndpointDown`, derived from the same
     /// failure as the two fields above — see [`RunContext::reported_endpoint_down`].
     pub reported_endpoint_down: bool,
+    /// What the invalid-key run read off its typed failure — see
+    /// [`RunContext::account_refusal`].
+    pub account_refusal: Option<RefusalReading>,
+    /// Why the invalid-key run never asked its question — see
+    /// [`RunContext::vendor_probe_blocked`].
+    pub vendor_probe_blocked: Option<VendorProbeBlock>,
     /// Everything the proxy saw during this run.
     pub records: Vec<RequestRecord>,
     /// Whether the PROXY is degraded — a latch, not a fact about this run.
@@ -615,6 +663,8 @@ impl RunResult {
             // "`Some` exactly when `error` is" invariant holds everywhere.
             error_class: Some(ErrorClass::Environment),
             reported_endpoint_down: false,
+            account_refusal: None,
+            vendor_probe_blocked: None,
             records: Vec::new(),
             proxy_degraded: false,
             records_unsettled: false,
@@ -793,6 +843,11 @@ pub fn build_magi_against(
         // here. Refused rather than given a trio it never asked for, so a caller that
         // misroutes it reads "could not test" with the reason instead of a run that
         // measured the wrong thing.
+        #[cfg(test)]
+        ProviderKind::RemoteInvalidKey => Err(
+            "the invalid-key run builds its own trio against the vendor, never through the proxy"
+                .to_string(),
+        ),
         ProviderKind::SingleCompletion(_) | ProviderKind::SingleCompletionNative => Err(
             "a single-completion run builds no trio; it is dispatched to one direct \
              completion, never to the builder"
@@ -1609,6 +1664,8 @@ impl Runner {
                 error: None,
                 error_class: None,
                 reported_endpoint_down: false,
+                account_refusal: None,
+                vendor_probe_blocked: None,
                 records: Vec::new(),
                 proxy_degraded: false,
                 records_unsettled: false,
@@ -1712,6 +1769,8 @@ impl Runner {
             error,
             error_class,
             reported_endpoint_down,
+            account_refusal: None,
+            vendor_probe_blocked: None,
             records: proxy.records_since(mark),
             proxy_degraded: proxy.is_degraded() || !settled,
             records_unsettled: !settled,
@@ -1823,6 +1882,8 @@ impl Runner {
             error,
             error_class,
             reported_endpoint_down: false,
+            account_refusal: None,
+            vendor_probe_blocked: None,
             records: proxy.records_since(mark),
             proxy_degraded: proxy.is_degraded() || !settled,
             records_unsettled: !settled,
@@ -1906,6 +1967,8 @@ impl Runner {
             error,
             error_class,
             reported_endpoint_down: false,
+            account_refusal: None,
+            vendor_probe_blocked: None,
             records: proxy.records_since(mark),
             proxy_degraded: proxy.is_degraded() || !settled,
             records_unsettled: !settled,
@@ -2059,6 +2122,8 @@ fn timed_out(run: RunId, cap: Duration, injected_agent: Option<AgentName>) -> Ru
         error: None,
         error_class: None,
         reported_endpoint_down: false,
+        account_refusal: None,
+        vendor_probe_blocked: None,
         records: Vec::new(),
         proxy_degraded: false,
         records_unsettled: false,
@@ -2125,6 +2190,84 @@ fn render_error(e: &MagiError) -> String {
 /// * `e` — the failure `analyze()` returned.
 fn is_endpoint_down(e: &MagiError) -> bool {
     matches!(e, MagiError::EndpointDown { .. })
+}
+
+/// The key the invalid-key run sends: invalid on purpose, and not a secret.
+#[cfg(test)]
+pub(crate) const DELIBERATELY_INVALID_API_KEY: &str = "magi-smoke-deliberately-invalid-key";
+/// The model the invalid-key run names.
+#[cfg(test)]
+pub(crate) const INVALID_KEY_MODEL: &str = "gpt-oss:120b";
+/// One lineage per seat of the invalid-key trio.
+#[cfg(test)]
+pub(crate) const INVALID_KEY_LINEAGES: [&str; 3] =
+    ["invalid-key-a", "invalid-key-b", "invalid-key-c"];
+#[cfg(test)]
+const AUTH_ERROR_MARKER: &str = "auth error ";
+#[cfg(test)]
+const HTTP_ERROR_MARKER: &str = "http error ";
+/// The longest the credential-free probe waits for the vendor.
+#[cfg(test)]
+pub(crate) const VENDOR_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Reads what a typed failure said, by variant.
+#[cfg(test)]
+fn refusal_reading_of(_e: &MagiError) -> RefusalReading {
+    RefusalReading::default()
+}
+
+/// The HTTP status a per-seat cause carries, if the crate wrote one.
+#[cfg(test)]
+pub(crate) fn http_status_in(_cause: &str) -> Option<u16> {
+    let _markers = [AUTH_ERROR_MARKER, HTTP_ERROR_MARKER];
+    None
+}
+
+/// Builds the invalid-key trio.
+#[cfg(test)]
+pub fn build_invalid_key_magi(
+    _base_url: &str,
+    _model: &str,
+    _dispatch: DispatchMode,
+) -> Result<Magi, String> {
+    Err(format!(
+        "not built yet: {} seats",
+        INVALID_KEY_LINEAGES.len()
+    ))
+}
+
+/// The endpoint the invalid-key providers render as.
+#[cfg(test)]
+pub fn invalid_key_endpoint(_base_url: &str, _model: &str) -> Result<Option<String>, String> {
+    Err("not built yet".to_string())
+}
+
+/// What a credential-free probe's answer means for the question.
+#[cfg(test)]
+pub(crate) fn vendor_probe_block(_probe: Result<u16, String>) -> Option<VendorProbeBlock> {
+    None
+}
+
+/// The credential-free probe itself.
+#[cfg(test)]
+async fn probe_vendor(_base_url: &str) -> Result<u16, String> {
+    Err(format!(
+        "not built yet (probe window {VENDOR_PROBE_TIMEOUT:?})"
+    ))
+}
+
+/// The invalid-key run against `base_url`.
+#[cfg(test)]
+async fn run_invalid_key_against(
+    _base_url: &str,
+    _payload: &str,
+    _dispatch: DispatchMode,
+) -> RunResult {
+    let probe = probe_vendor(_base_url).await;
+    RunResult::cannot_test(
+        RunId::AccountRefusedInvalidKey,
+        format!("not built yet: {probe:?}"),
+    )
 }
 
 /// Which of the two things a typed failure means — see [`ErrorClass`].
@@ -2777,5 +2920,218 @@ mod tests {
             .find(|s| s.id == RunId::SerialDispatch)
             .expect("the serial run is specified");
         assert_eq!(serial.seats.len(), crate::preflight::REQUIRED_SEATS);
+    }
+
+    #[test]
+    fn http_status_in_reads_both_crate_formats_and_nothing_else() {
+        let cases: [(&str, Option<u16>); 8] = [
+            ("auth error 401", Some(401)),
+            ("agent caspar failed: auth error 403", Some(403)),
+            ("http error 402", Some(402)),
+            ("http error 503", Some(503)),
+            ("network error: connection reset after 401 ms", None),
+            ("auth error: unknown model alias", None), // `Auth { status: None }`: crate-authored text
+            ("http error 4021", None),                 // not exactly three digits
+            ("", None),
+        ];
+        for (cause, want) in cases {
+            assert_eq!(http_status_in(cause), want, "{cause:?}");
+        }
+    }
+
+    #[test]
+    fn the_invalid_key_run_is_announced_serial_and_needs_the_network() {
+        assert!(RunId::AccountRefusedInvalidKey.uses_backend());
+        assert!(stage_e1_run_ids(false).contains(&RunId::AccountRefusedInvalidKey));
+        assert!(!stage_e1_run_ids(true).contains(&RunId::AccountRefusedInvalidKey));
+        // **: `spec_of` was a local closure of other tests, not a helper; built here the same way.
+        let cfg = Config::default();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the manifest dir always has a parent");
+        let specs = RunSpec::all(&cfg, root, false).expect("payload generation");
+        let spec = specs
+            .iter()
+            .find(|s| s.id == RunId::AccountRefusedInvalidKey)
+            .expect("the invalid-key run is specified");
+        assert_eq!(spec.providers, ProviderKind::RemoteInvalidKey);
+        assert!(matches!(spec.dispatch, DispatchMode::Serial(_)));
+        assert!(spec.fallbacks.is_empty());
+        assert!(spec.injection.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_401_ends_the_invalid_key_trio_in_account_refused_after_one_request() {
+        let stub = crate::testkit::stub_that_answers_status(401).await;
+        let base = format!("{}/v1", stub.url());
+        let magi = build_invalid_key_magi(
+            &base,
+            INVALID_KEY_MODEL,
+            DispatchMode::Serial(SerialOrder::default()),
+        )
+        .expect("the invalid-key trio builds");
+        let err = magi
+            .analyze(&Mode::Design, "fn main() {}")
+            .await
+            .expect_err("an invalid key cannot produce a report");
+        let reading = refusal_reading_of(&err);
+        assert_eq!(
+            stub.received(),
+            1,
+            "the early quorum cut with min_agents = every seat cuts after the first seat"
+        );
+        assert_eq!(
+            stub.authorizations(),
+            vec![format!("Bearer {DELIBERATELY_INVALID_API_KEY}")],
+            "the key travels as a bearer, and only once"
+        );
+        assert!(reading.refused, "{err}");
+        assert_eq!(reading.endpoints, vec![stub.url()]);
+        // the expected origin comes from the configured URL, rendered by the
+        // same `Display` the error uses, so it matches what the error names.
+        assert_eq!(
+            invalid_key_endpoint(&base, INVALID_KEY_MODEL),
+            Ok(Some(stub.url()))
+        );
+        assert_eq!(reading.not_dispatched, 2);
+        assert_eq!(classify_error(&err), ErrorClass::Environment);
+    }
+
+    // Drift anchor of the "http error" branch of `http_status_in`, as the 403
+    // test below is for "auth error": the cause is text the real crate rendered for a 402, not a literal written here.
+    #[tokio::test]
+    async fn a_402_ends_the_invalid_key_trio_in_account_refused_and_its_cause_parses() {
+        let stub = crate::testkit::stub_that_answers_status(402).await;
+        let magi = build_invalid_key_magi(
+            &format!("{}/v1", stub.url()),
+            INVALID_KEY_MODEL,
+            DispatchMode::Serial(SerialOrder::default()),
+        )
+        .expect("the invalid-key trio builds");
+        let err = magi
+            .analyze(&Mode::Design, "fn main() {}")
+            .await
+            .expect_err("a 402 cannot produce a report");
+        let reading = refusal_reading_of(&err);
+        assert_eq!(stub.received(), 1);
+        assert!(reading.refused, "{err}");
+        assert_eq!(reading.causes.len(), 1, "{:?}", reading.causes);
+        assert_eq!(
+            http_status_in(&reading.causes[0]),
+            Some(402),
+            "{:?}",
+            reading.causes
+        );
+    }
+
+    #[tokio::test]
+    async fn a_403_ends_the_invalid_key_trio_without_account_refused_after_one_request() {
+        let stub = crate::testkit::stub_that_answers_status(403).await;
+        let magi = build_invalid_key_magi(
+            &format!("{}/v1", stub.url()),
+            INVALID_KEY_MODEL,
+            DispatchMode::Serial(SerialOrder::default()),
+        )
+        .expect("the invalid-key trio builds");
+        let err = magi
+            .analyze(&Mode::Design, "fn main() {}")
+            .await
+            .expect_err("a 403 cannot produce a report");
+        let reading = refusal_reading_of(&err);
+        assert_eq!(
+            stub.received(),
+            1,
+            "a vendor answering 403 still costs one request"
+        );
+        assert!(!reading.refused, "403 keeps the 4.2.0 route: {err}");
+        assert_eq!(reading.causes.len(), 1, "{:?}", reading.causes);
+        assert_eq!(
+            http_status_in(&reading.causes[0]),
+            Some(403),
+            "{:?}",
+            reading.causes
+        );
+        assert_eq!(reading.not_dispatched, 2);
+    }
+
+    // The probe blocks the question only when the vendor
+    // gave no HTTP answer or a server error; any status below 500 (a 401, a 404, even a redirect) proves it is up.
+    #[test]
+    fn vendor_probe_block_reads_only_silence_and_server_errors_as_blocking() {
+        let cases: [(Result<u16, String>, Option<VendorProbeBlock>); 8] = [
+            (Ok(200), None),
+            (Ok(301), None),
+            (Ok(401), None),
+            (Ok(404), None),
+            (Ok(499), None),
+            (Ok(500), Some(VendorProbeBlock::ServerError(500))),
+            (Ok(503), Some(VendorProbeBlock::ServerError(503))),
+            (
+                Err("timed out".to_string()),
+                Some(VendorProbeBlock::NoAnswer("timed out".to_string())),
+            ),
+        ];
+        for (probe, want) in cases {
+            assert_eq!(vendor_probe_block(probe.clone()), want, "{probe:?}");
+        }
+    }
+
+    // A vendor answering the probe with a server error is never sent the key: one request, with no credential, and the
+    // run says why it did not ask.
+    #[tokio::test]
+    async fn a_vendor_answering_the_probe_with_503_is_never_sent_the_key() {
+        let stub = crate::testkit::stub_that_answers_status(503).await;
+        let result = run_invalid_key_against(
+            &format!("{}/v1", stub.url()),
+            "fn main() {}",
+            DispatchMode::Serial(SerialOrder::default()),
+        )
+        .await;
+        assert_eq!(stub.received(), 1, "only the probe reached the vendor");
+        assert_eq!(
+            stub.authorizations(),
+            vec![String::new()],
+            "the probe carries no credential"
+        );
+        assert_eq!(
+            result.vendor_probe_blocked,
+            Some(VendorProbeBlock::ServerError(503))
+        );
+        assert!(result.account_refusal.is_none() && result.report.is_none());
+        assert!(
+            result.error.as_deref().is_some_and(|e| e.contains("503")),
+            "{:?}",
+            result.error
+        );
+    }
+
+    // A vendor answering the probe below 500 is then asked, once, with the invalid key.
+    #[tokio::test]
+    async fn a_vendor_answering_the_probe_below_500_is_then_asked_with_the_invalid_key() {
+        let stub = crate::testkit::stub_that_answers_status(401).await;
+        let result = run_invalid_key_against(
+            &format!("{}/v1", stub.url()),
+            "fn main() {}",
+            DispatchMode::Serial(SerialOrder::default()),
+        )
+        .await;
+        assert_eq!(
+            stub.received(),
+            2,
+            "the probe, then one request with the invalid key"
+        );
+        assert_eq!(
+            stub.authorizations(),
+            vec![
+                String::new(),
+                format!("Bearer {DELIBERATELY_INVALID_API_KEY}")
+            ]
+        );
+        assert_eq!(result.vendor_probe_blocked, None);
+        assert!(
+            result.account_refusal.as_ref().is_some_and(|r| r.refused),
+            "{:?}",
+            result.account_refusal
+        );
     }
 }
