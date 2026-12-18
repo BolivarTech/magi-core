@@ -2432,8 +2432,16 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
         classify_quorum_failure(std::mem::take(&mut self.refused), None)
     }
 
-    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
-        false
+    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>) -> bool {
+        let Some(endpoint) = endpoint.filter(|e| self.refused.contains(*e)) else {
+            return false;
+        };
+        self.tally.failed.insert(
+            name,
+            format!("{ACCOUNT_REFUSED_NOT_ATTEMPTED} ({endpoint})"),
+        );
+        // No insert into `refused`: the endpoint is already there, which is why the seat is skipped.
+        true
     }
 }
 
