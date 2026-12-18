@@ -1,0 +1,8 @@
+# Author: Julian Bolivar
+# Version: 5.0.0
+# Date: 2027-03-30
+
+# Intentionally empty. Clippy looks for clippy.toml by walking up the directory tree, so without
+# this file a clippy.toml at the repository root would apply here too. The root configuration is
+# where the reqwest client constructors get forbidden, and this library's UI cases call them on
+# purpose. smoke/clippy.toml stops the same search for the harness.

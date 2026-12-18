@@ -102,3 +102,10 @@ smoke/corpus/
 # encrypted memory DB and per-run logs here. Local to the developer, like
 # `.claude/`; the old `.claude/magi-ollama.toml` is no longer read.
 .magi/
+
+# The Dylint library builds in its own directory when run from there; ci/run_dylint.sh points
+# CARGO_TARGET_DIR elsewhere, but a direct `cargo` there must not dirty the tree either.
+ci/dylint/magi_lints/target/
+# The lint library pins clippy_utils by git revision and compiles against one nightly: its
+# lock is part of that pin, and the workflows key their Dylint cache on it.
+!ci/dylint/magi_lints/Cargo.lock

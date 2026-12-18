@@ -5,6 +5,14 @@
 #
 # The full gate, in ONE place.
 #
+# # Prerequisites
+#
+#   sh ci/run_dylint.sh --install   provisions the pinned nightly and cargo-dylint/dylint-link;
+#   the versions come from ci/nightly-toolchain and ci/dylint-version. The first Dylint run builds
+#   the lint driver: ~23 min cold, measured. If the pinned nightly is gone or no longer builds the
+#   lints: repin ci/nightly-toolchain (and ci/dylint-version if needed), port the lints, and rerun;
+#   there is no bypass.
+#
 # # Why this file exists
 #
 # The pull-request workflow and the release workflow ran the same sequence, written out twice. The
@@ -74,6 +82,7 @@ DEF_DIR="${CARGO_TARGET_DIR:-target}/gate-default"
 # Announced rather than discovered: without this the first failure is `no such subcommand`, from a
 # step whose real subject is the crate. Checked here so the message names the missing tool.
 command -v cargo-nextest >/dev/null 2>&1     || { echo "cargo-nextest is required: cargo install cargo-nextest" >&2; exit 1; }
+command -v cargo-dylint >/dev/null 2>&1      || { echo "cargo-dylint is required: sh ci/run_dylint.sh --install" >&2; exit 1; }
 
 step "format"
 cargo fmt --check
@@ -182,6 +191,20 @@ bash ci/check_redaction.sh --self-test
 
 step "redaction rule"
 bash ci/check_redaction.sh
+
+# The Dylint layer of the same guard. Its script's own logic (drift checks, install retries) is
+# tested first: that step needs neither Dylint nor a nightly. Then the lints run over the crate,
+# and then the lint library's own tests, so a lint that silently stopped matching (a nightly or a
+# clippy_utils that resolves paths differently) turns this gate red instead of reporting a clean
+# tree. Every Dylint command lives in ci/run_dylint.sh.
+step "dylint script self-test"
+sh ci/run_dylint.sh --script-self-test
+
+step "redaction lints (Dylint)"
+sh ci/run_dylint.sh
+
+step "redaction lints self-test"
+sh ci/run_dylint.sh --self-test
 
 # The emit-side half of the one-shot warning gate. `WarnOnce` makes forgetting a cadence
 # impossible on the render side; nothing there stops a bare `tracing::warn!` written beside

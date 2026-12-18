@@ -199,6 +199,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      # The Dylint layer of the redaction guard needs a pinned nightly and cargo-dylint. Both pins
+      # are read from their one file each (ci/nightly-toolchain, ci/dylint-version), and the
+      # install runs through the same script a developer machine uses, so the two cannot diverge.
+      - id: dylint-pins
+        name: Read the Dylint pins
+        run: |
+          echo "nightly=$(tr -d '\r\n ' < ci/nightly-toolchain)" >> "$GITHUB_OUTPUT"
+          echo "dylint=$(tr -d '\r\n ' < ci/dylint-version)" >> "$GITHUB_OUTPUT"
+      # A cold first run takes ~23 min, almost all of it a full git clone of rust-clippy for
+      # clippy_utils plus the lint driver build. The key changes with the nightly, the lint
+      # library's lock and the tool version, so moving any of them starts from scratch.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/git/db
+            ~/.dylint_drivers
+            ~/.cargo/bin/cargo-dylint
+            ~/.cargo/bin/dylint-link
+            target/dylint-gate
+          key: dylint-${{ runner.os }}-${{ steps.dylint-pins.outputs.nightly }}-${{ steps.dylint-pins.outputs.dylint }}-${{ hashFiles('ci/dylint/magi_lints/Cargo.lock') }}
+      - run: sh ci/run_dylint.sh --install
       - run: bash ci/run_all_checks.sh
       # RELEASE-ONLY: published docs must carry no section a later milestone still owes.
       # Not in `run_all_checks.sh` — that runs every round, and a marker left for a later

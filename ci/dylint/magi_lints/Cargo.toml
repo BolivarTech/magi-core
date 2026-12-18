@@ -1,0 +1,27 @@
+# Author: Julian Bolivar
+# Version: 5.0.0
+# Date: 2027-03-30
+
+# Dylint library with the redaction lints of magi-core. It is never published (`ci/` is in the
+# root crate's `exclude`) and it is its own workspace root: the empty `[workspace]` table keeps any
+# command run from the repository root from absorbing it. Run it through `sh ci/run_dylint.sh`.
+[package]
+name = "magi_lints"
+version = "0.1.0"
+description = "Redaction lints for magi-core, run by ci/run_dylint.sh"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[workspace]
+
+# Exact pins: these crates compile only against the nightly in `rust-toolchain.toml`, so moving
+# one moves the toolchain too (see the maintenance note in src/lib.rs).
+[dependencies]
+clippy_utils = { git = "https://github.com/rust-lang/rust-clippy", rev = "21baba9c10c5d179915cae82e6247bc2337872fb" }
+dylint_linting = "=6.4.0"
+
+[package.metadata.rust-analyzer]
+rustc_private = true

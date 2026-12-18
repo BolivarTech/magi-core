@@ -84,6 +84,14 @@
 //! sentinel. Staying on `2.x` is not the answer either — that is the version with the
 //! fabrication hole still open. Stop forcing structured output on that provider.
 
+// The redaction lints of ci/dylint/magi_lints, forbidden so that no `allow` can switch one off.
+// The `cfg` is set only by the Dylint run (`sh ci/run_dylint.sh`); the stable compiler never sees
+// the attribute, so it never reports these names as unknown lints.
+#![cfg_attr(
+    dylint_lib = "magi_lints",
+    forbid(magi_client_constructor, magi_url_authority_surface)
+)]
+
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod __fuzz;

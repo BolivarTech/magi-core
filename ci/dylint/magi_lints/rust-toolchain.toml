@@ -1,0 +1,9 @@
+# Author: Julian Bolivar
+# Version: 5.0.0
+# Date: 2027-03-30
+
+# Dylint picks the toolchain from this file. It cannot read ci/nightly-toolchain, so
+# ci/run_dylint.sh refuses to run when the two channels differ ("nightly drift").
+[toolchain]
+channel = "nightly-2026-08-20"
+components = ["llvm-tools-preview", "rustc-dev"]

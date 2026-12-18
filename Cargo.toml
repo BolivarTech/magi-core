@@ -147,6 +147,12 @@ fuzzing = []
 [package.metadata.docs.rs]
 all-features = true
 
+# The Dylint run compiles this crate with `--cfg dylint_lib="magi_lints"`, which is what arms the
+# `forbid` of the redaction lints in src/lib.rs. Declared here so the stable compiler, which never
+# sets it, does not report it as an unexpected cfg.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(dylint_lib, values(any()))'] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 serial_test = "3"
