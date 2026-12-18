@@ -1640,7 +1640,7 @@ impl Magi {
         let mut collector = PlainCollector {
             tally: SeatTally::new(&agents, &agent_models),
         };
-        let jobs: Vec<SeatJob<PlainSeat>> = agents
+        let jobs: Vec<SeatJob<PlainDispatch>> = agents
             .into_iter()
             .map(|agent| SeatJob {
                 name: agent.name(),
@@ -2018,15 +2018,15 @@ fn crate_defect_of(err: ProviderError, agent: AgentName, model: &str) -> Option<
 
 /// Dispatch a single agent with one-shot retry on schema/parse errors.
 ///
-/// Returns a flat 5-tuple rather than an enum:
+/// Returns a [`PlainDispatch`]:
 ///
-/// 1. `Ok(output)` on success (first or second attempt), `Err(reason)` on failure.
-/// 2. `true` if a retry attempt was made, whatever its outcome — this is what populates
-///    [`MagiReport::retried_agents`].
-/// 3. The extraction failures this seat accumulated, in attempt order.
-/// 4. One [`CompletionRecord`] per completion ATTEMPT, success or failure alike.
-/// 5. `Some` when the failure was a defect of THIS crate, which the caller raises to abort the
-///    run. `None` for every ordinary failure.
+/// - `result`: `Ok(output)` on success (first or second attempt), `Err(reason)` on failure.
+/// - `retried`: `true` if a retry attempt was made, whatever its outcome — this is what
+///   populates [`MagiReport::retried_agents`].
+/// - `failures`: the extraction failures this seat accumulated, in attempt order.
+/// - `records`: one [`CompletionRecord`] per completion ATTEMPT, success or failure alike.
+/// - `defect`: `Some` when the failure was a defect of THIS crate, which the caller raises to
+///   abort the run. `None` for every ordinary failure.
 ///
 /// Retry trigger: `MagiError::Validation` or `MagiError::Deserialization`
 /// from [`parse_and_validate`] on the first attempt. Provider errors and
@@ -2044,13 +2044,7 @@ pub(crate) async fn dispatch_one_agent(
     validator: Arc<Validator>,
     timeout: Duration,
     retry_enabled: bool,
-) -> (
-    Result<AgentOutput, String>,
-    bool,
-    Vec<ExtractionFailure>,
-    Vec<CompletionRecord>,
-    Option<CrateDefectRecord>,
-) {
+) -> PlainDispatch {
     // Attribution is STRUCTURAL here: the model is the one whose provider actually ran,
     // so a failure can never be credited to a model that had not executed yet (E23c).
     let model = agent.provider_model().to_string();
@@ -2078,22 +2072,36 @@ pub(crate) async fn dispatch_one_agent(
             // it must never do.
             let reason = MagiError::Provider(provider_err.clone()).to_string();
             let defect = crate_defect_of(provider_err, agent.name(), &model);
-            return (Err(reason), false, failures, records, defect);
-        }
-        Err(_elapsed) => {
-            return (
-                Err(agent_timeout_message(false, timeout)),
-                false,
+            return PlainDispatch {
+                result: Err(reason),
+                retried: false,
                 failures,
                 records,
-                None,
-            );
+                defect,
+            };
+        }
+        Err(_elapsed) => {
+            return PlainDispatch {
+                result: Err(agent_timeout_message(false, timeout)),
+                retried: false,
+                failures,
+                records,
+                defect: None,
+            };
         }
     };
 
     // Parse + validate first response. Success exits here.
     let first_err = match parse_validate_and_check(&first_raw.text, agent.name(), &validator) {
-        Ok(output) => return (Ok(output), false, failures, records, None),
+        Ok(output) => {
+            return PlainDispatch {
+                result: Ok(output),
+                retried: false,
+                failures,
+                records,
+                defect: None,
+            };
+        }
         Err(f) => f,
     };
     failures.push(ExtractionFailure {
@@ -2126,13 +2134,13 @@ pub(crate) async fn dispatch_one_agent(
             MagiError::Validation(_) | MagiError::Deserialization(_)
         );
     if !should_retry {
-        return (
-            Err(first_err.error.to_string()),
-            false,
+        return PlainDispatch {
+            result: Err(first_err.error.to_string()),
+            retried: false,
             failures,
             records,
-            None,
-        );
+            defect: None,
+        };
     }
 
     // Single-shot retry with corrective feedback prompt.
@@ -2161,21 +2169,33 @@ pub(crate) async fn dispatch_one_agent(
                 MagiError::Provider(provider_err.clone())
             );
             let defect = crate_defect_of(provider_err, agent.name(), &model);
-            return (Err(reason), true, failures, records, defect);
-        }
-        Err(_elapsed) => {
-            return (
-                Err(agent_timeout_message(true, timeout)),
-                true,
+            return PlainDispatch {
+                result: Err(reason),
+                retried: true,
                 failures,
                 records,
-                None,
-            );
+                defect,
+            };
+        }
+        Err(_elapsed) => {
+            return PlainDispatch {
+                result: Err(agent_timeout_message(true, timeout)),
+                retried: true,
+                failures,
+                records,
+                defect: None,
+            };
         }
     };
 
     match parse_validate_and_check(&second_raw.text, agent.name(), &validator) {
-        Ok(output) => (Ok(output), true, failures, records, None),
+        Ok(output) => PlainDispatch {
+            result: Ok(output),
+            retried: true,
+            failures,
+            records,
+            defect: None,
+        },
         Err(f) => {
             // `attempt: 2` — the corrective retry, on the SAME model. The counter is
             // per-model by construction, so it restarts at 1 if a rotation happens later
@@ -2185,26 +2205,30 @@ pub(crate) async fn dispatch_one_agent(
                 attempt: 2,
                 cause: f.cause,
             });
-            (
-                Err(format!("retry-failed: {}", f.error)),
-                true,
+            PlainDispatch {
+                result: Err(format!("retry-failed: {}", f.error)),
+                retried: true,
                 failures,
                 records,
-                None,
-            )
+                defect: None,
+            }
         }
     }
 }
 
-/// What one seat of the non-rotating path returns: its output, whether the corrective retry
-/// ran, its extraction failures, its completion records, and a crate defect it latched.
-type PlainSeat = (
-    Result<AgentOutput, String>,
-    bool,
-    Vec<ExtractionFailure>,
-    Vec<CompletionRecord>,
-    Option<CrateDefectRecord>,
-);
+/// What one seat of the non-rotating path returns, folded by [`PlainCollector`].
+pub(crate) struct PlainDispatch {
+    /// The seat's output, or the reason string reported for it.
+    pub(crate) result: Result<AgentOutput, String>,
+    /// Whether the corrective retry ran, whatever its outcome.
+    pub(crate) retried: bool,
+    /// The extraction failures this seat accumulated, in attempt order.
+    pub(crate) failures: Vec<ExtractionFailure>,
+    /// One record per completion attempt, success or failure alike.
+    pub(crate) records: Vec<CompletionRecord>,
+    /// `Some` when the failure was a defect of this crate.
+    pub(crate) defect: Option<CrateDefectRecord>,
+}
 
 /// The per-seat results both dispatch paths gather, in one place so they cannot drift.
 ///
@@ -2310,15 +2334,21 @@ struct PlainCollector {
     tally: SeatTally,
 }
 
-impl SeatCollector<PlainSeat> for PlainCollector {
+impl SeatCollector<PlainDispatch> for PlainCollector {
     async fn absorb(
         &mut self,
         name: AgentName,
-        joined: Result<PlainSeat, tokio::task::JoinError>,
+        joined: Result<PlainDispatch, tokio::task::JoinError>,
         _pending: usize,
     ) -> AfterSeat {
         match joined {
-            Ok((result, was_retried, failures, records, defect)) => {
+            Ok(PlainDispatch {
+                result,
+                retried: was_retried,
+                failures,
+                records,
+                defect,
+            }) => {
                 self.tally
                     .record(name, result, was_retried, failures, records);
                 // Checked on every absorbed seat, on the same beat as the rotating path
@@ -6751,7 +6781,9 @@ mod tests {
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
 
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "MODE: code-review\n---BEGIN USER CONTEXT n---\nx\n---END USER CONTEXT n---"
                 .to_string(),
@@ -6779,7 +6811,9 @@ mod tests {
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
 
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "MODE: code-review\n---BEGIN USER CONTEXT n---\nx\n---END USER CONTEXT n---"
                 .to_string(),
@@ -6809,7 +6843,9 @@ mod tests {
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
 
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "MODE: design\n---BEGIN USER CONTEXT n---\nx\n---END USER CONTEXT n---".to_string(),
             cfg,
@@ -6841,7 +6877,9 @@ mod tests {
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
 
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "p".to_string(),
             cfg,
@@ -6872,7 +6910,9 @@ mod tests {
         let agent = Agent::new(AgentName::Caspar, provider as Arc<dyn LlmProvider>);
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "p".to_string(),
             cfg,
@@ -6903,7 +6943,9 @@ mod tests {
         let agent = Agent::new(AgentName::Melchior, provider as Arc<dyn LlmProvider>);
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "p".to_string(),
             cfg,
@@ -6929,7 +6971,9 @@ mod tests {
         let agent = Agent::new(AgentName::Balthasar, provider as Arc<dyn LlmProvider>);
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "p".to_string(),
             cfg,
@@ -6952,7 +6996,9 @@ mod tests {
         let agent = Agent::new(AgentName::Caspar, provider as Arc<dyn LlmProvider>);
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "p".to_string(),
             cfg,
@@ -6977,7 +7023,9 @@ mod tests {
         let agent = Agent::new(AgentName::Melchior, provider as Arc<dyn LlmProvider>);
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "p".to_string(),
             cfg,
@@ -7007,7 +7055,9 @@ mod tests {
         let validator = Arc::new(Validator::new());
         let cfg = CompletionConfig::default();
 
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "MODE: x\n---BEGIN USER CONTEXT n---\nx\n---END USER CONTEXT n---".to_string(),
             cfg,
@@ -7040,7 +7090,9 @@ mod tests {
         let cfg = CompletionConfig::default();
 
         // retry_enabled=false
-        let (result, retried, _failures, _records, _defect) = dispatch_one_agent(
+        let PlainDispatch {
+            result, retried, ..
+        } = dispatch_one_agent(
             agent,
             "p".to_string(),
             cfg,
