@@ -157,7 +157,15 @@ run_library_tests() {
   preflight
   # From the library's directory: cargo reads its .cargo/config.toml (the dylint-link linker)
   # only when it runs there.
-  (cd "$LIB_DIR" && cargo "+$NIGHTLY" test --no-fail-fast)
+  #
+  # The clean comes first and is not optional. dylint_testing finds an example's compiler flags
+  # by running `cargo rustc --example X -- -C metadata=dylint_testing_<pid>` and reading the
+  # `Running` line; a unit already built with the same flags is Fresh and prints none, and the
+  # case fails with "Found no `rustc` invocations". Windows reuses process ids, so every earlier
+  # run's units were a lottery ticket: measured 5 failures in 8 runs with 758 accumulated units
+  # (3.4 GiB). Removing the library's own units leaves no earlier pid to match; each example is
+  # built once per run, so no collision is left. Dependencies stay cached (~40 s extra, measured).
+  (cd "$LIB_DIR" && cargo "+$NIGHTLY" clean -p magi_lints && cargo "+$NIGHTLY" test --no-fail-fast)
 }
 
 # --- script self-test -----------------------------------------------------------------------------
