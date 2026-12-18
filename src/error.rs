@@ -23,7 +23,14 @@ use crate::schema::AgentName;
 /// enables adding new variants; the per-variant attribute enables adding new
 /// **fields** (e.g. a field on `RetryAfterTooLong`) without breaking. Consumers
 /// use `_ => ...` when matching and `..` when destructuring.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// # `Display` and `Debug` never print the raw `Retry-After` text
+///
+/// Both are written by hand. The value of an unintelligible `Retry-After` was chosen by the
+/// server, so it is shown by its length in bytes and kept whole only in
+/// [`AbandonReason::RetryAfterUnintelligible::raw`](AbandonReason::RetryAfterUnintelligible).
+/// The two numeric reasons print exactly what the derived `Debug` printed.
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AbandonReason {
     /// The server asked to wait longer than we accept (`retry_after_cap`).
@@ -40,6 +47,11 @@ pub enum AbandonReason {
     RetryAfterUnintelligible {
         /// The raw value received, for diagnostics. When an intermediary merged
         /// repeated headers, this may be a comma-joined string.
+        ///
+        /// It is text the server chose, and it travels only through this field: the
+        /// `Display` and `Debug` of both this reason and [`ProviderError::RetryAbandoned`]
+        /// show its length in bytes, never its content, and the abandonment warning logs the
+        /// same length. Read it from here when you need it.
         raw: String,
     },
     /// `operation_budget` was exhausted before `max_retries` was consumed.
@@ -50,6 +62,52 @@ pub enum AbandonReason {
         /// The configured budget.
         budget: Duration,
     },
+}
+
+impl fmt::Display for AbandonReason {
+    /// Renders the reason for [`ProviderError::RetryAbandoned`]'s message.
+    ///
+    /// The two numeric reasons render as their `Debug` form, which is what the message carried
+    /// before it was written by hand. An unintelligible `Retry-After` renders as its length in
+    /// bytes: its text was chosen by the server and stays in its field.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RetryAfterTooLong { .. } | Self::OperationBudgetExhausted { .. } => {
+                fmt::Debug::fmt(self, f)
+            }
+            Self::RetryAfterUnintelligible { raw } => {
+                write!(f, "unintelligible Retry-After ({} bytes)", raw.len())
+            }
+        }
+    }
+}
+
+impl fmt::Debug for AbandonReason {
+    /// Same shape as a derived `Debug`, except that the raw `Retry-After` text of
+    /// [`AbandonReason::RetryAfterUnintelligible`] is shown as `raw_len: N` (its length in
+    /// bytes). The text was chosen by the server; it stays in the `raw` field for whoever
+    /// reads it.
+    ///
+    /// The match is exhaustive on purpose: a new reason does not compile until someone decides
+    /// what its `Debug` may show.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RetryAfterTooLong { requested, cap } => f
+                .debug_struct("RetryAfterTooLong")
+                .field("requested", requested)
+                .field("cap", cap)
+                .finish(),
+            Self::RetryAfterUnintelligible { raw } => f
+                .debug_struct("RetryAfterUnintelligible")
+                .field("raw_len", &raw.len())
+                .finish(),
+            Self::OperationBudgetExhausted { elapsed, budget } => f
+                .debug_struct("OperationBudgetExhausted")
+                .field("elapsed", elapsed)
+                .field("budget", budget)
+                .finish(),
+        }
+    }
 }
 
 /// The phrase that marks the branch where the cap IS the fix.
@@ -190,16 +248,43 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 /// consumers must include a `_ => ...` arm when matching, and use `..` when
 /// destructuring a variant. This allows adding variants and fields in future
 /// minor releases without breaking.
-#[derive(Debug, Clone, Error)]
+///
+/// # The text a server chose stays out of `Display` and `Debug`
+///
+/// The `Display` of [`ProviderError::Http`] is the status alone, and the `Display` of
+/// [`ProviderError::RetryAbandoned`] shows an unintelligible `Retry-After` by its length. `Debug`
+/// is written by hand for the same reason: it prints `body_len`, `retry_after_raw_len` and
+/// `raw_len` in place of the texts, which stay in their typed fields. Every other field prints as
+/// a derived `Debug` would.
+#[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ProviderError {
     /// HTTP response with a non-success status code.
-    #[error("http error {status}: {body}")]
+    ///
+    /// Its `Display` is `http error {status}`: the body is not part of it.
+    #[error("http error {status}")]
     #[non_exhaustive]
     Http {
         /// HTTP status code.
         status: u16,
-        /// Response body text.
+        /// The response body, as the server sent it.
+        ///
+        /// # Text the server chose, and only this field carries it
+        ///
+        /// It is capped at 8 KiB (the crate-private `MAX_ERROR_BODY_PREFIX_BYTES`) and marked
+        /// when cut, but it is **not** redacted: a server that echoes your credential back puts
+        /// it here. That is why it is kept out of this variant's `Display` and `Debug`, and so
+        /// out of `failed_agents`, the serialized report and the rotation telemetry, which are
+        /// all built from the `Display`.
+        ///
+        /// # Where it goes when a seat fails
+        ///
+        /// The orchestrator turns a seat's error into its text on the spot and does not keep the
+        /// `ProviderError`. So when a seat fails inside a run that still reaches its quorum, the
+        /// body is not stored anywhere the caller can reach, and no error returned by
+        /// `analyze()` carries the `ProviderError` either. To keep it, wrap the provider in an
+        /// `LlmProvider` of your own that reads `ProviderError::Http { body, .. }` from the error
+        /// `complete` returns, stores it where you decide, and then returns the error.
         body: String,
         /// **Raw** values of the `Retry-After` header, in order of arrival.
         /// Empty means the server did not send it. It is a `Vec` because HTTP
@@ -321,7 +406,11 @@ pub enum ProviderError {
     },
 
     /// `RetryProvider` stopped retrying by its own decision.
-    #[error("retry abandoned after {attempts} attempt(s): {reason:?}")]
+    ///
+    /// The message renders `reason` with its `Display`, which shows an unintelligible
+    /// `Retry-After` by its length in bytes; the raw text stays in
+    /// [`AbandonReason::RetryAfterUnintelligible`].
+    #[error("retry abandoned after {attempts} attempt(s): {reason}")]
     #[non_exhaustive]
     RetryAbandoned {
         /// Why it was abandoned.
@@ -341,8 +430,9 @@ pub enum ProviderError {
     ///
     /// It travels into the report like any other error message, but this crate does not author it
     /// and **cannot** clean it: recognising a secret inside arbitrary prose is not something a
-    /// library can do. **Do not put credentials in it.** The cap below limits the blast radius; it
-    /// does not prevent a leak.
+    /// library can do. **This text reaches the report; do not put credentials in it.** It is part
+    /// of this variant's `Display`, so it lands in `failed_agents` and in the serialized report.
+    /// The cap below limits the blast radius; it does not prevent a leak.
     ///
     /// # It names a shape; the core decides the consequences
     ///
@@ -508,6 +598,92 @@ pub(crate) fn suffix(detail: &str) -> String {
     }
 }
 
+impl fmt::Debug for ProviderError {
+    /// Same shape as a derived `Debug` (variant name, then each field in order, in both `{:?}`
+    /// and `{:#?}`), except for the text a server chose, which is shown by its length in bytes:
+    ///
+    /// - [`ProviderError::Http`]: `body_len` in place of `body`, and `retry_after_raw_len` (the
+    ///   sum of the lengths of every raw `Retry-After` value, `0` without the header) in place of
+    ///   `retry_after_raw`;
+    /// - [`ProviderError::RetryAbandoned`]: its `reason` prints through
+    ///   [`AbandonReason`]'s `Debug`, which shows `raw_len`.
+    ///
+    /// The texts stay in their typed fields for whoever reads them. The match is exhaustive on
+    /// purpose: a new variant does not compile until someone decides what its `Debug` may show.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.debug_fields(f)
+    }
+}
+
+impl ProviderError {
+    /// The body of [`ProviderError`]'s `Debug`: one exhaustive match, described on that impl.
+    ///
+    /// A private method rather than the trait method itself because the CI redaction check
+    /// reads every `Self::Variant {` it finds inside a trait impl of this type as a construction
+    /// reachable from another crate, and a multi-line match pattern looks like one to it. This
+    /// method constructs nothing; it only destructures.
+    fn debug_fields(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Http {
+                status,
+                body,
+                retry_after_raw,
+                received_at,
+            } => f
+                .debug_struct("Http")
+                .field("status", status)
+                .field("body_len", &body.len())
+                .field(
+                    "retry_after_raw_len",
+                    &retry_after_raw.iter().map(String::len).sum::<usize>(),
+                )
+                .field("received_at", received_at)
+                .finish(),
+            Self::Network { message } => {
+                f.debug_struct("Network").field("message", message).finish()
+            }
+            Self::Timeout { message } => {
+                f.debug_struct("Timeout").field("message", message).finish()
+            }
+            Self::Auth { message } => f.debug_struct("Auth").field("message", message).finish(),
+            Self::Process { exit_code, stderr } => f
+                .debug_struct("Process")
+                .field("exit_code", exit_code)
+                .field("stderr", stderr)
+                .finish(),
+            Self::NestedSession => f.write_str("NestedSession"),
+            Self::ResponseTooLarge { limit } => f
+                .debug_struct("ResponseTooLarge")
+                .field("limit", limit)
+                .finish(),
+            Self::RetryAbandoned { reason, attempts } => f
+                .debug_struct("RetryAbandoned")
+                .field("reason", reason)
+                .field("attempts", attempts)
+                .finish(),
+            Self::External { message, kind } => f
+                .debug_struct("External")
+                .field("message", message)
+                .field("kind", kind)
+                .finish(),
+            Self::ResponseContract { reason, detail } => f
+                .debug_struct("ResponseContract")
+                .field("reason", reason)
+                .field("detail", detail)
+                .finish(),
+            Self::EmptyCompletion { telemetry, cap } => f
+                .debug_struct("EmptyCompletion")
+                .field("telemetry", telemetry)
+                .field("cap", cap)
+                .finish(),
+            Self::NoGeneration { done_reason } => f
+                .debug_struct("NoGeneration")
+                .field("done_reason", done_reason)
+                .finish(),
+        }
+    }
+}
+
 /// Which part of a provider's response contract was not met.
 ///
 /// One variant per sub-case, inside a single [`ProviderError::ResponseContract`], because the
@@ -663,6 +839,9 @@ pub(crate) fn mark_within_cap(text: &str, cap: usize) -> String {
 }
 
 /// Upper bound, in bytes, for the text an external provider may attach to a failure.
+///
+/// A bound, not a filter: the text that fits travels into `failed_agents` and the serialized
+/// report unredacted, so it must not contain credentials.
 pub const MAX_EXTERNAL_MESSAGE_BYTES: usize = 400;
 
 // The cap must leave room for the marker, or the budget subtraction below it underflows to zero
@@ -767,7 +946,9 @@ impl ProviderError {
     ///
     /// # Parameters
     /// - `message`: third-party diagnostic text. Truncated to [`MAX_EXTERNAL_MESSAGE_BYTES`] with
-    ///   a visible marker. **Must not contain credentials** — see [`ProviderError::External`].
+    ///   a visible marker. **This text reaches the report; do not include credentials** — it is
+    ///   part of the error's `Display`, which `failed_agents` and the serialized report are made
+    ///   of. See [`ProviderError::External`].
     /// - `kind`: the shape of the failure. It does **not** decide the consequences.
     ///
     /// # Returns

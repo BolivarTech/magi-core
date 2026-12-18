@@ -2051,7 +2051,7 @@ impl LlmProvider for RetryProvider {
                     crate::backoff::RetryAfter::Unintelligible { raw } => {
                         tracing::warn!(
                             target: "magi_core::retry",
-                            raw = %raw,
+                            raw_len = raw.len(),
                             "Retry-After present but uninterpretable; abandoning"
                         );
                         return Err(abandon(

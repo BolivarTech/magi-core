@@ -662,10 +662,30 @@ original URL, query string included, to the target of a redirect, which would ha
 query-carried credential to a third origin.
 
 **What redaction does not cover**, said plainly because it is the boundary and not an oversight:
-text this crate did not write. A message from a provider *you* implemented, and a server error body
-that echoes your credential back to you. Both are size-capped; neither is redacted, because
-recognising a secret inside arbitrary prose is not something a library can do. Do not put secrets in
-either.
+text this crate did not write. Recognising a secret inside arbitrary prose is not something a
+library can do, so that text is size-capped but never redacted. What the crate can control is
+which channel it travels through, and it controls it one channel at a time.
+
+These no longer travel in the error text:
+
+- `Http`: the body of an HTTP error. Its message is `http error {status}`, and the body, which a server may use to echo your credential back, lives only in the variant's `body` field.
+- `RetryAbandoned`: the raw value of a `Retry-After` header nobody could parse. The message gives its length in bytes, and the text lives only in `AbandonReason::RetryAfterUnintelligible`.
+
+These still travel in the error text:
+
+- `Auth`: the `message` of an authentication failure, which carries the body of a 401 or 403.
+- `Process`: the `stderr` of the CLI provider's child process.
+- `External`: the `message` of a provider *you* implemented. Do not put secrets in it.
+
+The error text is what `failed_agents`, the serialized report and the rotation telemetry are made
+of, so whatever travels there ends up in the copy people paste into tickets. The two fields above
+stay out of `Debug` as well, which prints their length instead.
+
+One consequence is worth knowing before you need it. When a seat fails inside a run that still
+reaches its quorum, the orchestrator keeps only the error text, so the HTTP body is not stored
+anywhere you can reach afterwards, and no error returned by `analyze()` carries it. If you want
+it, wrap the provider in an `LlmProvider` of your own that reads `ProviderError::Http { body, .. }`
+from the error `complete` returns and keeps it wherever you decide.
 
 Values are redacted **whether or not they look secret**; an `api-version` reads as redacted too.
 That is deliberate: a list of secret-looking parameter names ages, and the next name nobody thought

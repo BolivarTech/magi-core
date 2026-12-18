@@ -456,6 +456,11 @@ Anyone reading a certificate needs to know what was **not** verified.
 - **The relaxation-mark guard detects marks that are MALFORMED, not marks that are ABSENT.**
   Someone who relaxes an assertion without marking it stays invisible, and there is no general
   way to detect that without guessing the intent of a change.
+- **Refused redirects and the HTTP error body kept out of the error text are not covered by the
+  harness.** A real backend cannot be made to answer with a redirect, or with an error body that
+  echoes a credential, so there is no scenario to run against it. Both properties are covered by
+  the stub-server tests instead: `tests/redirect_refused.rs` and `tests/third_party_text.rs`. This
+  is a declared gap, not a `SKIP` or an `OUT_OF_SCOPE` row; the harness has no row for it.
 - **The symlink-skipping property of the payload generator is unverified on Windows without
   Developer Mode**, because creating a file symlink there is privileged. It is verified on any
   Linux runner. A junction is not a substitute — measured: `symlink_metadata` reports

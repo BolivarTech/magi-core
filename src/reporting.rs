@@ -310,6 +310,16 @@ pub struct InputSize {
 /// **v1.0.0:** marked `#[non_exhaustive]` so downstream crates cannot
 /// exhaustively match or construct this struct directly; new fields may
 /// be added in minor versions without breaking changes.
+///
+/// # Text this crate did not write
+///
+/// The failure reasons in [`MagiReport::failed_agents`], and the `detail` of a rotation, are
+/// error messages, and two kinds of them carry text written outside this crate: the message of a
+/// [`ProviderError::External`](crate::error::ProviderError::External) (from a provider you
+/// implemented) and the `stderr` of a
+/// [`ProviderError::Process`](crate::error::ProviderError::Process). Both are capped; neither is
+/// redacted. The body of an HTTP error is not part of any of them: see
+/// [`ProviderError::Http`](crate::error::ProviderError::Http) for where it goes.
 #[non_exhaustive]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MagiReport {
@@ -325,6 +335,14 @@ pub struct MagiReport {
     pub degraded: bool,
     /// Agents that failed, mapped to their failure reason
     /// (e.g., `"parse: no valid JSON"`, `"validation: confidence out of range"`).
+    ///
+    /// The reason is built from the error's `Display`. It can contain text written outside this
+    /// crate: the message of an external provider's error and the `stderr` of a CLI process,
+    /// both capped and neither redacted. It never contains the body of an HTTP error, which
+    /// shows here as `http error {status}`; and that body is not kept anywhere else either. When
+    /// a seat fails in a run that still reaches its quorum, no field of this report and no error
+    /// returned by `analyze()` carries it. To keep it, wrap the provider in an `LlmProvider` of
+    /// your own that reads `ProviderError::Http { body, .. }` from the error `complete` returns.
     pub failed_agents: BTreeMap<AgentName, String>,
     /// Agents whose first attempt failed schema/parse validation and that
     /// were retried at least once on some model. Included in JSON only if
