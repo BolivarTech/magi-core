@@ -885,8 +885,10 @@ pub(crate) const MAX_ERROR_BODY_PREFIX_BYTES: usize = 8 * 1024;
 
 /// HTTP status of a rejected credential. Read by the HTTP providers that map it to
 /// [`ProviderError::Auth`].
-#[cfg(any(feature = "claude-api", feature = "openai-compat"))]
 pub(crate) const STATUS_UNAUTHORIZED: u16 = 401;
+
+/// HTTP status of an account that cannot pay for the request.
+pub(crate) const STATUS_PAYMENT_REQUIRED: u16 = 402;
 
 /// HTTP status of a credential that may not use the resource. Mapped like
 /// [`STATUS_UNAUTHORIZED`].

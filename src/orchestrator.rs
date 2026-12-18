@@ -12,7 +12,9 @@ use std::sync::Mutex;
 use crate::agent::{Agent, AgentFactory};
 use crate::consensus::{ConsensusConfig, ConsensusEngine};
 use crate::dispatch::{AfterSeat, SeatCollector, SeatDispatcher, SeatJob};
-use crate::error::{ExternalErrorKind, MagiError, ProviderError};
+use crate::error::{
+    ExternalErrorKind, MagiError, ProviderError, STATUS_PAYMENT_REQUIRED, STATUS_UNAUTHORIZED,
+};
 use crate::provider::{
     Completion, CompletionConfig, EndpointId, LlmProvider, ReasoningControl, ReasoningState,
 };
@@ -2944,8 +2946,30 @@ fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> Mo
 }
 
 /// Whether `err` is the endpoint refusing this account.
-fn is_account_refusal(_err: &ProviderError) -> bool {
-    false
+#[deny(clippy::wildcard_enum_match_arm)]
+fn is_account_refusal(err: &ProviderError) -> bool {
+    match err {
+        ProviderError::Auth {
+            status: Some(STATUS_UNAUTHORIZED),
+            ..
+        }
+        | ProviderError::Http {
+            status: STATUS_PAYMENT_REQUIRED,
+            ..
+        } => true,
+        ProviderError::Auth { .. }
+        | ProviderError::Http { .. }
+        | ProviderError::Network { .. }
+        | ProviderError::Timeout { .. }
+        | ProviderError::Process { .. }
+        | ProviderError::NestedSession
+        | ProviderError::ResponseTooLarge { .. }
+        | ProviderError::RetryAbandoned { .. }
+        | ProviderError::External { .. }
+        | ProviderError::ResponseContract { .. }
+        | ProviderError::EmptyCompletion { .. }
+        | ProviderError::NoGeneration { .. } => false,
+    }
 }
 
 /// The one cause known to produce an accepted request that generates nothing.

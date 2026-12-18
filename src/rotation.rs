@@ -771,19 +771,20 @@ impl RotationKind {
     /// run-wide (or vice versa). Calling this instead of hand-rolling the
     /// split keeps that classification in one place.
     pub fn is_mage_local(&self) -> bool {
-        match self {
-            RotationKind::Transport | RotationKind::Timeout | RotationKind::AccountRefused => false,
-            RotationKind::Schema
-            | RotationKind::OversizedResponse
-            | RotationKind::ExternalFailure
-            | RotationKind::EmptyCompletion
-            | RotationKind::ResponseContract => true,
-        }
+        self.scope() == CondemnationScope::Mage
     }
 
     /// How far the condemnation this cause triggers reaches.
     pub fn scope(&self) -> CondemnationScope {
-        CondemnationScope::Mage
+        match self {
+            RotationKind::Transport | RotationKind::Timeout => CondemnationScope::Lineage,
+            RotationKind::AccountRefused => CondemnationScope::Endpoint,
+            RotationKind::Schema
+            | RotationKind::OversizedResponse
+            | RotationKind::ExternalFailure
+            | RotationKind::EmptyCompletion
+            | RotationKind::ResponseContract => CondemnationScope::Mage,
+        }
     }
 }
 
