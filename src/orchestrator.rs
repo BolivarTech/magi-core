@@ -2072,6 +2072,7 @@ pub(crate) async fn dispatch_one_agent(
             // and filed itself among ordinary model failures, which is exactly what B-5 says
             // it must never do.
             let reason = MagiError::Provider(provider_err.clone()).to_string();
+            let account_refused = account_refusal_mark(&agent, &provider_err);
             let defect = crate_defect_of(provider_err, agent.name(), &model);
             return PlainDispatch {
                 result: Err(reason),
@@ -2079,7 +2080,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect,
-                account_refused: None,
+                account_refused,
             };
         }
         Err(_elapsed) => {
@@ -2173,6 +2174,7 @@ pub(crate) async fn dispatch_one_agent(
                 "retry-failed: {}",
                 MagiError::Provider(provider_err.clone())
             );
+            let account_refused = account_refusal_mark(&agent, &provider_err);
             let defect = crate_defect_of(provider_err, agent.name(), &model);
             return PlainDispatch {
                 result: Err(reason),
@@ -2180,7 +2182,7 @@ pub(crate) async fn dispatch_one_agent(
                 failures,
                 records,
                 defect,
-                account_refused: None,
+                account_refused,
             };
         }
         Err(_elapsed) => {
@@ -2222,6 +2224,16 @@ pub(crate) async fn dispatch_one_agent(
                 account_refused: None,
             }
         }
+    }
+}
+
+/// The endpoint `err` refused the account on, when it is an account refusal from a provider
+/// that names its endpoint.
+fn account_refusal_mark(agent: &Agent, err: &ProviderError) -> Option<EndpointId> {
+    if is_account_refusal(err) {
+        agent.provider().endpoint()
+    } else {
+        None
     }
 }
 
