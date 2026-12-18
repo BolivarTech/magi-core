@@ -19,10 +19,10 @@ LL | #[allow(warnings)] fn c() {} // BAD
    | ^^^^^^^^^^^^^^^^^^
 
 error: the safety-net allow must appear once, in `providers::provider_url`
-  --> $DIR/group_allow.rs:11:19
+  --> $DIR/group_allow.rs:11:1
    |
 LL | #[cfg_attr(all(), allow(clippy::disallowed_methods))] fn e() {} // BAD
-   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: the safety-net allow must appear once, in `providers::provider_url`
   --> $DIR/group_allow.rs:12:1
@@ -31,10 +31,16 @@ LL | #[allow(clippy::disallowed_methods, clippy::disallowed_types)] fn g() {} //
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/group_allow.rs:13:1
+   |
+LL | #[cfg_attr(any(), allow(clippy::disallowed_methods))] fn h() {} // BAD: conditional
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
   --> $DIR/group_allow.rs:14:1
    |
 LL | #[expect(clippy::disallowed_methods)] fn x() {} // BAD
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 6 previous errors
+error: aborting due to 7 previous errors
 

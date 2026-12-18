@@ -10,7 +10,7 @@
 #[allow(clippy::needless_return)] fn d() {} // OK
 #[cfg_attr(all(), allow(clippy::disallowed_methods))] fn e() {} // BAD
 #[allow(clippy::disallowed_methods, clippy::disallowed_types)] fn g() {} // BAD
-#[cfg_attr(any(), allow(clippy::disallowed_methods))] fn h() {} // OK
+#[cfg_attr(any(), allow(clippy::disallowed_methods))] fn h() {} // BAD: conditional
 #[expect(clippy::disallowed_methods)] fn x() {} // BAD
 
 mod error {
