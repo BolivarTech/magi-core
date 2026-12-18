@@ -670,10 +670,10 @@ impl fmt::Debug for ProviderError {
 impl ProviderError {
     /// The body of [`ProviderError`]'s `Debug`: one exhaustive match, described on that impl.
     ///
-    /// A private method rather than the trait method itself because the CI redaction check
-    /// reads every `Self::Variant {` it finds inside a trait impl of this type as a construction
-    /// reachable from another crate, and a multi-line match pattern looks like one to it. This
-    /// method constructs nothing; it only destructures.
+    /// A private method so the trait method stays a one-line delegation and the long match reads
+    /// on its own. It constructs nothing; it only destructures, and a pattern is never a
+    /// construction for the lint that guards which variants another crate can obtain
+    /// (`magi_closed_variant_door`).
     fn debug_fields(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Http {

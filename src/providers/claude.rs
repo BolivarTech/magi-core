@@ -20,8 +20,8 @@ const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// LLM provider that communicates with the Claude Messages API via HTTP.
 ///
-/// Uses `reqwest::Client` for connection pooling — a single client is created
-/// at construction time and reused across all requests.
+/// Holds one pooled HTTP client (the crate's `HttpClient`), created at
+/// construction time and reused across all requests.
 ///
 /// Feature-gated behind `claude-api`.
 ///
@@ -163,8 +163,8 @@ impl ClaudeProvider {
     /// Supports model aliases: `"sonnet"`, `"opus"`, `"haiku"`, or any
     /// full model identifier containing `"claude-"`.
     ///
-    /// A `reqwest::Client` is created once and reused for all subsequent
-    /// requests (connection pooling).
+    /// One pooled HTTP client (the crate's `HttpClient`) is created once and
+    /// reused for all subsequent requests.
     ///
     /// # Parameters
     /// - `api_key`: Anthropic API key (e.g., `"sk-ant-api03-..."`).
@@ -1678,7 +1678,7 @@ mod tests {
 
     // -- Client reuse --
 
-    /// reqwest::Client is stored in struct (structural test).
+    /// The `HttpClient` is stored in the struct (structural test).
     #[test]
     fn test_client_is_stored_in_struct() {
         let provider = super::ClaudeProvider::new("key", "sonnet").unwrap();

@@ -61,7 +61,7 @@ const REDIRECTS_NOT_FOLLOWED: &str = "redirects are not followed";
 /// The error the redirect policy hands the HTTP client when it refuses to follow.
 struct RedirectsNotFollowed;
 
-// By hand, like every `Debug` in this module: a derive here is what the redaction check forbids.
+// By hand, like every `Debug` in this module, so that no type here prints through a derive.
 impl fmt::Debug for RedirectsNotFollowed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("RedirectsNotFollowed")

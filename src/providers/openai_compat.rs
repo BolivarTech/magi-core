@@ -416,8 +416,8 @@ pub(crate) fn reasoning_field(
 /// LLM provider for any endpoint that speaks the OpenAI Chat Completions wire
 /// format.
 ///
-/// Uses `reqwest::Client` for connection pooling — a single client is created
-/// at construction time and reused across all requests.
+/// Holds one pooled HTTP client (the crate's `HttpClient`), created at
+/// construction time and reused across all requests.
 ///
 /// Feature-gated behind `openai-compat`.
 ///
