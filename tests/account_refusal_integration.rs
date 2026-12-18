@@ -1221,3 +1221,80 @@ async fn two_refused_keys_on_one_host_name_the_origin_once_and_never_a_key() {
         other => panic!("expected AccountRefused, got {other:?}"),
     }
 }
+
+/// What a serial run without a quorum looks like from outside, reduced to what both dispatch
+/// paths must agree on.
+#[derive(Debug, PartialEq)]
+struct SkipOutcome {
+    /// Requests sent by Caspar, Melchior and Balthasar, in that order.
+    calls: (usize, usize, usize),
+    /// The error variant, by name.
+    variant: &'static str,
+    /// The seats never dispatched.
+    not_dispatched: BTreeSet<AgentName>,
+    /// The seats with a cause.
+    failed: BTreeSet<AgentName>,
+    /// Whether Melchior's cause says it was not attempted.
+    melchior_not_attempted: bool,
+}
+
+/// Serial, with the crate's default `min_agents` of 2: Caspar's primary on A answers `first`; Melchior's primary is the
+/// model `"big"` on A and would answer; Balthasar is on B. With `pool` the run takes the
+/// rotating path, its only candidate also `"big"` on A, so nothing off A can rescue Melchior;
+/// without it the run takes the non-rotating path.
+async fn skip_outcome(first: Beh, pool: bool) -> SkipOutcome {
+    let c = on(A, "big", vec![first]);
+    let m = on(A, "big", vec![Beh::Ok]);
+    let b = on(B, "b-b", vec![Beh::Ok]);
+    let mut builder = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(AgentName::Caspar, c.clone(), Lineage::new("deepseek"))
+        .with_agent(AgentName::Melchior, m.clone(), Lineage::new("alibaba"))
+        .with_agent(AgentName::Balthasar, b.clone(), Lineage::new("moonshot"))
+        .with_dispatch_mode(serial());
+    if pool {
+        builder = builder.with_fallback_pool(
+            FallbackPool::builder()
+                .push(on(A, "big", vec![Beh::Ok]), Lineage::new("zhipu"))
+                .max_rotations(2)
+                .build(),
+        );
+    }
+    let err = builder
+        .build()
+        .unwrap()
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    let (variant, partial) = match err {
+        MagiError::AccountRefused { partial, .. } => ("AccountRefused", partial),
+        MagiError::InsufficientAgents { partial, .. } => ("InsufficientAgents", partial),
+        other => panic!("unexpected error {other:?}"),
+    };
+    SkipOutcome {
+        calls: (c.calls(), m.calls(), b.calls()),
+        variant,
+        not_dispatched: partial.not_dispatched.clone(),
+        failed: partial.causes.keys().copied().collect(),
+        melchior_not_attempted: partial
+            .causes
+            .get(&AgentName::Melchior)
+            .is_some_and(|cause| cause.contains("not attempted")),
+    }
+}
+
+/// The two dispatch paths keep "this endpoint refused the account" and "this model rejected the
+/// request size" in two places: the non-rotating collector and the rotation registry. The same
+/// run through both must skip the same seat, send the same requests and end in the same error.
+#[tokio::test(start_paused = true)]
+async fn both_dispatch_paths_skip_the_same_seats_for_a_refusal_and_a_rejection() {
+    for (label, first) in [
+        ("402", Beh::PaymentRequired),
+        ("context length", Beh::ContextLengthExceeded),
+    ] {
+        let plain = skip_outcome(first.clone(), false).await;
+        let rotating = skip_outcome(first, true).await;
+        assert_eq!(plain, rotating, "{label}");
+        assert_eq!(plain.calls, (1, 0, 0), "{label}");
+        assert!(plain.melchior_not_attempted, "{label}: {plain:?}");
+    }
+}
