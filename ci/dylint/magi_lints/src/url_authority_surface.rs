@@ -180,8 +180,34 @@ fn mentions_url_type_inner<'tcx>(
         }
         opaque_projections(cx, inner, seen)
             .into_iter()
+            .chain(outside_fields(cx, inner, seen))
             .any(|projected| mentions_url_type_inner(cx, projected, seen))
     })
+}
+
+/// For a struct, enum or union of the linted crate declared outside `provider_url` and seen for
+/// the first time, the types of all its fields; empty otherwise. A type declared inside the
+/// module is not entered: the field clause already watches its fields, and a private field there
+/// is how the module keeps the URL to itself.
+fn outside_fields<'tcx>(
+    cx: &LateContext<'tcx>,
+    ty: Ty<'tcx>,
+    seen: &mut FxHashSet<DefId>,
+) -> Vec<Ty<'tcx>> {
+    let ty::Adt(adt, args) = *ty.kind() else {
+        return Vec::new();
+    };
+    let Some(local) = adt.did().as_local() else {
+        return Vec::new();
+    };
+    if starts_with(&local_path(cx, local), &segments(PROVIDER_URL_MODULE))
+        || !seen.insert(adt.did())
+    {
+        return Vec::new();
+    }
+    adt.all_fields()
+        .map(|field| field.ty(cx.tcx, args).skip_norm_wip())
+        .collect()
 }
 
 /// True when `ty` is one of the URL-carrying `reqwest` types.
