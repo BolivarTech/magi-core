@@ -92,15 +92,22 @@ pub struct SerialOrder {
 
 impl SerialOrder {
     /// Builds an order from the three seats.
-    pub fn new(_order: [AgentName; 3]) -> Result<SerialOrder, MagiError> {
-        Ok(SerialOrder::default())
+    pub fn new(order: [AgentName; 3]) -> Result<SerialOrder, MagiError> {
+        for (index, seat) in order.iter().enumerate() {
+            if order[..index].contains(seat) {
+                return Err(MagiError::InvalidInput {
+                    reason: format!("serial order names {} more than once", seat.display_name()),
+                });
+            }
+        }
+        Ok(Self { seats: order })
     }
 }
 
 impl Default for SerialOrder {
     fn default() -> Self {
         Self {
-            seats: [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar],
+            seats: [AgentName::Caspar, AgentName::Melchior, AgentName::Balthasar],
         }
     }
 }
@@ -764,7 +771,8 @@ impl MagiBuilder {
     }
 
     /// Sets how the seats are dispatched.
-    pub fn with_dispatch_mode(self, _mode: DispatchMode) -> Self {
+    pub fn with_dispatch_mode(mut self, mode: DispatchMode) -> Self {
+        self.config.dispatch = mode;
         self
     }
 
