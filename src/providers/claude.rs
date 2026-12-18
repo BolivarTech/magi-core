@@ -4,8 +4,8 @@
 
 use crate::error::{ProviderError, ResponseContractCause, STATUS_FORBIDDEN, STATUS_UNAUTHORIZED};
 use crate::provider::{
-    Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, FinishReason,
-    LlmProvider, ReasoningControl, ReasoningState, resolve_claude_alias,
+    Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, EndpointId,
+    FinishReason, LlmProvider, ReasoningControl, ReasoningState, resolve_claude_alias,
 };
 use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,8 @@ pub struct ClaudeProvider {
     /// type rather than a `&str`: it is what gives this provider the bounded body readers, and a
     /// rule that holds "except here" is a rule someone eventually applies wrong.
     endpoint: ProviderUrl,
+    /// The identity [`LlmProvider::endpoint`] reports, computed once from `endpoint` and `api_key`.
+    endpoint_id: EndpointId,
     api_key: String,
     model: String,
 }
@@ -193,10 +195,14 @@ impl ClaudeProvider {
     ) -> Result<Self, ProviderError> {
         let model_id = resolve_claude_alias(&model.into())?;
         let client = build_client(timeout)?;
+        let endpoint = ProviderUrl::parse(API_BASE_URL)?;
+        let api_key = api_key.into();
+        let endpoint_id = endpoint.endpoint_id(Some(&api_key));
         Ok(Self {
             client,
-            endpoint: ProviderUrl::parse(API_BASE_URL)?,
-            api_key: api_key.into(),
+            endpoint,
+            endpoint_id,
+            api_key,
             model: model_id,
         })
     }
@@ -642,11 +648,45 @@ impl LlmProvider for ClaudeProvider {
     fn model(&self) -> &str {
         &self.model
     }
+
+    fn endpoint(&self) -> Option<EndpointId> {
+        Some(self.endpoint_id.clone())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     // -- Construction and accessors --
+
+    #[test]
+    fn claude_reports_its_base_url_as_endpoint() {
+        use crate::provider::LlmProvider;
+        let p = super::ClaudeProvider::new("k", "opus").unwrap();
+        assert_eq!(
+            p.endpoint().unwrap().to_string(),
+            "https://api.anthropic.com:443"
+        );
+    }
+
+    #[test]
+    fn claude_endpoint_depends_on_its_api_key() {
+        use crate::provider::LlmProvider;
+        let a = super::ClaudeProvider::new("sk-a", "opus")
+            .unwrap()
+            .endpoint()
+            .unwrap();
+        let b = super::ClaudeProvider::new("sk-b", "opus")
+            .unwrap()
+            .endpoint()
+            .unwrap();
+        let a2 = super::ClaudeProvider::new("sk-a", "opus")
+            .unwrap()
+            .endpoint()
+            .unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a, a2);
+        assert_eq!(a.to_string(), b.to_string());
+    }
 
     /// ClaudeProvider::new creates provider with api_key and model.
     #[test]
@@ -1644,11 +1684,14 @@ mod tests {
             while matches!(s.read(&mut sink), Ok(k) if k > 0) {}
             String::from_utf8_lossy(&head).into_owned()
         });
+        let endpoint =
+            ProviderUrl::parse(&format!("http://{origin_addr}/v1/messages")).expect("url");
+        let api_key = "sk-ant-NEVER-FORWARDED".to_string();
         let provider = super::ClaudeProvider {
             client: build_client(std::time::Duration::from_secs(5)).expect("client"),
-            endpoint: ProviderUrl::parse(&format!("http://{origin_addr}/v1/messages"))
-                .expect("url"),
-            api_key: "sk-ant-NEVER-FORWARDED".to_string(),
+            endpoint_id: endpoint.endpoint_id(Some(&api_key)),
+            endpoint,
+            api_key,
             model: "claude-sonnet-4-6".to_string(),
         };
         let err = provider

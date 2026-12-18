@@ -45,7 +45,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 
 use crate::error::{ProviderError, ResponseContractCause};
-use crate::provider::{Completion, CompletionConfig, DEFAULT_CLIENT_TIMEOUT, LlmProvider};
+use crate::provider::{
+    Completion, CompletionConfig, DEFAULT_CLIENT_TIMEOUT, EndpointId, LlmProvider,
+};
 use crate::providers::ollama_wire::{NativeMessage, NativeRequest, NativeResponse, native_error};
 use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use crate::rotation::ProviderProbe;
@@ -56,6 +58,8 @@ pub struct OllamaProvider {
     /// The URL authority — never a `String`, so a reverse proxy's credentials in front of Ollama
     /// cannot leak through `Debug` or an error message.
     base_url: ProviderUrl,
+    /// The identity `endpoint()` reports, computed once from `base_url`.
+    endpoint_id: EndpointId,
     client: HttpClient,
     /// The model tag, passed through unchanged. Held here since `4.0.0`; before that it lived
     /// inside the wrapped OpenAI-compatible provider, which no longer exists.
@@ -174,8 +178,10 @@ impl OllamaProvider {
             given
         };
         let client = build_client(timeout)?;
+        let endpoint_id = base.endpoint_id(None);
         Ok(Self {
             base_url: base,
+            endpoint_id,
             client,
             model: model.into(),
         })
@@ -325,6 +331,10 @@ impl LlmProvider for OllamaProvider {
     fn model(&self) -> &str {
         self.model.as_str()
     }
+
+    fn endpoint(&self) -> Option<EndpointId> {
+        Some(self.endpoint_id.clone())
+    }
 }
 
 #[async_trait]
@@ -393,6 +403,12 @@ impl ProviderProbe for OllamaProvider {
 #[cfg(all(test, feature = "ollama"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_reports_its_base_url_as_endpoint() {
+        let p = OllamaProvider::new("http://LOCALHOST:11434/v1", "m").unwrap();
+        assert_eq!(p.endpoint().unwrap().to_string(), "http://localhost:11434");
+    }
 
     /// Every spelling a user might reasonably pass lands on the SAME pair of endpoints.
     ///

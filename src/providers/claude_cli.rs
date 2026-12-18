@@ -1489,6 +1489,15 @@ mod tests {
         });
     }
 
+    #[test]
+    #[serial]
+    fn claude_cli_reports_no_endpoint() {
+        without_claudecode(|| {
+            let provider = ClaudeCliProvider::new("sonnet").unwrap();
+            assert_eq!(provider.endpoint(), None);
+        });
+    }
+
     /// new("opus") maps to "claude-opus-4-7".
     #[test]
     #[serial]

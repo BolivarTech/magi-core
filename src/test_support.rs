@@ -19,7 +19,9 @@ use async_trait::async_trait;
 use crate::agent::CURRENT_AGENT_IDENTITY;
 use crate::error::{ExternalErrorKind, ProviderError};
 use crate::orchestrator::{DispatchMode, Magi, MagiBuilder};
-use crate::provider::{Completion, CompletionConfig, LlmProvider};
+use crate::provider::{
+    Completion, CompletionConfig, CredentialFingerprint, EndpointId, LlmProvider,
+};
 use crate::reporting::MagiReport;
 use crate::rotation::{FallbackPool, Lineage, ProviderProbe, RotationKind};
 use crate::schema::AgentName;
@@ -649,6 +651,7 @@ pub struct ScriptProvider {
     model: String,
     script: Vec<Beh>,
     calls: AtomicUsize,
+    endpoint: Option<EndpointId>,
 }
 
 impl ScriptProvider {
@@ -661,6 +664,47 @@ impl ScriptProvider {
             model: model.into(),
             script,
             calls: AtomicUsize::new(0),
+            endpoint: None,
+        })
+    }
+
+    /// Like [`ScriptProvider::new`], reporting the given origin, with no credential, as its
+    /// endpoint.
+    pub fn with_endpoint(
+        model: &str,
+        script: Vec<Beh>,
+        scheme: &str,
+        host: &str,
+        port: u16,
+    ) -> Arc<Self> {
+        Self::reporting(model, script, EndpointId::new(scheme, host, port, None))
+    }
+
+    /// Like [`ScriptProvider::with_endpoint`], with `credential` sent as a header.
+    pub fn with_keyed_endpoint(
+        model: &str,
+        script: Vec<Beh>,
+        scheme: &str,
+        host: &str,
+        port: u16,
+        credential: &str,
+    ) -> Arc<Self> {
+        let fingerprint = CredentialFingerprint::from_parts(Some(credential), "", None);
+        Self::reporting(
+            model,
+            script,
+            EndpointId::new(scheme, host, port, fingerprint),
+        )
+    }
+
+    /// Builds a scripted provider that reports `endpoint`.
+    fn reporting(model: &str, script: Vec<Beh>, endpoint: EndpointId) -> Arc<Self> {
+        Arc::new(Self {
+            name: format!("mock-{model}"),
+            model: model.into(),
+            script,
+            calls: AtomicUsize::new(0),
+            endpoint: Some(endpoint),
         })
     }
 
@@ -769,6 +813,9 @@ impl LlmProvider for ScriptProvider {
     }
     fn model(&self) -> &str {
         &self.model
+    }
+    fn endpoint(&self) -> Option<EndpointId> {
+        self.endpoint.clone()
     }
 }
 

@@ -17,8 +17,8 @@
 
 use crate::error::{ProviderError, ResponseContractCause, STATUS_FORBIDDEN, STATUS_UNAUTHORIZED};
 use crate::provider::{
-    Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, FinishReason,
-    ReasoningControl, ReasoningState,
+    Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, EndpointId,
+    FinishReason, ReasoningControl, ReasoningState,
 };
 use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use serde::{Deserialize, Serialize};
@@ -452,6 +452,8 @@ pub struct OpenAiCompatibleProvider {
     /// The URL authority. **Never a `String`**: a secret must not be storable as plain text, so
     /// that no future `derive(Debug)`, `format!` or log statement can print it.
     base_url: ProviderUrl,
+    /// The identity `endpoint()` reports, computed once from `base_url` and the bearer.
+    endpoint_id: EndpointId,
     model: String,
     api_key: Option<String>,
     /// Which field name carries the generation cap on the wire. The one place that puts it on
@@ -622,9 +624,11 @@ impl OpenAiCompatibleProvider {
         timeout: Duration,
     ) -> Result<Self, ProviderError> {
         let client = build_client(timeout)?;
+        let endpoint_id = base_url.endpoint_id(api_key.as_deref());
         Ok(Self {
             client,
             base_url,
+            endpoint_id,
             model: model.into(),
             api_key,
             dialect,
@@ -856,11 +860,47 @@ impl LlmProvider for OpenAiCompatibleProvider {
     fn model(&self) -> &str {
         &self.model
     }
+
+    fn endpoint(&self) -> Option<EndpointId> {
+        Some(self.endpoint_id.clone())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openai_compat_reports_its_base_url_as_endpoint() {
+        let p = OpenAiCompatibleProvider::with_dialect(
+            "http://LOCALHOST:11434/v1",
+            "m",
+            None,
+            Dialect::MaxTokens,
+            DEFAULT_CLIENT_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(p.endpoint().unwrap().to_string(), "http://localhost:11434");
+    }
+
+    #[test]
+    fn openai_compat_endpoint_depends_on_its_bearer() {
+        let mk = |k: Option<&str>| {
+            OpenAiCompatibleProvider::with_dialect(
+                "https://h/v1",
+                "m",
+                k.map(str::to_string),
+                Dialect::MaxTokens,
+                DEFAULT_CLIENT_TIMEOUT,
+            )
+            .unwrap()
+            .endpoint()
+            .unwrap()
+        };
+        assert_ne!(mk(Some("sk-a")), mk(Some("sk-b")));
+        assert_ne!(mk(Some("sk-a")), mk(None));
+        assert_eq!(mk(Some("sk-a")), mk(Some("sk-a")));
+    }
 
     /// `chars` and `text` cannot disagree on this wire either.
     ///

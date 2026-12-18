@@ -44,6 +44,7 @@ use std::time::Duration;
 use crate::error::MAX_ERROR_BODY_PREFIX_BYTES;
 use crate::error::ProviderError;
 use crate::error::ResponseContractCause;
+use crate::provider::{CredentialFingerprint, EndpointId};
 
 /// The HTTP client every provider sends through, built only by [`build_client`].
 ///
@@ -256,6 +257,20 @@ impl ProviderUrl {
             drop(pairs);
         }
         url.to_string()
+    }
+
+    /// The identity of this endpoint: origin plus the fingerprint of every credential sent.
+    pub(crate) fn endpoint_id(&self, header_credential: Option<&str>) -> EndpointId {
+        EndpointId::new(
+            self.inner.scheme(),
+            self.inner.host_str().unwrap_or(""),
+            self.inner.port().unwrap_or(0),
+            CredentialFingerprint::from_parts(
+                header_credential,
+                self.inner.username(),
+                self.inner.password(),
+            ),
+        )
     }
 
     /// Appends path segments, **preserving query and fragment**.
@@ -675,6 +690,133 @@ mod tests {
     use std::time::Duration;
 
     use crate::error::ResponseContractCause;
+    use crate::provider::LlmProvider;
+
+    // -- Endpoint identity: origin plus credential, never path or query --
+
+    fn id(raw: &str) -> EndpointId {
+        ProviderUrl::parse(raw).unwrap().endpoint_id(None)
+    }
+
+    fn keyed(raw: &str, key: &str) -> EndpointId {
+        ProviderUrl::parse(raw).unwrap().endpoint_id(Some(key))
+    }
+
+    #[test]
+    fn endpoint_id_treats_the_default_https_port_as_implicit() {
+        assert_eq!(id("https://h"), id("https://h:443"));
+    }
+
+    #[test]
+    fn endpoint_id_treats_the_default_http_port_as_implicit() {
+        assert_eq!(id("http://h"), id("http://h:80"));
+    }
+
+    #[test]
+    fn endpoint_id_ignores_scheme_and_host_case() {
+        assert_eq!(id("HTTPS://Api.Example.COM"), id("https://api.example.com"));
+    }
+
+    #[test]
+    fn endpoint_id_drops_path_query_and_trailing_slash() {
+        assert_eq!(id("https://h/v1/?key=a"), id("https://h/v2"));
+    }
+
+    // Userinfo is a credential (reqwest sends it as Authorization): it enters
+    // the fingerprint, so it separates identities, and it never reaches the displayed origin.
+    #[test]
+    fn endpoint_id_userinfo_is_a_credential_not_part_of_the_origin() {
+        assert_ne!(id("https://u:p@h"), id("https://h"));
+        assert_ne!(id("https://u:p@h"), id("https://u:q@h"));
+        assert_eq!(id("https://u:p@h").to_string(), id("https://h").to_string());
+    }
+
+    #[test]
+    fn two_keys_on_one_origin_are_two_endpoints() {
+        assert_ne!(
+            keyed("https://h", "sk-expired"),
+            keyed("https://h", "sk-valid")
+        );
+        assert_ne!(keyed("https://h", "sk-valid"), id("https://h"));
+    }
+
+    #[test]
+    fn the_same_key_on_the_same_origin_is_one_endpoint() {
+        assert_eq!(
+            keyed("https://h/v1", "sk-valid"),
+            keyed("HTTPS://H:443/v2", "sk-valid")
+        );
+    }
+
+    #[test]
+    fn the_header_credential_and_the_userinfo_both_count() {
+        assert_ne!(keyed("https://u:p@h", "sk-k"), keyed("https://h", "sk-k"));
+        assert_ne!(keyed("https://u:p@h", "sk-k"), id("https://u:p@h"));
+    }
+
+    #[test]
+    fn a_keyed_script_provider_matches_a_real_provider_with_the_same_key() {
+        let stub = crate::test_support::ScriptProvider::with_keyed_endpoint(
+            "m",
+            vec![],
+            "https",
+            "h",
+            443,
+            "sk-k",
+        );
+        assert_eq!(stub.endpoint(), Some(keyed("https://h", "sk-k")));
+    }
+
+    // reqwest::Url already lowercases scheme and host of http/https, so the tests
+    // above cannot see whether EndpointId::new lowercases; this one does.
+    #[test]
+    fn endpoint_id_new_lowercases_scheme_and_host() {
+        assert_eq!(
+            EndpointId::new("HTTPS", "Api.Example.COM", 443, None),
+            EndpointId::new("https", "api.example.com", 443, None)
+        );
+    }
+
+    #[test]
+    fn endpoint_id_distinguishes_the_scheme() {
+        // Same explicit port on both sides, so only the scheme can tell them
+        // apart; with implicit ports (443 vs 80) mutation (f) stayed green.
+        assert_ne!(id("https://h:8080"), id("http://h:8080"));
+    }
+
+    #[test]
+    fn endpoint_id_distinguishes_a_non_default_port() {
+        assert_ne!(id("https://h:8443"), id("https://h"));
+    }
+
+    #[test]
+    fn endpoint_id_keeps_ipv6_brackets_and_explicit_port() {
+        assert_eq!(
+            id("http://[::1]:11434/api").to_string(),
+            "http://[::1]:11434"
+        );
+    }
+
+    #[test]
+    fn endpoint_id_display_never_carries_credentials_path_or_query() {
+        let shown = id("https://USER:PASS@Api.Example.COM/v1/messages?key=SECRET").to_string();
+        assert_eq!(shown, "https://api.example.com:443");
+        for leak in ["USER", "PASS", "SECRET", "v1", "messages", "key"] {
+            assert!(!shown.contains(leak), "{shown} leaks {leak}");
+        }
+    }
+
+    // Neither Display nor the hand-written Debug may carry the key or any
+    // rendering of its fingerprint: two keys on one origin print the same text.
+    #[test]
+    fn never_prints_the_key_or_its_fingerprint() {
+        let a = keyed("https://u:p@h/v1?key=Q", "sk-secret-A");
+        let b = keyed("https://h", "sk-secret-B");
+        assert_eq!(a.to_string(), "https://h:443");
+        assert_eq!(format!("{a:?}"), "EndpointId(\"https://h:443\")");
+        assert_eq!(a.to_string(), b.to_string());
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    }
 
     /// A credential placed in the URL's userinfo and query: no error message may carry it.
     const SECRET: &str = "s3cr3t-NEVER-SHOWN";

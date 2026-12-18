@@ -962,6 +962,89 @@ pub(crate) enum BudgetBearing {
     Unknown,
 }
 
+/// Length in bytes of a credential fingerprint.
+pub(crate) const CREDENTIAL_FINGERPRINT_BYTES: usize = 16;
+
+/// A truncated, domain-separated hash of the credential a provider sends.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct CredentialFingerprint([u8; CREDENTIAL_FINGERPRINT_BYTES]);
+
+impl CredentialFingerprint {
+    /// Fingerprints `material`.
+    #[cfg(any(
+        feature = "claude-api",
+        feature = "openai-compat",
+        feature = "test-utils",
+        test
+    ))]
+    pub(crate) fn of(_material: &[&[u8]]) -> Option<CredentialFingerprint> {
+        None
+    }
+
+    /// Fingerprints a header credential and a URL's userinfo.
+    #[cfg(any(
+        feature = "claude-api",
+        feature = "openai-compat",
+        feature = "test-utils",
+        test
+    ))]
+    pub(crate) fn from_parts(
+        header: Option<&str>,
+        username: &str,
+        password: Option<&str>,
+    ) -> Option<CredentialFingerprint> {
+        Self::of(&[
+            header.unwrap_or("").as_bytes(),
+            username.as_bytes(),
+            password.unwrap_or("").as_bytes(),
+        ])
+    }
+}
+
+/// The identity of the endpoint a provider talks to.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EndpointId {
+    scheme: String,
+    host: String,
+    port: u16,
+    credential: Option<CredentialFingerprint>,
+}
+
+impl EndpointId {
+    /// Builds an identity from parts already validated by the URL parser.
+    #[cfg(any(
+        feature = "claude-api",
+        feature = "openai-compat",
+        feature = "test-utils",
+        test
+    ))]
+    pub(crate) fn new(
+        scheme: &str,
+        host: &str,
+        port: u16,
+        credential: Option<CredentialFingerprint>,
+    ) -> EndpointId {
+        EndpointId {
+            scheme: scheme.to_string(),
+            host: host.to_string(),
+            port,
+            credential,
+        }
+    }
+}
+
+impl std::fmt::Display for EndpointId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}://{}:{}", self.scheme, self.host, self.port)
+    }
+}
+
+impl std::fmt::Debug for EndpointId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EndpointId(\"{self}\")")
+    }
+}
+
 /// Abstraction for LLM backends.
 ///
 /// Any LLM provider (Claude, Gemini, OpenAI, local models) implements this
@@ -1053,6 +1136,11 @@ pub trait LlmProvider: Send + Sync {
 
     /// Returns the model identifier (e.g., "claude-sonnet-4-6").
     fn model(&self) -> &str;
+
+    /// The endpoint this provider talks to, if the crate knows it.
+    fn endpoint(&self) -> Option<EndpointId> {
+        None
+    }
 }
 
 /// Resolves a short Claude model alias to a full model identifier.
@@ -2321,6 +2409,96 @@ mod message_composition_tests {
 
 #[cfg(test)]
 mod tests {
+    // -- The endpoint identity and its credential fingerprint --
+
+    #[test]
+    fn a_fingerprint_needs_some_material() {
+        assert!(CredentialFingerprint::of(&[]).is_none());
+        assert!(CredentialFingerprint::of(&[b"", b""]).is_none());
+        assert!(CredentialFingerprint::from_parts(None, "", None).is_none());
+        assert!(CredentialFingerprint::of(&[b"k"]).is_some());
+    }
+
+    #[test]
+    fn a_fingerprint_is_deterministic_and_keeps_part_boundaries() {
+        assert!(CredentialFingerprint::of(&[b"k"]) == CredentialFingerprint::of(&[b"k"]));
+        assert!(
+            CredentialFingerprint::of(&[b"ab", b"c"]) != CredentialFingerprint::of(&[b"a", b"bc"])
+        );
+        assert!(
+            CredentialFingerprint::from_parts(Some("u"), "", None)
+                != CredentialFingerprint::from_parts(None, "u", None)
+        );
+    }
+
+    #[test]
+    fn a_fingerprint_is_not_a_plain_sha256_of_the_key() {
+        use sha2::{Digest, Sha256};
+        let fp = CredentialFingerprint::of(&[b"sk-k"]).unwrap();
+        let plain = Sha256::digest(b"sk-k");
+        assert_ne!(&fp.0[..], &plain[..CREDENTIAL_FINGERPRINT_BYTES]);
+        assert_eq!(fp.0.len(), CREDENTIAL_FINGERPRINT_BYTES);
+    }
+
+    #[test]
+    fn the_fingerprint_enters_equality_but_not_the_origin() {
+        let k = CredentialFingerprint::of(&[b"k"]);
+        let j = CredentialFingerprint::of(&[b"j"]);
+        assert_ne!(
+            EndpointId::new("https", "h", 443, k),
+            EndpointId::new("https", "h", 443, j)
+        );
+        assert_ne!(
+            EndpointId::new("https", "h", 443, k),
+            EndpointId::new("https", "h", 443, None)
+        );
+        assert_eq!(
+            EndpointId::new("https", "h", 443, k),
+            EndpointId::new("https", "h", 443, k)
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_provider_forwards_the_inner_endpoint() {
+        let inner = crate::test_support::ScriptProvider::with_endpoint(
+            "m",
+            vec![crate::test_support::Beh::Ok],
+            "https",
+            "a.example",
+            443,
+        );
+        let wrapped = RetryProvider::new(inner);
+        assert_eq!(
+            wrapped.endpoint().map(|e| e.to_string()).as_deref(),
+            Some("https://a.example:443")
+        );
+    }
+
+    #[test]
+    fn a_provider_that_does_not_override_endpoint_reports_none() {
+        // A local provider that implements only the three required methods:
+        // `ScriptProvider` overrides `endpoint()` once it gains `with_endpoint`, so it never reached the
+        // default body and mutation (i) stayed green.
+        struct Bare;
+        #[async_trait::async_trait]
+        impl LlmProvider for Bare {
+            async fn complete(
+                &self,
+                _s: &str,
+                _u: &str,
+                _c: &CompletionConfig,
+            ) -> Result<Completion, ProviderError> {
+                Ok("x".to_string().into())
+            }
+            fn name(&self) -> &str {
+                "bare"
+            }
+            fn model(&self) -> &str {
+                "bare"
+            }
+        }
+        assert_eq!(Bare.endpoint(), None);
+    }
 
     #[tokio::test]
     async fn the_retry_wrapper_passes_the_inner_telemetry_through_untouched() {
