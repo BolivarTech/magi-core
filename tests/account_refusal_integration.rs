@@ -1087,3 +1087,81 @@ async fn serial_later_seat_on_a_refused_endpoint_sends_no_request() {
         other => panic!("expected AccountRefused, got {other:?}"),
     }
 }
+
+fn serial() -> DispatchMode {
+    DispatchMode::Serial(SerialOrder::default())
+}
+
+/// Same endpoint: Caspar (first) is refused on A; Melchior (second) is also on A with no candidate off A,
+/// so it fails WITHOUT a request; the quorum becomes unreachable and Balthasar is never dispatched.
+#[allow(clippy::field_reassign_with_default)]
+#[tokio::test]
+async fn serial_refusal_skips_a_later_seat_on_the_same_endpoint_and_cuts() {
+    let mut cc = ConsensusConfig::default();
+    cc.min_agents = 2;
+    let c = on(A, "c-a", vec![Beh::PaymentRequired]);
+    let m = on(A, "m-a", vec![Beh::Ok]);
+    let b = on(B, "b-b", vec![Beh::Ok]);
+    let pool_a = on(A, "pool-a", vec![Beh::Ok]);
+    let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(AgentName::Caspar, c.clone(), Lineage::new("deepseek"))
+        .with_agent(AgentName::Melchior, m.clone(), Lineage::new("alibaba"))
+        .with_agent(AgentName::Balthasar, b.clone(), Lineage::new("moonshot"))
+        .with_fallback_pool(
+            FallbackPool::builder()
+                .push(pool_a.clone(), Lineage::new("zhipu"))
+                .max_rotations(2)
+                .build(),
+        )
+        .with_consensus_config(cc)
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap();
+    let err = magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (c.calls(), m.calls(), b.calls(), pool_a.calls()),
+        (1, 0, 0, 0)
+    );
+    match err {
+        MagiError::AccountRefused {
+            endpoints, partial, ..
+        } => {
+            assert_eq!(endpoints, vec!["https://a.example:443".to_string()]);
+            assert_eq!(
+                partial.not_dispatched,
+                BTreeSet::from([AgentName::Balthasar])
+            );
+            assert_eq!(
+                partial.causes.keys().copied().collect::<BTreeSet<_>>(),
+                BTreeSet::from([AgentName::Melchior, AgentName::Caspar])
+            );
+            assert!(partial.causes[&AgentName::Melchior].contains("already refused this account"));
+        }
+        other => panic!("expected AccountRefused, got {other:?}"),
+    }
+}
+
+/// Another endpoint: the later seats live on another endpoint and are dispatched normally.
+// No consensus config: the crate default
+// `min_agents` is 2 (`consensus.rs:148`), so two verdicts out of three are a quorum and `unwrap()` holds.
+#[tokio::test]
+async fn serial_refusal_does_not_touch_a_later_seat_on_another_endpoint() {
+    let c = on(A, "c-a", vec![Beh::PaymentRequired]);
+    let m = on(B, "m-b", vec![Beh::Ok]);
+    let b = on(B, "b-b", vec![Beh::Ok]);
+    let magi = MagiBuilder::new(on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(AgentName::Caspar, c.clone(), Lineage::new("deepseek"))
+        .with_agent(AgentName::Melchior, m.clone(), Lineage::new("alibaba"))
+        .with_agent(AgentName::Balthasar, b.clone(), Lineage::new("moonshot"))
+        .with_fallback_pool(FallbackPool::builder().build())
+        .with_dispatch_mode(serial())
+        .build()
+        .unwrap();
+    let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
+    assert_eq!((m.calls(), b.calls()), (1, 1));
+    assert!(report.failed_agents.contains_key(&AgentName::Caspar));
+    assert!(report.rotations[&AgentName::Caspar].chain.is_empty());
+}
