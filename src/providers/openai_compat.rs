@@ -23,6 +23,7 @@ use crate::provider::{
 use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 /// HTTP request body for the OpenAI Chat Completions endpoint
@@ -482,6 +483,8 @@ pub struct OpenAiCompatibleProvider {
     /// `None` — the default — puts nothing on the wire for any [`ReasoningControl`], byte-
     /// identical to `4.0.0`. Set with [`Self::with_reasoning_spelling`].
     reasoning_spelling: Option<ReasoningSpelling>,
+    /// The output ceiling declared with `with_output_ceiling`, if any.
+    output_ceiling: Option<NonZeroU32>,
 }
 
 impl fmt::Debug for OpenAiCompatibleProvider {
@@ -651,6 +654,7 @@ impl OpenAiCompatibleProvider {
             api_key,
             dialect,
             reasoning_spelling: None,
+            output_ceiling: None,
         })
     }
 
@@ -691,6 +695,12 @@ impl OpenAiCompatibleProvider {
     /// ```
     pub fn with_reasoning_spelling(mut self, spelling: ReasoningSpelling) -> Self {
         self.reasoning_spelling = Some(spelling);
+        self
+    }
+
+    /// Declares the output ceiling of the model this provider serves.
+    pub fn with_output_ceiling(mut self, ceiling: NonZeroU32) -> Self {
+        self.output_ceiling = Some(ceiling);
         self
     }
 
@@ -882,11 +892,53 @@ impl LlmProvider for OpenAiCompatibleProvider {
     fn endpoint(&self) -> Option<EndpointId> {
         Some(self.endpoint_id.clone())
     }
+
+    fn output_ceiling(&self) -> Option<u32> {
+        self.output_ceiling.map(NonZeroU32::get)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openai_compat_provider_reports_its_declared_output_ceiling() {
+        let p = OpenAiCompatibleProvider::with_dialect(
+            "https://api.example.com/v1",
+            "m",
+            None,
+            Dialect::MaxTokens,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(p.output_ceiling(), None);
+        assert_eq!(
+            p.with_output_ceiling(NonZeroU32::new(16_384).unwrap())
+                .output_ceiling(),
+            Some(16_384)
+        );
+    }
+
+    /// The provider never trims on its own: the orchestrator is the one place that applies the ceiling, so
+    /// a consumer calling `complete` directly gets exactly what it asked for, as in 4.2.0.
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn a_declared_ceiling_never_rewrites_the_body_inside_the_provider() {
+        let p = OpenAiCompatibleProvider::with_dialect(
+            "https://api.example.com/v1",
+            "m",
+            None,
+            Dialect::MaxTokens,
+            Duration::from_secs(30),
+        )
+        .unwrap()
+        .with_output_ceiling(NonZeroU32::new(16_384).unwrap());
+        let mut config = CompletionConfig::default();
+        config.max_tokens = 65_536;
+        let body = serde_json::to_value(p.build_request_body("s", "u", &config)).unwrap();
+        assert_eq!(body["max_tokens"], 65_536);
+    }
 
     #[test]
     fn openai_compat_reports_its_base_url_as_endpoint() {

@@ -10,6 +10,7 @@ use crate::provider::{
 use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 /// Anthropic API base URL.
@@ -47,6 +48,8 @@ pub struct ClaudeProvider {
     endpoint_id: EndpointId,
     api_key: String,
     model: String,
+    /// The output ceiling declared with `with_output_ceiling`, if any.
+    output_ceiling: Option<NonZeroU32>,
 }
 
 impl fmt::Debug for ClaudeProvider {
@@ -204,7 +207,14 @@ impl ClaudeProvider {
             endpoint_id,
             api_key,
             model: model_id,
+            output_ceiling: None,
         })
+    }
+
+    /// Declares the output ceiling of the model this provider serves.
+    pub fn with_output_ceiling(mut self, ceiling: NonZeroU32) -> Self {
+        self.output_ceiling = Some(ceiling);
+        self
     }
 
     /// Returns the provider name.
@@ -652,11 +662,26 @@ impl LlmProvider for ClaudeProvider {
     fn endpoint(&self) -> Option<EndpointId> {
         Some(self.endpoint_id.clone())
     }
+
+    fn output_ceiling(&self) -> Option<u32> {
+        self.output_ceiling.map(NonZeroU32::get)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     // -- Construction and accessors --
+
+    #[test]
+    fn claude_provider_reports_its_declared_output_ceiling() {
+        use super::ClaudeProvider;
+        use crate::provider::LlmProvider;
+        use std::num::NonZeroU32;
+        let p = ClaudeProvider::new("sk-test", "claude-sonnet-4-6").unwrap();
+        assert_eq!(p.output_ceiling(), None, "no ceiling unless declared");
+        let p = p.with_output_ceiling(NonZeroU32::new(64_000).unwrap());
+        assert_eq!(p.output_ceiling(), Some(64_000));
+    }
 
     #[test]
     fn claude_reports_its_base_url_as_endpoint() {
@@ -1693,6 +1718,7 @@ mod tests {
             endpoint,
             api_key,
             model: "claude-sonnet-4-6".to_string(),
+            output_ceiling: None,
         };
         let err = provider
             .complete("sys", "usr", &CompletionConfig::default())

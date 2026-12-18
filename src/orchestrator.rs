@@ -2051,6 +2051,7 @@ pub(crate) async fn dispatch_one_agent(
     // Attribution is STRUCTURAL here: the model is the one whose provider actually ran,
     // so a failure can never be credited to a model that had not executed yet (E23c).
     let model = agent.provider_model().to_string();
+    let config = effective_config(agent.provider().as_ref(), &config);
     let mut failures: Vec<ExtractionFailure> = Vec::new();
     let mut records: Vec<CompletionRecord> = Vec::new();
     // First attempt.
@@ -2922,6 +2923,11 @@ enum ModelOutcome {
 const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
     "not attempted: the endpoint already refused this account";
 
+/// The completion parameters to send to `provider`.
+fn effective_config(_provider: &dyn LlmProvider, config: &CompletionConfig) -> CompletionConfig {
+    config.clone()
+}
+
 /// Runs ONE model attempt against `provider` with this agent's identity/prompt,
 /// including the single corrective schema retry (same model). Sets `*was_retried`
 /// if the corrective retry fired. Never rotates — the caller decides that from the
@@ -2941,6 +2947,7 @@ async fn attempt_model(
 ) -> ModelOutcome {
     // Read once: the endpoint a provider reports is constant for its whole life.
     let endpoint = provider.endpoint();
+    let config = &effective_config(provider.as_ref(), config);
     // First attempt.
     let first =
         tokio::time::timeout(timeout, agent.execute_with(provider, user_prompt, config)).await;
@@ -4385,6 +4392,41 @@ pub(crate) use self::tests::EventLog;
 #[cfg(test)]
 mod tests {
     use crate::provider::{FinishReason, ReasoningState};
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn effective_config_takes_the_smaller_of_max_tokens_and_the_ceiling() {
+        let mut config = CompletionConfig::default();
+        config.max_tokens = 65_536;
+        let low = crate::test_support::ScriptProvider::with_ceiling("m", vec![], 16_384);
+        assert_eq!(effective_config(low.as_ref(), &config).max_tokens, 16_384);
+        let none = crate::test_support::ScriptProvider::new("m", vec![]);
+        assert_eq!(effective_config(none.as_ref(), &config).max_tokens, 65_536);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn a_ceiling_above_max_tokens_never_raises_the_cap() {
+        let mut config = CompletionConfig::default();
+        config.max_tokens = 8_192;
+        let high = crate::test_support::ScriptProvider::with_ceiling("m", vec![], 131_072);
+        assert_eq!(effective_config(high.as_ref(), &config).max_tokens, 8_192);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn effective_config_changes_nothing_but_max_tokens() {
+        let mut config = CompletionConfig::default();
+        config.max_tokens = 65_536;
+        config.temperature = 0.3;
+        config.reasoning_trace = true;
+        let p = crate::test_support::ScriptProvider::with_ceiling("m", vec![], 1_000);
+        let got = effective_config(p.as_ref(), &config);
+        assert_eq!(
+            (got.temperature, got.reasoning_trace, got.reasoning),
+            (config.temperature, config.reasoning_trace, config.reasoning)
+        );
+    }
 
     #[test]
     fn preflight_pacing_follows_the_mode() {

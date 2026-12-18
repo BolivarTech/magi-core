@@ -1264,6 +1264,11 @@ pub trait LlmProvider: Send + Sync {
     fn endpoint(&self) -> Option<EndpointId> {
         None
     }
+
+    /// The output ceiling of the model this provider serves, in tokens, if declared.
+    fn output_ceiling(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// Resolves a short Claude model alias to a full model identifier.
@@ -2743,6 +2748,19 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_provider_that_does_not_override_output_ceiling_reports_none() {
+        let p = MockProvider::new("mock", "m");
+        assert_eq!(p.output_ceiling(), None);
+    }
+
+    #[test]
+    fn retry_provider_forwards_the_inner_output_ceiling() {
+        let inner = crate::test_support::ScriptProvider::with_ceiling("m", vec![], 16_384);
+        let wrapped = RetryProvider::new(inner as Arc<dyn LlmProvider>);
+        assert_eq!(wrapped.output_ceiling(), Some(16_384));
+    }
 
     // -- Test providers for the retry loop (Task 7) --
 

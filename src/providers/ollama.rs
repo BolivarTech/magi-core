@@ -40,6 +40,7 @@
 //! surfaces a [`ProviderError`]. HTTP-thin, no new dependencies (`reqwest` is
 //! already pulled by the `openai-compat` feature this one enables).
 
+use std::num::NonZeroU32;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -64,6 +65,8 @@ pub struct OllamaProvider {
     /// The model tag, passed through unchanged. Held here since `4.0.0`; before that it lived
     /// inside the wrapped OpenAI-compatible provider, which no longer exists.
     model: String,
+    /// The output ceiling declared with `with_output_ceiling`, if any.
+    output_ceiling: Option<NonZeroU32>,
 }
 
 impl OllamaProvider {
@@ -184,7 +187,14 @@ impl OllamaProvider {
             endpoint_id,
             client,
             model: model.into(),
+            output_ceiling: None,
         })
+    }
+
+    /// Declares the output ceiling of the model this provider serves.
+    pub fn with_output_ceiling(mut self, ceiling: NonZeroU32) -> Self {
+        self.output_ceiling = Some(ceiling);
+        self
     }
 
     /// Extracts the context window from a `/api/show` JSON body. Scans the
@@ -335,6 +345,10 @@ impl LlmProvider for OllamaProvider {
     fn endpoint(&self) -> Option<EndpointId> {
         Some(self.endpoint_id.clone())
     }
+
+    fn output_ceiling(&self) -> Option<u32> {
+        self.output_ceiling.map(NonZeroU32::get)
+    }
 }
 
 #[async_trait]
@@ -403,6 +417,17 @@ impl ProviderProbe for OllamaProvider {
 #[cfg(all(test, feature = "ollama"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_provider_reports_its_declared_output_ceiling() {
+        let p = OllamaProvider::new("http://localhost:11434", "m").unwrap();
+        assert_eq!(p.output_ceiling(), None);
+        assert_eq!(
+            p.with_output_ceiling(NonZeroU32::new(131_072).unwrap())
+                .output_ceiling(),
+            Some(131_072)
+        );
+    }
 
     #[test]
     fn ollama_reports_its_base_url_as_endpoint() {

@@ -652,6 +652,8 @@ pub struct ScriptProvider {
     script: Vec<Beh>,
     calls: AtomicUsize,
     endpoint: Option<EndpointId>,
+    ceiling: Option<u32>,
+    seen_caps: Mutex<Vec<u32>>,
 }
 
 impl ScriptProvider {
@@ -665,6 +667,22 @@ impl ScriptProvider {
             script,
             calls: AtomicUsize::new(0),
             endpoint: None,
+            ceiling: None,
+            seen_caps: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Like [`ScriptProvider::new`], declaring `ceiling` as its output ceiling and reporting no
+    /// endpoint.
+    pub fn with_ceiling(model: &str, script: Vec<Beh>, ceiling: u32) -> Arc<Self> {
+        Arc::new(Self {
+            name: format!("mock-{model}"),
+            model: model.into(),
+            script,
+            calls: AtomicUsize::new(0),
+            endpoint: None,
+            ceiling: Some(ceiling),
+            seen_caps: Mutex::new(Vec::new()),
         })
     }
 
@@ -705,12 +723,22 @@ impl ScriptProvider {
             script,
             calls: AtomicUsize::new(0),
             endpoint: Some(endpoint),
+            ceiling: None,
+            seen_caps: Mutex::new(Vec::new()),
         })
     }
 
     /// Number of `complete` calls this provider received.
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    /// The `max_tokens` of every `complete` call this provider received, in order of arrival.
+    pub fn seen_caps(&self) -> Vec<u32> {
+        self.seen_caps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -723,6 +751,12 @@ impl LlmProvider for ScriptProvider {
         config: &CompletionConfig,
     ) -> Result<Completion, ProviderError> {
         let i = self.calls.fetch_add(1, Ordering::SeqCst);
+        // Recorded before the behaviour resolves, so a failing or panicking attempt is counted
+        // with the cap it was sent with.
+        self.seen_caps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(config.max_tokens);
         let beh = self
             .script
             .get(i)
@@ -816,6 +850,9 @@ impl LlmProvider for ScriptProvider {
     }
     fn endpoint(&self) -> Option<EndpointId> {
         self.endpoint.clone()
+    }
+    fn output_ceiling(&self) -> Option<u32> {
+        self.ceiling
     }
 }
 
