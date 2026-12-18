@@ -266,11 +266,13 @@ impl<'a> SeatDispatcher<'a> {
             Stop::Abort(err) => Err(err),
             Stop::QuorumUnreachable => Ok(collector.quorum_failure().await),
         };
+        // Counted before the drain: `take_partial` may empty the state `succeeded` reads.
+        let succeeded = collector.succeeded();
         let mut partial = collector.take_partial();
         partial.not_dispatched = cut.not_dispatched;
         Err(match failure {
             Err(err) => err.with_partial(partial),
-            Ok(failure) => failure.into_error(collector.succeeded(), self.min_agents, partial),
+            Ok(failure) => failure.into_error(succeeded, self.min_agents, partial),
         })
     }
 
