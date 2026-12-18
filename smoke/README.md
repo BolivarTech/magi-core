@@ -288,7 +288,7 @@ share a run. Naming the cost is better than quietly weakening one of them.
 ### The invalid-key run (`S-AR1`, `account_refused_invalid_key`)
 
 `S-AR1` sends the real vendor a key that cannot be valid and checks what the crate does with the
-refusal. It covers R-10 and scenario S-MS3-02 (the 401 half). The key is the literal
+refusal. It covers the account-refusal classification, for its 401 half. The key is the literal
 `magi-smoke-deliberately-invalid-key`: it is not a secret, it is never read from the
 environment or the configuration, and a vendor that accepted it would show up as an
 `OBSERVED` row, not be hidden. The trio is built against `https://ollama.com/v1`, serially, with
