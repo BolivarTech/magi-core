@@ -353,6 +353,54 @@ mod tests {
         assert!(forbidden_lints("#![forbid(unsafe_code)]\n").is_empty());
     }
 
+    /// The names of the lints this library declares, read from its sources: every `pub MAGI_X,`
+    /// line of a lint declaration, lowercased the way rustc names the lint. Sorted.
+    fn declared_lints() -> Vec<String> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found: Vec<String> = std::fs::read_dir(&src)
+            .expect("the lint library's src/")
+            .map(|entry| entry.expect("an entry of src/").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            .flat_map(|path| {
+                std::fs::read_to_string(&path)
+                    .expect("a source file of the lint library")
+                    .lines()
+                    .map(str::trim)
+                    .filter_map(|line| line.strip_prefix("pub "))
+                    .filter_map(|rest| rest.strip_suffix(','))
+                    .filter(|name| name.starts_with("MAGI_"))
+                    .map(str::to_lowercase)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// magi-core's `forbid` list names exactly the lints this library declares. A lint left out of
+    /// it could be switched off by an `allow` or `expect` anywhere in the crate, the guards included;
+    /// under `forbid` such an attribute is a compile error.
+    #[test]
+    fn magi_core_forbids_exactly_the_lints_this_library_declares() {
+        let lib_rs =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../src/lib.rs"))
+                .expect("magi-core's src/lib.rs");
+        let mut forbidden: Vec<String> = forbidden_lints(&lib_rs)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        forbidden.sort_unstable();
+        let declared = declared_lints();
+        assert!(
+            !declared.is_empty(),
+            "no lint declaration parsed from src/: the declaration changed shape"
+        );
+        assert_eq!(
+            forbidden, declared,
+            "magi-core's forbid(..) list and the lints this library declares differ"
+        );
+    }
+
     /// Every reqwest `major.minor` that a lockfile resolves, sorted and deduplicated.
     fn reqwest_minors(lock: &str) -> Vec<String> {
         let lines: Vec<&str> = lock.lines().map(str::trim).collect();
