@@ -337,3 +337,127 @@ async fn a_plain_400_keeps_the_4_2_0_route() {
     );
     assert_eq!(same_lineage.calls(), 0);
 }
+
+/// Pieces of the server body `Beh::ContextLengthExceeded` carries that no text this crate writes
+/// contains: the token count the server measured and its error type.
+const BODY_MARKERS: [&str; 2] = ["213762", "invalid_request_error"];
+
+fn assert_no_body(text: &str) {
+    for marker in BODY_MARKERS {
+        assert!(!text.contains(marker), "server body leaked: {text}");
+    }
+}
+
+/// The plain path: the rejected seat's cause names the rejection and never the server body, and
+/// neither does the serialized report.
+#[tokio::test]
+async fn a_context_rejection_body_never_reaches_failed_agents_or_the_serialized_report() {
+    let magi = MagiBuilder::new(served_on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            served_on(A, "big", vec![Beh::ContextLengthExceeded]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            served_on(B, "b", vec![Beh::Ok]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            served_on(B, "c", vec![Beh::Ok]),
+            Lineage::new("deepseek"),
+        )
+        .build()
+        .unwrap();
+    let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
+    let cause = &report.failed_agents[&AgentName::Melchior];
+    assert!(
+        cause.contains("context length exceeded (http 400)"),
+        "{cause}"
+    );
+    assert_no_body(cause);
+    assert_no_body(&serde_json::to_string(&report).unwrap());
+}
+
+/// The rotating path: the rotation event's detail names the rejection and never the server body.
+#[tokio::test(start_paused = true)]
+async fn a_context_rejection_body_never_reaches_a_rotation_detail() {
+    let magi = MagiBuilder::new(served_on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            served_on(A, "big", vec![Beh::ContextLengthExceeded]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            served_on(B, "b", vec![Beh::Ok]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            served_on(B, "c", vec![Beh::Ok]),
+            Lineage::new("deepseek"),
+        )
+        .with_fallback_pool(
+            FallbackPool::builder()
+                .push(served_on(B, "spare", vec![Beh::Ok]), Lineage::new("zhipu"))
+                .max_rotations(1)
+                .build(),
+        )
+        .build()
+        .unwrap();
+    let report = magi.analyze(&Mode::CodeReview, "content").await.unwrap();
+    let event = &report.rotations[&AgentName::Melchior].chain[0];
+    assert_eq!(event.kind(), RotationKind::ContextLengthExceeded);
+    assert!(
+        event
+            .detail()
+            .contains("context length exceeded (http 400)"),
+        "{}",
+        event.detail()
+    );
+    assert_no_body(event.detail());
+    assert_no_body(&serde_json::to_string(&report).unwrap());
+}
+
+/// A run that falls under `min_agents` (two of three by default, and two seats fail): the
+/// partial run's cause, and the error's own text, name the rejection and never the server body.
+#[tokio::test]
+async fn a_context_rejection_body_never_reaches_the_partial_run_causes() {
+    let magi = MagiBuilder::new(served_on(B, "d", vec![Beh::Ok]) as Arc<dyn LlmProvider>)
+        .with_agent(
+            AgentName::Melchior,
+            served_on(A, "big", vec![Beh::ContextLengthExceeded]),
+            Lineage::new("alibaba"),
+        )
+        .with_agent(
+            AgentName::Balthasar,
+            served_on(B, "b", vec![Beh::BadRequest]),
+            Lineage::new("moonshot"),
+        )
+        .with_agent(
+            AgentName::Caspar,
+            served_on(B, "c", vec![Beh::Ok]),
+            Lineage::new("deepseek"),
+        )
+        .build()
+        .unwrap();
+    let err = magi
+        .analyze(&Mode::CodeReview, "content")
+        .await
+        .unwrap_err();
+    assert_no_body(&err.to_string());
+    assert_no_body(&format!("{err:?}"));
+    match err {
+        MagiError::InsufficientAgents { partial, .. } => {
+            let cause = &partial.causes[&AgentName::Melchior];
+            assert!(
+                cause.contains("context length exceeded (http 400)"),
+                "{cause}"
+            );
+            assert_no_body(cause);
+        }
+        other => panic!("expected InsufficientAgents, got {other:?}"),
+    }
+}
