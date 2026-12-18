@@ -249,6 +249,26 @@ from a forbidden one, read `status`. To see the server's text, read `message` fr
 message is kept, so the text is not in the report. Anything that searched `failed_agents` for the
 body of a `401` or `403` has to look for `auth error 401` or `auth error 403` instead.
 
+## New: `LlmProvider::endpoint` names the endpoint a provider talks to
+
+**Is.** `LlmProvider` gains `fn endpoint(&self) -> Option<EndpointId>`, with a default body that
+returns `None`. It is additive: an implementation outside this crate does nothing and keeps
+compiling. `ClaudeProvider`, `OpenAiCompatibleProvider` and `OllamaProvider` return `Some`;
+`ClaudeCliProvider` returns `None`, because it has no URL, so with the CLI a `401` or a `402`
+keeps the route it had in 4.2.0.
+
+An `EndpointId` is the origin (scheme, host and port, the default port made explicit) plus the
+credential the provider sends, never the path or the query. Two keys against one host are two
+endpoints; one key on two routes of one host is one. The credential enters as a truncated hash
+that is never shown: `Display` gives `https://api.example.com:443`, and `Debug` the same text
+inside `EndpointId("…")`.
+
+**What you do.** Nothing, unless you implement or wrap `LlmProvider`. An external provider
+cannot return `Some` (there is no public constructor), so leave the default. A wrapper should
+forward the call to the provider it wraps, as `RetryProvider` does; one that does not hides the
+endpoint, and a `401` or `402` behind it keeps the 4.2.0 route. The value is fixed for the life
+of a provider: to rotate a credential, build a new provider.
+
 ## Changed: HTTP providers no longer follow redirects
 
 **Was.** The HTTP clients followed redirects with reqwest's default policy, and a `3xx` that the

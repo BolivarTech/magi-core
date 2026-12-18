@@ -962,10 +962,18 @@ pub(crate) enum BudgetBearing {
     Unknown,
 }
 
-/// Length in bytes of a credential fingerprint.
+/// Length in bytes of a credential fingerprint: the first 16 bytes (128 bits) of a SHA-256.
+///
+/// 128 bits make an accidental collision irrelevant for the handful of endpoints a run sees, and
+/// a truncated hash cannot be turned back into the credential. Not gated, unlike the functions
+/// that compute a fingerprint: it sizes the array [`EndpointId`] carries in every feature set.
 pub(crate) const CREDENTIAL_FINGERPRINT_BYTES: usize = 16;
 
 /// Domain separator hashed before the credential material.
+///
+/// Without it a fingerprint would be a prefix of a plain SHA-256 of the key, which any other
+/// system might also log; with it, a hash of the key found elsewhere cannot be matched against
+/// one of these.
 #[cfg(any(
     feature = "claude-api",
     feature = "openai-compat",
@@ -975,11 +983,25 @@ pub(crate) const CREDENTIAL_FINGERPRINT_BYTES: usize = 16;
 pub(crate) const CREDENTIAL_FINGERPRINT_DOMAIN: &[u8] = b"magi-core/endpoint-credential/v1\0";
 
 /// A truncated, domain-separated hash of the credential a provider sends.
+///
+/// It exists so that two credentials on one origin give two endpoint identities without the
+/// identity holding the credential itself. It has no `Debug` and no `Display`, and its bytes are
+/// private to this module: nothing outside can print or read it, only compare it. No `Hash`
+/// either: every set that holds an identity is ordered, so `Ord` is the one it needs.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CredentialFingerprint([u8; CREDENTIAL_FINGERPRINT_BYTES]);
 
 impl CredentialFingerprint {
-    /// Fingerprints `material`.
+    /// Fingerprints `material`, the parts of a credential in a fixed order.
+    ///
+    /// # Returns
+    /// `None` when every part is empty: an empty credential authenticates nothing, so it counts
+    /// as no credential at all, on purpose. Otherwise the first
+    /// [`CREDENTIAL_FINGERPRINT_BYTES`] bytes of
+    /// `SHA-256(CREDENTIAL_FINGERPRINT_DOMAIN ‖ len(part) ‖ part ‖ …)`, each length as a
+    /// big-endian `u64`, so that `("ab", "c")` and `("a", "bc")` hash differently.
+    ///
+    /// Linear in the total length of `material`.
     #[cfg(any(
         feature = "claude-api",
         feature = "openai-compat",
@@ -1003,7 +1025,21 @@ impl CredentialFingerprint {
         Some(CredentialFingerprint(bytes))
     }
 
-    /// Fingerprints a header credential and a URL's userinfo.
+    /// Fingerprints the credential a provider sends: a header value and a URL's userinfo.
+    ///
+    /// The **only** way from a credential to a fingerprint. Every caller hashes the same three
+    /// parts in the same order (header, user name, password), with an absent part as empty, so
+    /// a test double holding the key `k` and a provider sending the key `k` get the same
+    /// fingerprint. Hashing the key on its own would give a different one, because the length
+    /// prefixes of the empty parts count.
+    ///
+    /// # Parameters
+    /// - `header`: the credential sent in a header (an API key or a bearer token), if any.
+    /// - `username`, `password`: the userinfo of the base URL, which the HTTP client turns into
+    ///   an `Authorization` header when it sends.
+    ///
+    /// # Returns
+    /// `None` when all three are empty, as for [`CredentialFingerprint::of`].
     #[cfg(any(
         feature = "claude-api",
         feature = "openai-compat",
@@ -1023,7 +1059,41 @@ impl CredentialFingerprint {
     }
 }
 
-/// The identity of the endpoint a provider talks to.
+/// The identity of the endpoint a provider talks to: its origin plus the credential it sends.
+///
+/// A provider reports it through `LlmProvider::endpoint`. When an endpoint refuses an account
+/// (HTTP 401 or 402), this crate stops trying every candidate that reports the same identity;
+/// candidates elsewhere stay eligible.
+///
+/// # What is the identity, and what is not
+///
+/// - **The origin**: scheme and host in lower case, and the port, with the scheme's default
+///   made explicit (`https://h` and `https://h:443` are one endpoint).
+/// - **The credential**, as a truncated hash. Two keys against one host are two endpoints, so a
+///   refusal for an exhausted key never takes out a valid one. The hash is never shown.
+/// - **Not the path or the query.** Two routes behind one origin, used with the same
+///   credential, are one endpoint: an account without credit is without credit on both. A
+///   gateway that bills each route to a different account needs a different credential per
+///   route to be told apart.
+/// - **Channels count.** The same key sent as a header and as URL userinfo gives two
+///   identities: this crate cannot know that a userinfo and a bearer are the same credential.
+///
+/// # What it shows
+///
+/// `Display` gives `scheme://host:port` and `Debug` gives `EndpointId("scheme://host:port")`.
+/// Neither shows the user info, the path, the query, the credential or its hash, so two keys on
+/// one host print the same text: the reader learns which door, never which key. `Debug` is
+/// written by hand because a derived one would print the hash.
+///
+/// # Why no `#[non_exhaustive]`, `Hash` or `Serialize`
+///
+/// Every field is private, so code outside the crate can neither build one nor take one apart;
+/// the attribute would add nothing. It has no public constructor either: only a provider of
+/// this crate can report `Some`. Every set that holds one is ordered, so it needs `Ord`, not
+/// `Hash`. Errors carry its text, never the value, so nothing serializes it.
+// The field order is part of the contract: the fingerprint comes LAST, so the derived `Ord`
+// sorts by origin first and identities sharing an origin are adjacent (a sorted list of origins
+// is deduplicated by comparing neighbours).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EndpointId {
     scheme: String,
@@ -1034,6 +1104,9 @@ pub struct EndpointId {
 
 impl EndpointId {
     /// Builds an identity from parts already validated by the URL parser.
+    ///
+    /// Lowercases `scheme` and `host` (ASCII); validates nothing else. Gated like its callers:
+    /// the URL authority, which exists only with an HTTP provider, and the test doubles.
     #[cfg(any(
         feature = "claude-api",
         feature = "openai-compat",
@@ -1055,12 +1128,14 @@ impl EndpointId {
     }
 }
 
+/// `scheme://host:port`, and nothing else.
 impl std::fmt::Display for EndpointId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}://{}:{}", self.scheme, self.host, self.port)
     }
 }
 
+/// `EndpointId("scheme://host:port")`: the same text as `Display`, never the credential hash.
 impl std::fmt::Debug for EndpointId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "EndpointId(\"{self}\")")
@@ -1159,7 +1234,33 @@ pub trait LlmProvider: Send + Sync {
     /// Returns the model identifier (e.g., "claude-sonnet-4-6").
     fn model(&self) -> &str;
 
-    /// The endpoint this provider talks to, if the crate knows it.
+    /// The endpoint this provider talks to, if this crate knows it.
+    ///
+    /// With `Some`, an account refusal (HTTP 401 or 402) seen through this provider condemns
+    /// that endpoint for the rest of the run: no candidate reporting the same identity is tried
+    /// again, and rotation moves to another endpoint. With `None`, the default, those statuses
+    /// keep the route they had in 4.2.0.
+    ///
+    /// The HTTP providers of this crate return `Some` (`ClaudeProvider`,
+    /// `OpenAiCompatibleProvider`, `OllamaProvider`); `ClaudeCliProvider` returns `None`, since
+    /// it has no URL, so with the CLI a 401 or 402 keeps the 4.2.0 route.
+    ///
+    /// # For an implementation outside this crate
+    ///
+    /// Leave the default. There is no public constructor of [`EndpointId`], so an external
+    /// provider cannot return `Some`: it names the shape of a failure, and this crate decides
+    /// the consequence.
+    ///
+    /// # Contract for the implementations in this crate
+    ///
+    /// - **Constant for the life of the provider.** The value is read on every attempt and
+    ///   compared across seats; one that changed after construction would condemn or skip the
+    ///   wrong endpoint. Rotating a credential (a secrets manager, say) means building a new
+    ///   provider; a run already under way keeps the fingerprint of the old one.
+    /// - **Every credential the provider sends enters the fingerprint**: header key, bearer and
+    ///   URL userinfo, and a query credential too if a provider ever authenticates that way (the
+    ///   URL authority's `endpoint_id` then gains a parameter). Leaving one out merges two
+    ///   accounts into one identity, and nothing else would notice.
     fn endpoint(&self) -> Option<EndpointId> {
         None
     }

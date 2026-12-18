@@ -447,6 +447,24 @@ pub(crate) fn reasoning_field(
 /// )
 /// .expect("valid url");
 /// ```
+///
+/// The endpoint identity is the origin, never the path, the query or the key:
+///
+/// ```
+/// use magi_core::provider::{DEFAULT_CLIENT_TIMEOUT, LlmProvider};
+/// use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
+///
+/// let provider = OpenAiCompatibleProvider::with_dialect(
+///     "https://API.Example.com/v1?tenant=a",
+///     "gpt-5",
+///     Some("sk-...".into()),
+///     Dialect::MaxCompletionTokens,
+///     DEFAULT_CLIENT_TIMEOUT,
+/// )
+/// .expect("valid url");
+/// let endpoint = provider.endpoint().expect("an HTTP provider knows its endpoint");
+/// assert_eq!(endpoint.to_string(), "https://api.example.com:443");
+/// ```
 pub struct OpenAiCompatibleProvider {
     client: HttpClient,
     /// The URL authority. **Never a `String`**: a secret must not be storable as plain text, so

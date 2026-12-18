@@ -259,7 +259,17 @@ impl ProviderUrl {
         url.to_string()
     }
 
-    /// The identity of this endpoint: origin plus the fingerprint of every credential sent.
+    /// The identity of this endpoint: the origin plus a fingerprint of every credential sent.
+    ///
+    /// # Parameters
+    /// - `header_credential`: the credential the provider sends in a header (API key or bearer),
+    ///   if any. The userinfo of this URL is added on its own, since the HTTP client sends it as
+    ///   `Authorization`.
+    ///
+    /// # Returns
+    /// The scheme, the host and the port (the scheme's default when none is written), and the
+    /// fingerprint of [`CredentialFingerprint::from_parts`]; the path, the query and the
+    /// credentials themselves are dropped. Computed once per provider, at construction.
     pub(crate) fn endpoint_id(&self, header_credential: Option<&str>) -> EndpointId {
         // `parse` admits only http and https, which always carry a host and a known default
         // port, so neither fallback is reachable. They are not `unwrap`s because this function
