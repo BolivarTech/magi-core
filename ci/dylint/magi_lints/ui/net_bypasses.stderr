@@ -18,5 +18,29 @@ error: the safety-net allow must appear once, in `providers::provider_url`
 LL | #[cfg_attr(not(dylint_lib = "magi_lints"), allow(clippy::disallowed_methods))] fn c() {} // BAD
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 3 previous errors
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:13:1
+   |
+LL | #[cfg_attr(clippy, allow(clippy::disallowed_methods))] fn e() {} // BAD: only clippy-driver sets it
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:14:1
+   |
+LL | #[cfg_attr(feature = "off", allow(clippy::disallowed_types))] fn f() {} // BAD: off in this run
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:15:1
+   |
+LL | #[cfg_attr(any(), cfg_attr(all(), expect(clippy::disallowed_method)))] fn g() {} // BAD: nested
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:16:1
+   |
+LL | #[cfg_attr(clippy, allow(clippy::all))] fn h() {} // BAD: a group that covers the net
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 7 previous errors
 
