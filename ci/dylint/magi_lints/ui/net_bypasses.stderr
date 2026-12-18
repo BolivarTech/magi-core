@@ -1,0 +1,22 @@
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:9:1
+   |
+LL | #[allow(clippy::disallowed_method)] fn a() {} // BAD: the old name of `disallowed_methods`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(magi_single_allow_site)]` on by default
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:10:1
+   |
+LL | #[allow(clippy::disallowed_type)] fn b() {} // BAD: the old name of `disallowed_types`
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the safety-net allow must appear once, in `providers::provider_url`
+  --> $DIR/net_bypasses.rs:11:1
+   |
+LL | #[cfg_attr(not(dylint_lib = "magi_lints"), allow(clippy::disallowed_methods))] fn c() {} // BAD
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 3 previous errors
+
