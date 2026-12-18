@@ -78,3 +78,9 @@ name = "parse_retry_after"
 path = "fuzz_targets/parse_retry_after.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "openai_context_length"
+path = "fuzz_targets/openai_context_length.rs"
+test = false
+doc = false

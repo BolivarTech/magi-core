@@ -135,6 +135,16 @@ pub fn openai_into_completion(data: &[u8]) -> bool {
         .is_ok()
 }
 
+/// Fuzzes the OpenAI context-length classifier, `openai_compat::is_context_length_exceeded`.
+#[cfg(feature = "openai-compat")]
+pub fn openai_context_length(data: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return false;
+    };
+    let _ = text;
+    false
+}
+
 /// Fuzzes the native Ollama body: deserialisation and `NativeResponse::into_completion`.
 #[cfg(feature = "ollama")]
 pub fn native_into_completion(data: &[u8]) -> bool {

@@ -9,6 +9,10 @@
 
 use magi_core::__fuzz;
 
+/// The body the OpenAI API sends with a `400` when the prompt does not fit the context window.
+#[cfg(feature = "openai-compat")]
+const OPENAI_CONTEXT_BODY: &[u8] = br#"{"error":{"message":"This model's maximum context length is 128000 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#;
+
 const SEEDS: [&[u8]; 4] = [
     b"",
     &[0xff, 0xfe, 0x00],
@@ -30,7 +34,10 @@ fn every_fuzz_wrapper_accepts_the_seed_inputs_without_panicking() {
             __fuzz::cli_parse_completion(seed);
         }
         #[cfg(feature = "openai-compat")]
-        __fuzz::openai_into_completion(seed);
+        {
+            __fuzz::openai_into_completion(seed);
+            __fuzz::openai_context_length(seed);
+        }
         #[cfg(feature = "ollama")]
         {
             __fuzz::native_into_completion(seed);
@@ -133,6 +140,13 @@ fn every_fuzz_wrapper_reaches_its_target() {
         !__fuzz::openai_into_completion(NOT_TEXT),
         !__fuzz::openai_into_completion(NOT_JSON),
     );
+    #[cfg(feature = "openai-compat")]
+    check(
+        "openai_context_length",
+        __fuzz::openai_context_length(OPENAI_CONTEXT_BODY),
+        !__fuzz::openai_context_length(NOT_TEXT),
+        !__fuzz::openai_context_length(NOT_JSON),
+    );
     #[cfg(feature = "ollama")]
     {
         check(
@@ -183,9 +197,10 @@ fn every_fuzz_wrapper_calls_its_own_target() {
     const SOURCE: &str = include_str!("../src/__fuzz.rs");
     // Wrapper name -> the call its body must contain (the qualified path of the wrapper table,
     // followed by `(`). Rustdoc names targets without parentheses, so it never matches.
-    const CALLS: [(&str, &str); 2] = [
+    const CALLS: [(&str, &str); 3] = [
         ("cli_parse_envelope", "claude_cli::parse_envelope("),
         ("cli_parse_completion", "claude_cli::parse_completion("),
+        ("openai_context_length", "is_context_length_exceeded("),
     ];
     let mut wrong = Vec::new();
     for (wrapper, own) in CALLS {

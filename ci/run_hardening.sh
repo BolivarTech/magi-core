@@ -48,7 +48,7 @@ CARGO_FUZZ_VERSION="0.13.2"
 # error, so a renamed module would silently drop out of Miri's scope.
 MIRI_MODULES="verdict_markers:: validate:: consensus:: finding_id:: backoff:: schema::"
 # One list of the fuzz targets; `--targets` and the wiring preflight both read it.
-FUZZ_TARGETS="verdict_extract parse_agent_response claude_parse_completion cli_parse_envelope cli_parse_completion openai_into_completion native_into_completion ollama_show_window ollama_tags_digest parse_retry_after"
+FUZZ_TARGETS="verdict_extract parse_agent_response claude_parse_completion cli_parse_envelope cli_parse_completion openai_into_completion native_into_completion ollama_show_window ollama_tags_digest parse_retry_after openai_context_length"
 # File-name prefixes libFuzzer gives to a saved reproducer.
 ARTIFACT_PREFIXES="crash- leak- timeout- oom- slow-unit-"
 ASAN_DLL="clang_rt.asan_dynamic-x86_64.dll"
