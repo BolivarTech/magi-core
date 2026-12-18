@@ -5,8 +5,8 @@
 //! `magi_url_authority_surface`: nothing printable that carries a provider URL leaves
 //! `provider_url`.
 //!
-//! Inside `providers::provider_url` (`crate::PROVIDER_URL_MODULE`, and any module nested in it), for every item visible to the
-//! crate or wider:
+//! Inside `providers::provider_url` (`crate::PROVIDER_URL_MODULE`, and any module nested in it), for every item visible
+//! outside that module (`pub(crate)`, `pub(super)`, or a `pub(in ..)` that names `providers` or a wider module):
 //!
 //! - a function whose declared output mentions a URL-carrying `reqwest` type is reported;
 //! - a function whose declared output is exactly `String`, `&str` or `&'_ str` is reported,
@@ -28,7 +28,7 @@
 use clippy_utils::diagnostics::span_lint;
 use rustc_data_structures::fx::FxHashSet;
 use rustc_hir::attrs::lang_items::LangItem;
-use rustc_hir::def_id::{CRATE_DEF_ID, DefId, LocalDefId};
+use rustc_hir::def_id::{DefId, LocalDefId};
 use rustc_hir::{FieldDef, ImplItem, ImplItemKind, Item, ItemKind, TraitItem, TraitItemKind};
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_middle::ty::{self, AliasTy, GenericArgKind, Ty, Unnormalized};
@@ -138,19 +138,27 @@ fn check_function(cx: &LateContext<'_>, def_id: LocalDefId) {
     }
 }
 
-/// True when `def_id` lives in the watched module (or a module nested in it) and is visible to
-/// the whole crate or wider.
+/// True when `def_id` lives in the watched module (or a module nested in it) and is visible
+/// outside it: from the module that declares `provider_url`. `pub(crate)`, `pub(super)` and
+/// `pub(in ..)` naming that module or a wider one all count; a private item, or one restricted to
+/// `provider_url` or deeper, does not.
+///
+/// Complexity: linear in the nesting depth of the item's module.
 fn is_watched(cx: &LateContext<'_>, def_id: LocalDefId) -> bool {
-    let module = cx.tcx.parent_module_from_def_id(def_id);
-    if !starts_with(
-        &local_path(cx, module.to_local_def_id()),
-        &segments(PROVIDER_URL_MODULE),
-    ) {
+    let watched = segments(PROVIDER_URL_MODULE);
+    let mut module = cx.tcx.parent_module_from_def_id(def_id).to_local_def_id();
+    let mut path = local_path(cx, module);
+    if !starts_with(&path, &watched) {
         return false;
     }
+    while path.len() > watched.len() {
+        module = cx.tcx.parent_module_from_def_id(module).to_local_def_id();
+        path = local_path(cx, module);
+    }
+    let outside = cx.tcx.parent_module_from_def_id(module);
     cx.tcx
         .visibility(def_id)
-        .is_accessible_from(CRATE_DEF_ID.to_def_id(), cx.tcx)
+        .is_accessible_from(outside.to_def_id(), cx.tcx)
 }
 
 /// True when `ty` mentions a URL-carrying type anywhere a value of it could reach.
