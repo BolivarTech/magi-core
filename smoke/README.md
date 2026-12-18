@@ -280,7 +280,8 @@ whatever the last invocation reported.
 
 **Its time cap is derived, and you cannot configure it.** The cap is the crate's own
 `worst_case_per_seat()` for the trio this run builds, times the seats, plus one preflight probe
-per target at the crate's per-probe bound. A cap borrowed from the parallel budgets would cut a
+per target at the crate's per-probe bound, plus the few seconds the harness waits afterwards for
+the proxy's last record. A cap borrowed from the parallel budgets would cut a
 legitimate serial run short and report a `TIMEOUT` that says nothing about the crate. With the
 product defaults this cap runs to hours, not minutes, because it covers every retry and
 rotation a seat may legally spend. A `TIMEOUT` here is never a `PASS`.
