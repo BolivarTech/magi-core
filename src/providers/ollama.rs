@@ -269,9 +269,9 @@ impl LlmProvider for OllamaProvider {
         // silent 401 — and would step outside the type that owns redaction. That guarantee is
         // structural and it is inherited by using the type, not by repeating its code.
         //
-        // `request` also applies `.referer(false)` and maps transport errors with the redacted
-        // url. A hand-built client here would lose all three properties of 3.1.0 at once, and
-        // `ci/check_redaction.sh` would go red for exactly that reason.
+        // The client came from `build_client`, which turns Referer off and refuses every
+        // redirect, and `request` maps transport errors with the redacted url. A hand-built
+        // client here would lose all of those properties at once.
         let response = self
             .base_url
             .request(&self.client, reqwest::Method::POST, &["api", "chat"])

@@ -40,11 +40,33 @@ use std::time::Duration;
 
 use crate::error::MAX_ERROR_BODY_PREFIX_BYTES;
 use crate::error::ProviderError;
+use crate::error::ResponseContractCause;
 
 /// The HTTP client every provider sends through.
 pub(crate) struct HttpClient {
     inner: reqwest::Client,
 }
+
+/// Why a redirect was refused, in the words both refusal paths use.
+const REDIRECTS_NOT_FOLLOWED: &str = "redirects are not followed";
+
+/// The error the redirect policy hands the HTTP client when it refuses to follow.
+struct RedirectsNotFollowed;
+
+// By hand, like every `Debug` in this module: a derive here is what the redaction check forbids.
+impl fmt::Debug for RedirectsNotFollowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RedirectsNotFollowed")
+    }
+}
+
+impl fmt::Display for RedirectsNotFollowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(REDIRECTS_NOT_FOLLOWED)
+    }
+}
+
+impl std::error::Error for RedirectsNotFollowed {}
 
 /// Builds the one HTTP client a provider holds.
 ///
@@ -53,10 +75,67 @@ pub(crate) struct HttpClient {
 pub(crate) fn build_client(timeout: Duration) -> Result<HttpClient, ProviderError> {
     reqwest::Client::builder()
         .timeout(timeout)
+        // Referer OFF. The default puts the ORIGINAL url — query string included — in the
+        // `Referer` header of a redirect, handing a query-authenticated credential to the
+        // target origin, which is exactly the leak this module exists to prevent, and it
+        // survives every other defense because it never touches our own rendering.
+        // An LLM API client has no use for Referer.
         .referer(false)
+        // No redirect is followed, to any destination, same origin included.
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            attempt.error(RedirectsNotFollowed)
+        }))
         .build()
         .map(|inner| HttpClient { inner })
-        .map_err(|e| crate::provider::client_build_error(&e))
+        .map_err(|e| client_build_error(&e))
+}
+
+/// Builds the error for a client that could not be constructed.
+///
+/// Separate from [`to_provider_error`] because no request exists yet — there is no URL to redact
+/// and nothing to compose against.
+fn client_build_error(e: &reqwest::Error) -> ProviderError {
+    ProviderError::Network {
+        message: format!(
+            "failed to build HTTP client: {}",
+            crate::provider::cause_chain(e)
+        ),
+    }
+}
+
+/// Turns a transport failure into this crate's error type.
+///
+/// **This is the only place a transport [`ProviderError`] is built from a client error.** That is
+/// what lets the rule "provider files never construct transport errors" be unconditional — including
+/// for a provider whose URL is a constant with no secret. A conditional rule is one someone applies
+/// wrong.
+fn to_provider_error(op: &str, redacted_url: &str, e: &reqwest::Error) -> ProviderError {
+    let message = crate::provider::compose_transport_message(
+        op,
+        redacted_url,
+        &crate::provider::cause_chain(e),
+    );
+    if e.is_timeout() {
+        ProviderError::Timeout { message }
+    } else if e.is_redirect() {
+        // A redirect-policy failure is NOT a connection failure, and the difference has teeth.
+        // `Network` is the connection class: two of them trip the endpoint-down latch and abort
+        // the whole run, which would blame a reachable endpoint for a misconfigured redirect
+        // chain. It is also not transient — the same request follows the same chain and fails the
+        // same way — so retrying only spends budget.
+        //
+        // It used to borrow the synthetic zero status for three properties — never a real HTTP
+        // status, non-retryable, mage-local — of which only the first came from the zero itself.
+        // With the disguise gone it says what it is, and `Http.status` is left holding only real
+        // statuses. The message still names which of the two causes applied.
+        // Through the constructor, so the bound is the type's and not this call site's. The
+        // message names the operation and the REDACTED endpoint: this is the one case routed
+        // here whose whole diagnostic value is which endpoint refused, and it is why the
+        // variant carries a detail at all.
+        ProviderError::response_contract(ResponseContractCause::RedirectRefused, message)
+    } else {
+        ProviderError::Network { message }
+    }
 }
 
 /// Test-only views of an [`HttpClient`], which deliberately has no `Debug`.
@@ -372,16 +451,25 @@ impl ProviderRequest {
     pub(crate) async fn send(self) -> Result<ProviderResponse, ProviderError> {
         let redacted_url = self.redacted_url;
         match self.inner.send().await {
+            // A 3xx the redirect policy never saw (no `Location`, or a status the client does
+            // not follow) is refused here, before its body is read, exactly like one it saw.
+            Ok(inner) if inner.status().is_redirection() => {
+                let detail = format!("HTTP {}: {REDIRECTS_NOT_FOLLOWED}", inner.status().as_u16());
+                Err(ProviderError::response_contract(
+                    ResponseContractCause::RedirectRefused,
+                    crate::provider::compose_transport_message(
+                        "request failed",
+                        &redacted_url,
+                        &detail,
+                    ),
+                ))
+            }
             Ok(inner) => Ok(ProviderResponse {
                 inner,
                 redacted_url,
             }),
             // One shared mapper: this module does not build the variant either.
-            Err(e) => Err(crate::provider::to_provider_error(
-                "request failed",
-                &redacted_url,
-                &e,
-            )),
+            Err(e) => Err(to_provider_error("request failed", &redacted_url, &e)),
         }
     }
 }
@@ -428,7 +516,7 @@ impl ProviderResponse {
                 Ok(Some(_)) => return Err(ProviderError::ResponseTooLarge { limit: cap }),
                 Ok(None) => break,
                 Err(e) => {
-                    return Err(crate::provider::to_provider_error(
+                    return Err(to_provider_error(
                         "failed to read response body",
                         &self.redacted_url,
                         &e,

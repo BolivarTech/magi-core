@@ -1803,51 +1803,6 @@ pub(crate) fn cause_chain(e: &dyn std::error::Error) -> String {
     parts.join(": ")
 }
 
-/// Builds the error for a client that could not be constructed.
-///
-/// Separate from [`to_provider_error`] because no request exists yet — there is no URL to redact
-/// and nothing to compose against. It lives here, with the other constructors, so that **no
-/// provider file builds a transport variant at all**: that is what lets the CI check be a flat
-/// prohibition instead of a rule with exceptions.
-#[cfg(any(feature = "claude-api", feature = "openai-compat"))]
-pub(crate) fn client_build_error(e: &reqwest::Error) -> ProviderError {
-    ProviderError::Network {
-        message: format!("failed to build HTTP client: {}", cause_chain(e)),
-    }
-}
-
-/// Turns a transport failure into this crate's error type.
-///
-/// **This is the only place a transport [`ProviderError`] is built from a client error.** That is
-/// what lets the rule "provider files never construct transport errors" be unconditional — including
-/// for a provider whose URL is a constant with no secret. A conditional rule is one someone applies
-/// wrong.
-#[cfg(any(feature = "claude-api", feature = "openai-compat"))]
-pub(crate) fn to_provider_error(op: &str, redacted_url: &str, e: &reqwest::Error) -> ProviderError {
-    let message = compose_transport_message(op, redacted_url, &cause_chain(e));
-    if e.is_timeout() {
-        ProviderError::Timeout { message }
-    } else if e.is_redirect() {
-        // A redirect-policy failure is NOT a connection failure, and the difference has teeth.
-        // `Network` is the connection class: two of them trip the endpoint-down latch and abort
-        // the whole run, which would blame a reachable endpoint for a misconfigured redirect
-        // chain. It is also not transient — the same request follows the same chain and fails the
-        // same way — so retrying only spends budget.
-        //
-        // It used to borrow the synthetic zero status for three properties — never a real HTTP
-        // status, non-retryable, mage-local — of which only the first came from the zero itself.
-        // With the disguise gone it says what it is, and `Http.status` is left holding only real
-        // statuses. The message still names which of the two causes applied.
-        // Through the constructor, so the bound is the type's and not this call site's. The
-        // message names the operation and the REDACTED endpoint: this is the one case routed
-        // here whose whole diagnostic value is which endpoint refused, and it is why the
-        // variant carries a detail at all.
-        ProviderError::response_contract(ResponseContractCause::RedirectRefused, message)
-    } else {
-        ProviderError::Network { message }
-    }
-}
-
 /// Whether a failure condemns only the seat that saw it, or the lineage run-wide.
 ///
 /// It lives here, beside [`is_retryable`], and not with the type: this crate's classifiers
