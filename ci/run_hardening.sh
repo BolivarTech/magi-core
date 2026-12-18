@@ -122,6 +122,19 @@ $(tail_of_log "$cls_log")"
   return 0
 }
 
+# merge_exit <exit-so-far> <exit-of-one-stage>
+#
+# Prints the run's exit code after one more stage: 2 wins over 0 and 1 over both.
+merge_exit() {
+  if [ "$1" -eq 2 ] || [ "$2" -eq 2 ]; then
+    printf '2\n'
+  elif [ "$1" -eq 1 ] || [ "$2" -eq 1 ]; then
+    printf '1\n'
+  else
+    printf '0\n'
+  fi
+}
+
 # evidence_line <profile> <targets-run> <seconds> <shortened 0|1>
 #
 # The first line of the final table. Derived from what ran, never from the arguments.
@@ -297,6 +310,12 @@ self_test() {
   st_contains "missing DLL" "$st_tmp/dll.log" "$CLS_NOTE"
   classify_exit t 0 "$st_tmp/ok.log" "$st_tmp/none" "$st_tmp/none"
   st_expect "green" 0 "$CLS_CODE"
+
+  st_expect "merge, green" 0 "$(merge_exit 0 0)"
+  st_expect "merge, defect" 1 "$(merge_exit 0 1)"
+  st_expect "merge, tool problem" 2 "$(merge_exit 0 2)"
+  st_expect "merge, defect after tool problem" 1 "$(merge_exit 2 1)"
+  st_expect "merge, tool problem after defect" 1 "$(merge_exit 1 2)"
 
   st_expect "evidence, profile" \
     'HARDENING EVIDENCE — profile milestone, 5 fuzz targets × 300 s, miri full' \
