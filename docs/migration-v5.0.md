@@ -154,3 +154,95 @@ let provider = OpenAiCompatibleProvider::with_dialect(
 ```
 
 With `Dialect::MaxTokens` the request body is byte for byte the one 4.2.0 sent by default.
+
+## Changed: the body of an HTTP error is no longer part of its message
+
+**Was.** `ProviderError::Http` rendered as `http error {status}: {body}`. The body is text the
+server chose, capped at 8 KiB but never redacted, so a server that echoed your credential back put
+it into `failed_agents`, the rotation telemetry and the serialized report, which are all built from
+the error's message.
+
+**Is.** The message is `http error {status}`. The body is still in the variant's `body` field,
+capped and marked when cut, for whoever reads it there. When a seat fails inside a run that still
+reaches its quorum, the orchestrator keeps only the message, so the body is no longer in
+`failed_agents` or anywhere else in the report, and no error returned by `analyze()` carries it.
+
+**What you do.** Code that searched the message for the body has to read the field instead. To keep
+the body of a seat that failed, wrap its provider in an `LlmProvider` of your own that reads it
+from the error `complete` returns:
+
+```rust
+use magi_core::prelude::*;
+
+fn body_of(err: &ProviderError) -> Option<&str> {
+    match err {
+        ProviderError::Http { body, .. } => Some(body.as_str()),
+        _ => None,
+    }
+}
+# let _ = body_of;
+```
+
+The `message` of `Auth`, the `stderr` of `Process` and the `message` of `External` still travel in
+the error text; the README section "Credentials in a provider URL" lists which channel is which.
+
+## Changed: an unintelligible `Retry-After` is shown by its length
+
+**Was.** `ProviderError::RetryAbandoned` rendered its reason with `{:?}`, so an unparseable
+`Retry-After` printed the header's raw value, which the server chose.
+
+**Is.** The reason renders as `unintelligible Retry-After (N bytes)`, with `N` the length of the
+raw value. The other two reasons print as before, for example
+`retry abandoned after 2 attempt(s): OperationBudgetExhausted { elapsed: 601s, budget: 450s }`.
+The warning `RetryProvider` logs when it abandons for this reason carries a `raw_len` field in
+place of `raw`. The raw value stays in `AbandonReason::RetryAfterUnintelligible { raw, .. }`.
+
+**What you do.** Read `raw` from the reason if you need it. A log filter or alert keyed on the `raw`
+field of that warning has to move to `raw_len`. `AbandonReason` now implements `Display`.
+
+## Changed: `Debug` of `ProviderError` and `AbandonReason` hides the server's text
+
+**Was.** Both derived `Debug`, so `{:?}`, `{:#?}` and an `unwrap()` on an error printed the HTTP
+body, the raw `Retry-After` values of an `Http` error, and the raw value of an unintelligible
+`Retry-After`.
+
+**Is.** Both implement `Debug` by hand. The output has the same shape as before, except for three
+fields, each replaced by its length in bytes under a `_len` name:
+
+- `Http`: `body_len: N` in place of `body`, and `retry_after_raw_len: N`, the summed length of
+  every raw `Retry-After` value (`0` without the header), in place of `retry_after_raw`;
+- `AbandonReason::RetryAfterUnintelligible`: `raw_len: N` in place of `raw`.
+
+For example: `Http { status: 500, body_len: 21, retry_after_raw_len: 0, received_at: None }`.
+`MagiError::Provider` prints through the same `Debug`.
+
+**What you do.** Read `ProviderError::Http { body, retry_after_raw, .. }` or
+`AbandonReason::RetryAfterUnintelligible { raw, .. }` from the fields, and update anything that
+compares the output of `{:?}` for these types.
+
+## Changed: HTTP providers no longer follow redirects
+
+**Was.** The HTTP clients followed redirects with reqwest's default policy, and a `3xx` that the
+policy did not follow (no `Location`, or a status such as `300` or `304`) reached the caller as
+`ProviderError::Http { status: 3xx, .. }`, which condemns the lineage for every seat.
+
+**Is.** No provider follows a redirect, to any destination, including the same origin. Every `3xx`
+comes back as `ProviderError::ResponseContract { reason: ResponseContractCause::RedirectRefused, .. }`,
+whose `detail` names the redacted endpoint. It is not retried, it is never `Http` or `Network`,
+and it condemns no lineage beyond the seat that saw it. A credential is never sent to the target
+of a redirect.
+
+**What you do.** A `base_url` that redirects is a configuration error: point it at the final URL.
+Code that matched a `3xx` as `Http` has to match `RedirectRefused` instead:
+
+```rust
+use magi_core::prelude::*;
+
+fn is_refused_redirect(err: &ProviderError) -> bool {
+    matches!(
+        err,
+        ProviderError::ResponseContract { reason: ResponseContractCause::RedirectRefused, .. }
+    )
+}
+# let _ = is_refused_redirect;
+```
