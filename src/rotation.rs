@@ -159,7 +159,8 @@ pub(crate) struct Candidate {
 /// The run-wide exclusions the candidate filter reads: lineages condemned by a transport
 /// failure (condition 3) and endpoints that refused the account (condition 7).
 ///
-/// Grouped so the filter keeps one parameter per kind of state (per-seat, run-wide, live).
+/// Grouped so the filter keeps one parameter per kind of state (per-seat, run-wide, live). Both
+/// sets live in the [`LineageRegistry`] and only grow during a run.
 pub(crate) struct RunWideExclusions<'a> {
     pub(crate) lineages: &'a BTreeSet<Lineage>,
     pub(crate) endpoints: &'a BTreeSet<EndpointId>,
@@ -229,6 +230,21 @@ impl RotationPolicy {
     /// Total: no I/O, no `await`, no panic, no `Err`. `digest_collisions`
     /// (condition #5) is honored from the start so a later re-propose loop
     /// cannot spin. Deterministic in its arguments.
+    ///
+    /// # Condition 7: the endpoint refused the account
+    ///
+    /// A candidate whose provider reports an endpoint in `run_wide.endpoints` is skipped: that
+    /// endpoint answered `401` or `402` to the same credential earlier in the run, so asking
+    /// again would cost a request and get the same answer. The check compares the whole
+    /// identity, origin and credential, so another key on the same host stays eligible. A
+    /// candidate that reports no endpoint is never excluded by it. Condition 7 does not touch
+    /// the lineage: a refused seat may rotate to its own lineage on another endpoint.
+    ///
+    /// # Complexity
+    ///
+    /// O(pool · log E) per call, with E the number of condemned endpoints: each candidate
+    /// costs one ordered-set lookup per condition. Pools are a handful of entries, and the
+    /// call happens once per rotation.
     pub fn next_model(
         &self,
         failed_lineages: &BTreeSet<Lineage>,
@@ -276,13 +292,19 @@ impl RotationPolicy {
 
 /// Why a fallback candidate was **not eligible** for a seat.
 ///
-/// **Six conditions, EIGHT variants**: one per condition of the rotation policy's
-/// candidate filter, plus the gate the filter applies *before* them
+/// **Seven conditions, EIGHT variants**: one per condition of the rotation policy's
+/// candidate filter except the seventh, plus the gate the filter applies *before* them
 /// ([`RotationBudgetExhausted`](Self::RotationBudgetExhausted)), plus the split of
 /// the window condition — `window_ok` turns a candidate down for **two** different
 /// reasons, measured and too small or unmeasured under a strict guard, and a
 /// consumer diagnosing an inert pool needs to know which. Merging those two would
 /// report "window" for a candidate nobody ever measured.
+///
+/// The seventh condition, an endpoint that refused the account during the run, has no
+/// variant. Nothing could produce it: the function that computes the snapshot does not read
+/// the refused endpoints, and the snapshot is taken before dispatch, when no endpoint has
+/// refused anything yet. A variant that no code constructs is not shipped. To see a refusal,
+/// read `rotations`, where it shows up as [`RotationKind::AccountRefused`].
 ///
 /// # Why the variants this crate never emits are here anyway
 ///
@@ -322,7 +344,7 @@ impl RotationPolicy {
 pub enum IneligibilityCause {
     /// The rotation budget is spent, so no candidate is claimable at all.
     ///
-    /// The gate the filter applies **before** its six conditions. With a pool
+    /// The gate the filter applies **before** its seven conditions. With a pool
     /// declared and `max_rotations` at zero, every candidate would otherwise be
     /// reported eligible for a run in which none can ever be claimed — an inert
     /// pool described as a healthy one, which is the failure this telemetry exists
@@ -490,7 +512,7 @@ pub(crate) fn pool_eligibility_snapshot(
             .map(|c| {
                 let model = c.provider.model().to_string();
                 let mut causes = Vec::new();
-                // Condition #0 — the gate `next_model` applies BEFORE any of the six,
+                // Condition #0 — the gate `next_model` applies BEFORE any of the seven,
                 // and the reason it is modelled: with a pool declared and this cap at
                 // zero, every candidate is filterable but unclaimable, and a snapshot
                 // reporting them all eligible would describe an inert pool as a healthy
@@ -678,12 +700,25 @@ impl LineageRegistry {
         true
     }
 
-    /// Condemns `endpoint` for the rest of the run after it refused the account.
+    /// Condemns `endpoint` for the rest of the run after it refused the account (`401`/`402`).
+    ///
+    /// Touches neither `run_failed` nor `connection_failed`: a refusal condemns the endpoint
+    /// with this credential, never a lineage, and it is no evidence that the endpoint is down,
+    /// so it never feeds the endpoint-down latch. Idempotent.
+    ///
+    /// # The set only grows
+    ///
+    /// There is no way to take an endpoint out. Once condemned, filter condition 7 and the
+    /// pre-attempt skip of the rotating dispatch see it until the run ends. The registry is
+    /// built per `analyze()` call, so a condemnation never outlives the run.
     pub(crate) async fn register_account_refusal(&self, endpoint: EndpointId) {
         self.lock.lock().await.condemned_endpoints.insert(endpoint);
     }
 
     /// `true` iff `endpoint` already refused the account during this run.
+    ///
+    /// Compares the whole identity, origin and credential fingerprint. Read by the
+    /// pre-attempt skip of the rotating dispatch before every attempt.
     pub(crate) async fn is_endpoint_refused(&self, endpoint: &EndpointId) -> bool {
         self.lock
             .lock()
@@ -1759,6 +1794,11 @@ impl FallbackPoolBuilder {
         self
     }
     /// Sets the per-mage rotation cap (default [`DEFAULT_MAX_ROTATIONS`]).
+    ///
+    /// `0` turns off rotation: no seat ever claims a candidate. It does not turn off the
+    /// skip of an endpoint that already refused the account during the run. A seat whose
+    /// primary sits on such an endpoint sends nothing and, with rotation off, fails without
+    /// a verdict. A skipped attempt counts against this cap like a refusal that was received.
     pub fn max_rotations(mut self, n: u32) -> Self {
         self.max_rotations = n;
         self
@@ -3830,7 +3870,7 @@ mod tests {
 
     /// A spent rotation budget makes every candidate ineligible, and says which.
     ///
-    /// The gate the filter applies BEFORE its six conditions. With a pool declared
+    /// The gate the filter applies BEFORE its seven conditions. With a pool declared
     /// and the cap at zero, a snapshot that ignored it would report every candidate
     /// eligible for a run in which none can ever be claimed — an inert pool
     /// described as a healthy one.
@@ -3953,7 +3993,7 @@ mod tests {
             );
         }
 
-        // THE SET, not only the spellings. The header of this enum asserts "six
+        // THE SET, not only the spellings. The header of this enum asserts "seven
         // conditions, EIGHT variants" in prose, and pinning the strings does not pin
         // the count: a ninth variant would leave that sentence stale with every test
         // green, which is exactly the defect a previous review found in this file and

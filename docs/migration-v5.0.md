@@ -281,6 +281,17 @@ endpoint and the credential sent to it, not the lineage. Only these two statuses
 keeps the `transport` route, and so does a credit refusal that a backend spells as `429` or
 `400`.
 
+Once an endpoint refused the account, the run stops sending requests to it. Rotation skips
+every fallback candidate on that endpoint and moves to one on another endpoint, so a refusal
+costs one request instead of one per candidate. A seat whose primary or next candidate sits on
+an endpoint that already refused the account does not send that request either: the attempt is
+recorded as `account_refused` with a detail that starts `not attempted: the endpoint already
+refused this account`. That skipped attempt still uses one rotation from `max_rotations`, and it
+happens even with `max_rotations(0)`, which turns off rotation but not the skip. A seat left with
+no candidate fails with `no_fitting_candidate: not attempted: …`. In a parallel run, a seat that
+was already sending its request when another seat got the refusal may still send that one
+request.
+
 `RotationKind` gains `scope() -> CondemnationScope`, a `#[non_exhaustive]` enum with `Mage`,
 `Lineage` and `Endpoint`. `is_mage_local()` stays, and is true exactly when `scope()` is
 `Mage`. Its `false` now covers two cases: a lineage condemned (`Transport`, `Timeout`) or an

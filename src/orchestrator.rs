@@ -2731,6 +2731,10 @@ enum ModelOutcome {
 
 /// The cause of an attempt the rotating dispatch did not send, because the provider's endpoint
 /// already refused this account during the run.
+///
+/// The skipped attempt's `detail` is this text followed by the endpoint in parentheses, so a
+/// seat left with no candidate reports
+/// `no_fitting_candidate: not attempted: the endpoint already refused this account (https://host:443)`.
 const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
     "not attempted: the endpoint already refused this account";
 
@@ -3279,10 +3283,27 @@ pub(crate) struct RotatingDispatch {
 /// Dispatch a single agent through the rotation state machine.
 ///
 /// Runs the agent's primary model, then — on a **transport** failure (condemned
-/// run-wide) or a **schema** failure surviving its corrective retry (condemned
-/// mage-local) — rotates to the next eligible fallback lineage via
+/// run-wide), a **schema** failure surviving its corrective retry (condemned
+/// mage-local) or an **account refusal** (`401`/`402`, the endpoint condemned) —
+/// rotates to the next eligible fallback lineage via
 /// [`LineageRegistry::claim_next`], up to the pool's `max_rotations`. A panic or a
 /// non-schema/non-transport error **never rotates** and is surfaced.
+///
+/// # The pre-attempt skip
+///
+/// Before every attempt, the primary's and each candidate's, the dispatch asks the registry
+/// whether the provider's endpoint already refused this account. If it did, no request is
+/// sent: the attempt is an [`ModelOutcome::AccountRefused`] whose detail starts with
+/// [`ACCOUNT_REFUSED_NOT_ATTEMPTED`], and the normal rotation flow follows. A skipped attempt
+/// uses up one rotation of `max_rotations` like a refusal that was received, so a seat that
+/// spends its budget on skips fails with `no_fitting_candidate: not attempted: …`. The skip
+/// does not depend on rotation: with `max_rotations = 0` a primary on a refused endpoint is
+/// still not sent, and the seat fails without a verdict.
+///
+/// In parallel, a seat may already be sending a request when another seat registers the
+/// refusal. The skip is read just before each attempt, so the waste is bounded: at most one
+/// request per seat and per condemned endpoint, never a chain of rotations against the same
+/// endpoint. In serial dispatch it is zero.
 ///
 /// The whole dispatch holds an [`AgentSlotGuard`]: success calls `mark_succeeded`
 /// (the mage keeps its lineage); a normal failure explicitly `release`s then
@@ -3332,7 +3353,7 @@ pub(crate) async fn dispatch_one_agent_rotating(
 
     loop {
         // An endpoint that already refused this account would refuse again: the attempt is
-        // not sent, and the outcome is the refusal itself.
+        // not sent, and the outcome is the refusal itself (see "The pre-attempt skip").
         let refused_endpoint = match current_provider.endpoint() {
             Some(endpoint) => registry
                 .is_endpoint_refused(&endpoint)
@@ -3464,6 +3485,9 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 )
             }
             ModelOutcome::AccountRefused { detail, endpoint } => {
+                // The endpoint is condemned, never the lineage: no `register_transport_failure`,
+                // no `failed_lineages` entry. A refused seat may rotate to its own lineage on
+                // another endpoint. Idempotent, so a skipped attempt can take this arm too.
                 registry.register_account_refusal(endpoint).await;
                 (RotationKind::AccountRefused, detail)
             }
