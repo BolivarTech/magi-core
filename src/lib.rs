@@ -96,6 +96,7 @@ pub mod prelude;
 // docs resolve intra-doc links in the CRATE ROOT's scope — where `caspar_prompt` is not in
 // scope, so every link inside the module breaks. Rustdoc even reports those failures at
 // this line rather than at the real one, which makes it a slow thing to diagnose.
+mod dispatch;
 pub mod prompts;
 pub mod provider;
 pub mod providers;
