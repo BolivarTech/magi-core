@@ -854,6 +854,11 @@ pub fn serial_dispatch_budget(
         .saturating_add(RECORD_SETTLE_TIMEOUT)
 }
 
+/// The cap of one attempt's timed region: the run's budget plus [`RECORD_SETTLE_TIMEOUT`].
+pub fn timed_region_cap(run_budget: Duration) -> Duration {
+    run_budget
+}
+
 /// The ids [`RunSpec::all`] produces, without generating a payload.
 ///
 /// It exists because the cost announcement is printed by the PREFLIGHT, before
@@ -1557,11 +1562,11 @@ impl Runner {
         // reading that used to sit beside it was what the timeout arm reported,
         // and a reading taken when `tokio::time::timeout` fires IS the cap —
         // presented as an overrun it claimed a run had taken twice its budget.
-        let cap = if spec.id == RunId::SerialDispatch {
+        let cap = timed_region_cap(if spec.id == RunId::SerialDispatch {
             self.serial_cap(spec)
         } else {
             self.config.budget(spec.id)
-        };
+        });
         match tokio::time::timeout(cap, run_catching(Self::run_once(&mut self.proxy, spec))).await {
             // The run finished within its cap and did not panic.
             Ok(Ok(result)) => result,
@@ -2627,14 +2632,29 @@ mod tests {
         assert_eq!(assert_that("it did not", false).state, ScenarioState::Fail);
     }
 
-    /// The settle wait runs inside the same `tokio::time::timeout` as `analyze()`, so a cap
-    /// without it is not an upper bound of the timed region.
+    /// The settle wait is added once, by [`timed_region_cap`], for every run alike; the serial
+    /// formula counting it as well would add it twice.
     #[test]
-    fn the_serial_budget_is_every_seat_ceiling_plus_every_probe_plus_the_record_settle() {
+    fn the_serial_budget_is_every_seat_ceiling_plus_every_probe() {
         assert_eq!(
             serial_dispatch_budget(Duration::from_secs(2_640), 3, 5),
-            Duration::from_secs(2_640 * 3 + 5 * 30) + RECORD_SETTLE_TIMEOUT
+            Duration::from_secs(2_640 * 3 + 5 * 30)
         );
+    }
+
+    /// The settle wait runs inside the same `tokio::time::timeout` as the run, configured or
+    /// derived, so every cap carries it on top of the run's own budget.
+    #[test]
+    fn every_run_cap_adds_the_record_settle_wait_to_its_budget() {
+        assert_eq!(
+            timed_region_cap(Duration::from_secs(120)),
+            Duration::from_secs(120) + RECORD_SETTLE_TIMEOUT
+        );
+    }
+
+    #[test]
+    fn the_run_cap_saturates_instead_of_wrapping() {
+        assert_eq!(timed_region_cap(Duration::MAX), Duration::MAX);
     }
 
     #[test]
