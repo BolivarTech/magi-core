@@ -270,9 +270,9 @@ const COMPAT_BACKEND_NAME: &str = "openai-compatible";
 pub enum Dialect {
     /// Sends `max_tokens`. The default, and by measurement the only spelling every measured
     /// backend honours (OpenRouter accepts both; Ollama's `/v1` accepts only this one).
-    #[default]
     MaxTokens,
     /// Sends `max_completion_tokens`, the spelling OpenAI documents for its current models.
+    #[default]
     MaxCompletionTokens,
 }
 
