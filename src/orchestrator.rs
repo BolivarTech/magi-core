@@ -2469,7 +2469,9 @@ struct PlainCollector {
     /// because the path is chosen by whether a fallback pool is configured, and they are not
     /// merged because the registry only exists with rotation. A change of meaning in one
     /// (normalisation, an exemption, the cause text) goes to the other in the same change;
-    /// both build the cause from [`ACCOUNT_REFUSED_NOT_ATTEMPTED`].
+    /// both build the cause from [`ACCOUNT_REFUSED_NOT_ATTEMPTED`]. An integration test runs the
+    /// same refusal and the same size rejection through both paths and requires the same
+    /// requests, error and causes, so a change made to one side only turns it red.
     refused: BTreeSet<EndpointId>,
     /// The models that rejected the request size on a seat of this run, each on its endpoint,
     /// from each seat's [`PlainDispatch::model_rejected`].
@@ -2537,11 +2539,10 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
             // skipped.
             return true;
         }
-        let key = ModelKey {
-            endpoint: endpoint.cloned(),
-            model: model.to_string(),
-        };
-        if !self.rejected_models.contains(&key) {
+        if !self
+            .rejected_models
+            .contains(&ModelKey::new(endpoint, model))
+        {
             return false;
         }
         self.tally

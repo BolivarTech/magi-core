@@ -192,7 +192,9 @@ impl<'a> RunWideExclusions<'a> {
 /// The endpoint is part of the key because the same tag served elsewhere (a cloud endpoint and
 /// a local server, say) can have another context window: a rejection on one endpoint leaves the
 /// other eligible. A provider that reports no endpoint gives `None`, and then every provider
-/// without an endpoint that serves the same tag shares the key. The endpoint carries its
+/// without an endpoint that serves the same tag shares the key: deliberately, since without an
+/// endpoint the crate has nothing better than the tag to tell two servers apart, and the same
+/// tag usually means the same window. The endpoint carries its
 /// credential fingerprint, so the same tag on the same host under another key is another
 /// entry.
 ///
@@ -205,12 +207,18 @@ pub(crate) struct ModelKey {
 }
 
 impl ModelKey {
+    /// The key of `model` on `endpoint`. Every key is built here or through
+    /// [`ModelKey::of`], so a mark and a lookup can never be built two different ways.
+    pub(crate) fn new(endpoint: Option<&EndpointId>, model: &str) -> ModelKey {
+        ModelKey {
+            endpoint: endpoint.cloned(),
+            model: model.to_string(),
+        }
+    }
+
     /// The key of the model `provider` runs, on the endpoint it reports.
     pub(crate) fn of(provider: &dyn LlmProvider) -> ModelKey {
-        ModelKey {
-            endpoint: provider.endpoint(),
-            model: provider.model().to_string(),
-        }
+        ModelKey::new(provider.endpoint().as_ref(), provider.model())
     }
 }
 
@@ -316,10 +324,7 @@ impl RotationPolicy {
                 // 7: endpoint refused the account
                 && !c.endpoint.as_ref().is_some_and(|e| run_wide.endpoints.contains(e))
                 // 8: this model on this endpoint rejected the request size
-                && !run_wide.models.contains(&ModelKey {
-                    endpoint: c.endpoint.clone(),
-                    model: c.model.clone(),
-                })
+                && !run_wide.models.contains(&ModelKey::new(c.endpoint.as_ref(), &c.model))
         })
     }
 
