@@ -1024,7 +1024,8 @@ impl RotationKind {
     /// [`RotationKind::scope`] is [`CondemnationScope::Mage`].
     ///
     /// `false` does not say WHAT is condemned run-wide: a lineage for `Transport` and `Timeout`,
-    /// an endpoint for `AccountRefused`. Call [`RotationKind::scope`] to tell them apart.
+    /// an endpoint for `AccountRefused`, a model on its endpoint for `ContextLengthExceeded`.
+    /// Call [`RotationKind::scope`] to tell them apart.
     ///
     /// Exists because `#[non_exhaustive]` forces every downstream `match` on
     /// `RotationKind` to carry a catch-all arm — and a catch-all is exactly
@@ -1038,7 +1039,8 @@ impl RotationKind {
     /// How far the condemnation this cause triggers reaches.
     ///
     /// `Transport` and `Timeout` condemn the lineage, `AccountRefused` the endpoint and its
-    /// credential, and every other cause only the reporting seat.
+    /// credential, `ContextLengthExceeded` the model on its endpoint, and every other cause only
+    /// the reporting seat.
     ///
     /// # Example
     ///
@@ -1047,6 +1049,7 @@ impl RotationKind {
     ///
     /// assert_eq!(RotationKind::Transport.scope(), CondemnationScope::Lineage);
     /// assert_eq!(RotationKind::AccountRefused.scope(), CondemnationScope::Endpoint);
+    /// assert_eq!(RotationKind::ContextLengthExceeded.scope(), CondemnationScope::Model);
     /// assert_eq!(RotationKind::Schema.scope(), CondemnationScope::Mage);
     /// ```
     pub fn scope(&self) -> CondemnationScope {
