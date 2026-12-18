@@ -965,6 +965,15 @@ pub(crate) enum BudgetBearing {
 /// Length in bytes of a credential fingerprint.
 pub(crate) const CREDENTIAL_FINGERPRINT_BYTES: usize = 16;
 
+/// Domain separator hashed before the credential material.
+#[cfg(any(
+    feature = "claude-api",
+    feature = "openai-compat",
+    feature = "test-utils",
+    test
+))]
+pub(crate) const CREDENTIAL_FINGERPRINT_DOMAIN: &[u8] = b"magi-core/endpoint-credential/v1\0";
+
 /// A truncated, domain-separated hash of the credential a provider sends.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CredentialFingerprint([u8; CREDENTIAL_FINGERPRINT_BYTES]);
@@ -977,8 +986,21 @@ impl CredentialFingerprint {
         feature = "test-utils",
         test
     ))]
-    pub(crate) fn of(_material: &[&[u8]]) -> Option<CredentialFingerprint> {
-        None
+    pub(crate) fn of(material: &[&[u8]]) -> Option<CredentialFingerprint> {
+        use sha2::{Digest, Sha256};
+        if material.iter().all(|part| part.is_empty()) {
+            return None;
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(CREDENTIAL_FINGERPRINT_DOMAIN);
+        for part in material {
+            hasher.update((part.len() as u64).to_be_bytes());
+            hasher.update(part);
+        }
+        let digest = hasher.finalize();
+        let mut bytes = [0u8; CREDENTIAL_FINGERPRINT_BYTES];
+        bytes.copy_from_slice(&digest[..CREDENTIAL_FINGERPRINT_BYTES]);
+        Some(CredentialFingerprint(bytes))
     }
 
     /// Fingerprints a header credential and a URL's userinfo.
@@ -1025,8 +1047,8 @@ impl EndpointId {
         credential: Option<CredentialFingerprint>,
     ) -> EndpointId {
         EndpointId {
-            scheme: scheme.to_string(),
-            host: host.to_string(),
+            scheme: scheme.to_ascii_lowercase(),
+            host: host.to_ascii_lowercase(),
             port,
             credential,
         }
@@ -2262,6 +2284,10 @@ impl LlmProvider for RetryProvider {
 
     fn model(&self) -> &str {
         self.inner.model()
+    }
+
+    fn endpoint(&self) -> Option<EndpointId> {
+        self.inner.endpoint()
     }
 }
 

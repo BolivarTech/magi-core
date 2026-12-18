@@ -261,10 +261,14 @@ impl ProviderUrl {
 
     /// The identity of this endpoint: origin plus the fingerprint of every credential sent.
     pub(crate) fn endpoint_id(&self, header_credential: Option<&str>) -> EndpointId {
+        // `parse` admits only http and https, which always carry a host and a known default
+        // port, so neither fallback is reachable. They are not `unwrap`s because this function
+        // has no error to return, and `:0` or an empty host can only ever separate identities,
+        // never merge two real ones.
         EndpointId::new(
             self.inner.scheme(),
             self.inner.host_str().unwrap_or(""),
-            self.inner.port().unwrap_or(0),
+            self.inner.port_or_known_default().unwrap_or(0),
             CredentialFingerprint::from_parts(
                 header_credential,
                 self.inner.username(),

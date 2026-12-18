@@ -36,8 +36,8 @@ pub use crate::reporting::{
 
 // Provider trait and config
 pub use crate::provider::{
-    Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, FinishReason,
-    LlmProvider, ReasoningControl, ReasoningState, RetryConfig, RetryProvider,
+    Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, EndpointId,
+    FinishReason, LlmProvider, ReasoningControl, ReasoningState, RetryConfig, RetryProvider,
     default_model_for_mode, resolve_claude_alias,
 };
 
