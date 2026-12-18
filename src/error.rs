@@ -1001,7 +1001,20 @@ pub struct PartialRun {
 impl MagiError {
     /// Attaches `partial` to the variants that carry one.
     #[deny(clippy::wildcard_enum_match_arm)]
-    pub(crate) fn with_partial(self, _partial: PartialRun) -> MagiError {
+    pub(crate) fn with_partial(mut self, partial: PartialRun) -> MagiError {
+        match &mut self {
+            MagiError::InsufficientAgents { partial: slot, .. }
+            | MagiError::EndpointDown { partial: slot, .. }
+            | MagiError::CrateDefect { partial: slot, .. } => **slot = partial,
+            MagiError::Validation(_)
+            | MagiError::Provider(_)
+            | MagiError::Deserialization(_)
+            | MagiError::InputTooLarge { .. }
+            | MagiError::InvalidInput { .. }
+            | MagiError::SkippedByComplexityGate { .. }
+            | MagiError::Io(_)
+            | MagiError::PromptContract { .. } => {}
+        }
         self
     }
 }

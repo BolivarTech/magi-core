@@ -11,6 +11,7 @@
 //! between the paths (rotation telemetry, the endpoint-down and crate-defect latches) lives
 //! in the collector; how seats are launched, awaited, cancelled and counted lives here.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -67,6 +68,22 @@ pub(crate) trait SeatCollector<T> {
 
     /// Seats that produced a valid verdict so far.
     fn succeeded(&self) -> usize;
+}
+
+/// Why a run stopped before reaching its end-of-run verdict count.
+enum Stop {
+    /// The collector abandoned the run with this error.
+    Abort(MagiError),
+    /// The quorum can no longer be reached.
+    QuorumUnreachable,
+}
+
+/// A run cut short: why, and which seats were never launched.
+struct Cut {
+    /// The reason the run stopped.
+    stop: Stop,
+    /// Seats whose jobs were never spawned (always empty in parallel).
+    not_dispatched: BTreeSet<AgentName>,
 }
 
 /// Aborts every task it holds when dropped, so a cancelled run leaves no seat behind.
@@ -132,37 +149,52 @@ impl<'a> SeatDispatcher<'a> {
     {
         let joined = match self.mode {
             DispatchMode::Parallel => Self::join_all_at_once(jobs, collector).await,
-            DispatchMode::Serial(order) => Self::join_one_at_a_time(order, jobs, collector).await,
+            DispatchMode::Serial(order) => self.join_one_at_a_time(order, jobs, collector).await,
         };
-        if let Err(err) = joined {
-            let partial = PartialRun::default();
-            return Err(err.with_partial(partial));
-        }
-
-        let succeeded = collector.succeeded();
-        if !quorum_reachable(succeeded, 0, self.min_agents) {
-            return Err(MagiError::InsufficientAgents {
-                succeeded,
+        let cut = match joined {
+            Some(cut) => cut,
+            None if !quorum_reachable(collector.succeeded(), 0, self.min_agents) => Cut {
+                stop: Stop::QuorumUnreachable,
+                not_dispatched: BTreeSet::new(),
+            },
+            None => return Ok(()),
+        };
+        let partial = PartialRun {
+            not_dispatched: cut.not_dispatched,
+        };
+        Err(match cut.stop {
+            Stop::Abort(err) => err.with_partial(partial),
+            Stop::QuorumUnreachable => MagiError::InsufficientAgents {
+                succeeded: collector.succeeded(),
                 required: self.min_agents,
-                partial: Box::default(),
-            });
-        }
-        Ok(())
+                partial: Box::new(partial),
+            },
+        })
     }
 
     /// Refuses a serial run whose quorum is unreachable before anything is spent.
     pub(crate) fn refuse_unreachable_quorum(&self) -> Result<(), MagiError> {
-        Ok(())
+        let DispatchMode::Serial(order) = self.mode else {
+            return Ok(());
+        };
+        let seats = order.seats();
+        if quorum_reachable(0, seats.len(), self.min_agents) {
+            return Ok(());
+        }
+        Err(MagiError::InsufficientAgents {
+            succeeded: 0,
+            required: self.min_agents,
+            partial: Box::new(PartialRun {
+                not_dispatched: seats.into_iter().collect(),
+            }),
+        })
     }
 
     /// Spawns every job up front and joins them in the order given.
     ///
     /// # Errors
     /// The collector's [`AfterSeat::Abort`] error, the moment it is returned.
-    async fn join_all_at_once<T, C>(
-        jobs: Vec<SeatJob<T>>,
-        collector: &mut C,
-    ) -> Result<(), MagiError>
+    async fn join_all_at_once<T, C>(jobs: Vec<SeatJob<T>>, collector: &mut C) -> Option<Cut>
     where
         T: Send + 'static,
         C: SeatCollector<T> + Send,
@@ -177,10 +209,13 @@ impl<'a> SeatDispatcher<'a> {
         for (index, (name, handle)) in handles.into_iter().enumerate() {
             let pending = total - index - 1;
             if let AfterSeat::Abort(err) = collector.absorb(name, handle.await, pending).await {
-                return Err(err);
+                return Some(Cut {
+                    stop: Stop::Abort(err),
+                    not_dispatched: BTreeSet::new(),
+                });
             }
         }
-        Ok(())
+        None
     }
 
     /// Spawns one job at a time in `order`, joining each before the next is spawned.
@@ -195,10 +230,11 @@ impl<'a> SeatDispatcher<'a> {
     /// The collector's [`AfterSeat::Abort`] error, the moment it is returned; the seats
     /// not yet spawned are dropped without having run.
     async fn join_one_at_a_time<T, C>(
+        &self,
         order: &SerialOrder,
         mut jobs: Vec<SeatJob<T>>,
         collector: &mut C,
-    ) -> Result<(), MagiError>
+    ) -> Option<Cut>
     where
         T: Send + 'static,
         C: SeatCollector<T> + Send,
@@ -212,10 +248,20 @@ impl<'a> SeatDispatcher<'a> {
             let handle = tokio::spawn(job.run);
             guard.0.push(handle.abort_handle());
             let pending = jobs.len();
-            if let AfterSeat::Abort(err) = collector.absorb(seat, handle.await, pending).await {
-                return Err(err);
-            }
+            let stop = match collector.absorb(seat, handle.await, pending).await {
+                AfterSeat::Abort(err) => Stop::Abort(err),
+                AfterSeat::Continue
+                    if !quorum_reachable(collector.succeeded(), pending, self.min_agents) =>
+                {
+                    Stop::QuorumUnreachable
+                }
+                AfterSeat::Continue => continue,
+            };
+            return Some(Cut {
+                stop,
+                not_dispatched: jobs.iter().map(|job| job.name).collect(),
+            });
         }
-        Ok(())
+        None
     }
 }

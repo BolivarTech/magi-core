@@ -2941,8 +2941,8 @@ async fn resolve_endpoint_down(
     }
     Some(MagiError::EndpointDown {
         lineages: reg.connection_failed_lineages().await,
-        succeeded: 0,
-        required: 0,
+        succeeded: successful,
+        required: min_agents,
         partial: Box::default(),
     })
 }
