@@ -566,19 +566,24 @@ pub(crate) fn pool_eligibility_snapshot(
                 if progress.digest_collisions.contains(&model) {
                     causes.push(IneligibilityCause::DigestCollision);
                 }
-                let need = window_need(
-                    inputs.min_window_tokens,
-                    inputs.output_cap,
-                    c.provider.output_ceiling(),
-                );
-                match inputs.capabilities.get(&model).and_then(|cap| cap.window) {
-                    Some(w) if w < need => {
+                let ceiling = c.provider.output_ceiling();
+                let cap = effective_output_cap(inputs.output_cap, ceiling);
+                let need = window_need(inputs.min_window_tokens, inputs.output_cap, ceiling);
+                match (inputs.capabilities.get(&model).and_then(|m| m.window), cap) {
+                    (Some(w), _) if w < inputs.min_window_tokens => {
                         causes.push(IneligibilityCause::WindowBelowCoarseEstimate {
                             measured_window: w,
                             estimated_need: inputs.min_window_tokens,
                         });
                     }
-                    None if inputs.strict_context_guard => {
+                    (Some(w), Some(effective_cap)) if w < need => {
+                        causes.push(IneligibilityCause::WindowBelowInputPlusCap {
+                            measured_window: w,
+                            estimated_input: inputs.min_window_tokens,
+                            effective_cap,
+                        });
+                    }
+                    (None, _) if inputs.strict_context_guard => {
                         causes.push(IneligibilityCause::WindowUnmeasuredUnderStrictGuard);
                     }
                     _ => {}
@@ -1680,13 +1685,22 @@ pub(crate) fn digest_collision(digests: &[Option<String>]) -> Option<(usize, usi
     None
 }
 
-/// The window a candidate needs under condition 6 (stub).
+/// The output cap a candidate gets when condition 6 counts the output: the run's cap lowered
+/// to the candidate's ceiling, `None` when the output is not counted.
+fn effective_output_cap(output_cap: Option<u32>, candidate_ceiling: Option<u32>) -> Option<u32> {
+    output_cap.map(|out| candidate_ceiling.map_or(out, |ceiling| out.min(ceiling)))
+}
+
+/// The window a candidate needs under condition 6.
 fn window_need(
     min_window_tokens: usize,
-    _output_cap: Option<u32>,
-    _candidate_ceiling: Option<u32>,
+    output_cap: Option<u32>,
+    candidate_ceiling: Option<u32>,
 ) -> usize {
-    min_window_tokens
+    match effective_output_cap(output_cap, candidate_ceiling) {
+        None => min_window_tokens,
+        Some(cap) => min_window_tokens.saturating_add(usize::try_from(cap).unwrap_or(usize::MAX)),
+    }
 }
 
 /// Window pre-filter: a KNOWN window passes iff it is at least `min_window`;
