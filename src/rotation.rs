@@ -1250,9 +1250,12 @@ pub async fn run_preflight(
 pub(crate) async fn run_preflight_within(
     probes: Vec<(String, Arc<dyn ProviderProbe>)>,
     budget: Duration,
-    _concurrency: usize,
+    concurrency: usize,
 ) -> BTreeMap<String, ModelCapability> {
-    let sem = Arc::new(tokio::sync::Semaphore::new(MAX_PREFLIGHT_CONCURRENCY));
+    if concurrency <= SERIAL_PREFLIGHT_CONCURRENCY {
+        return run_preflight_in_series(probes, budget).await;
+    }
+    let sem = Arc::new(tokio::sync::Semaphore::new(concurrency));
     let mut set = tokio::task::JoinSet::new();
 
     for (model_id, probe) in probes {
@@ -1287,9 +1290,7 @@ pub(crate) async fn run_preflight_within(
             // beyond `MAX_PREFLIGHT_CONCURRENCY`, so a deadline taken before queuing would
             // hand a queued candidate whatever was left -- possibly nothing. Today's
             // per-candidate budget is preserved exactly; what is now shared is the pair.
-            let deadline = tokio::time::Instant::now()
-                .checked_add(budget)
-                .unwrap_or_else(tokio::time::Instant::now);
+            let deadline = deadline_after(budget);
             // Concurrent, so the two compete for the same backend and a loaded daemon may
             // answer both more slowly than it answered each alone. A failure from
             // contention is treated as NOT MEASURED -- `None` -- never as an answer, which
@@ -1315,6 +1316,72 @@ pub(crate) async fn run_preflight_within(
         if let Ok((id, cap)) = joined {
             capabilities.insert(id, cap);
         }
+    }
+    capabilities
+}
+
+/// The concurrency at or below which the preflight probes one call at a time.
+///
+/// `0` is treated like `1`: a semaphore with no permits would never admit a probe.
+const SERIAL_PREFLIGHT_CONCURRENCY: usize = 1;
+
+/// The warning the serial preflight logs when a probe's window used up the whole deadline, so
+/// its digest never ran and a digest collision with that model cannot be detected (the
+/// declared lineage is trusted instead).
+const DIGEST_STARVED_WARNING: &str = "probe digest unmeasured: the window probe used the whole \
+     preflight deadline, so a digest collision with this model cannot be detected and its \
+     declared lineage is trusted";
+
+/// The instant `budget` from now.
+///
+/// `checked_add`, never `+`: `Instant + Duration` panics on an absurd budget, and
+/// `Duration::MAX` is what a boundary test passes. Without a ceiling `Instant::now()` stands
+/// in and the probe expires at once, which is the safe direction.
+fn deadline_after(budget: Duration) -> tokio::time::Instant {
+    tokio::time::Instant::now()
+        .checked_add(budget)
+        .unwrap_or_else(tokio::time::Instant::now)
+}
+
+/// Probes the targets one call at a time, in the order given.
+///
+/// Each probe takes its own deadline when it starts, so a slow probe takes nothing from the
+/// next one, and its two halves (`window`, then `digest`) share that deadline: there is never
+/// more than one probe call in flight. The half that answered inside the deadline is kept even
+/// when the other does not. When the window uses up the whole deadline the digest never gets
+/// its turn, and [`DIGEST_STARVED_WARNING`] says so once for that model.
+///
+/// The probes run inline in the caller's future, spawning nothing, so dropping that future
+/// drops the probe in flight.
+///
+/// Complexity: O(probes) sequential calls, at most `2 * budget * probes` of wall clock.
+async fn run_preflight_in_series(
+    probes: Vec<(String, Arc<dyn ProviderProbe>)>,
+    budget: Duration,
+) -> BTreeMap<String, ModelCapability> {
+    let mut capabilities = BTreeMap::new();
+    for (model_id, probe) in probes {
+        let deadline = deadline_after(budget);
+        let window = tokio::time::timeout_at(deadline, probe.window()).await;
+        let digest = match &window {
+            Ok(_) => tokio::time::timeout_at(deadline, probe.digest())
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .flatten(),
+            Err(_) => {
+                tracing::warn!(model = %model_id, "{}", DIGEST_STARVED_WARNING);
+                None
+            }
+        };
+        capabilities.insert(
+            model_id,
+            ModelCapability {
+                window: window.ok().and_then(|r| r.ok()).flatten(),
+                digest,
+                supports_completion: true,
+            },
+        );
     }
     capabilities
 }

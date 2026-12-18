@@ -130,12 +130,18 @@ pub enum DispatchMode {
 impl DispatchMode {
     /// How many probe calls the preflight may keep in flight under this mode.
     pub(crate) fn preflight_concurrency(&self) -> usize {
-        MAX_PREFLIGHT_CONCURRENCY
+        match self {
+            DispatchMode::Serial(_) => 1,
+            _ => MAX_PREFLIGHT_CONCURRENCY,
+        }
     }
 
     /// The order the primaries' probes run in under this mode.
     pub(crate) fn primary_probe_order(&self) -> [AgentName; 3] {
-        [AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior]
+        match self {
+            DispatchMode::Serial(order) => order.seats(),
+            _ => [AgentName::Balthasar, AgentName::Caspar, AgentName::Melchior],
+        }
     }
 }
 
@@ -2490,11 +2496,13 @@ const CHARS_PER_TOKEN_EST: usize = 4;
 fn collect_probe_targets(
     agent_models: &BTreeMap<AgentName, String>,
     rotation: &RotationConfig,
-    _primary_order: [AgentName; 3],
+    primary_order: [AgentName; 3],
 ) -> Vec<(String, Arc<dyn ProviderProbe>)> {
     let mut targets = Vec::new();
-    for (agent, probe) in &rotation.primary_probes {
-        if let Some(model) = agent_models.get(agent) {
+    for agent in &primary_order {
+        if let (Some(model), Some(probe)) =
+            (agent_models.get(agent), rotation.primary_probes.get(agent))
+        {
             targets.push((model.clone(), Arc::clone(probe)));
         }
     }
