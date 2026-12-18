@@ -23,5 +23,65 @@ crate-type = ["cdylib"]
 clippy_utils = { git = "https://github.com/rust-lang/rust-clippy", rev = "21baba9c10c5d179915cae82e6247bc2337872fb" }
 dylint_linting = "=6.4.0"
 
+# The UI cases that call reqwest are examples so that they compile against the real dependency
+# (a stand-in `mod reqwest` would match by name only). `reqwest` carries the same requirement as
+# the root Cargo.toml; the tracked Cargo.lock pins it, and a library test checks that both
+# lockfiles resolve the same minor.
+[dev-dependencies]
+dylint_testing = "=6.4.0"
+reqwest = { version = "0.13", features = ["json"] }
+
+[[example]]
+name = "client_new"
+path = "examples/client_new.rs"
+
+[[example]]
+name = "default_by_inference"
+path = "examples/default_by_inference.rs"
+
+[[example]]
+name = "free_get"
+path = "examples/free_get.rs"
+
+[[example]]
+name = "builder_without_referer"
+path = "examples/builder_without_referer.rs"
+
+[[example]]
+name = "builder_ok"
+path = "examples/builder_ok.rs"
+
+[[example]]
+name = "client_in_cli"
+path = "examples/client_in_cli.rs"
+
+[[example]]
+name = "builder_split"
+path = "examples/builder_split.rs"
+
+[[example]]
+name = "build_client_other_shapes"
+path = "examples/build_client_other_shapes.rs"
+
+[[example]]
+name = "surface_url"
+path = "examples/surface_url.rs"
+
+[[example]]
+name = "surface_async_url"
+path = "examples/surface_async_url.rs"
+
+[[example]]
+name = "surface_field"
+path = "examples/surface_field.rs"
+
+[[example]]
+name = "surface_alias"
+path = "examples/surface_alias.rs"
+
+[[example]]
+name = "surface_impl_future"
+path = "examples/surface_impl_future.rs"
+
 [package.metadata.rust-analyzer]
 rustc_private = true

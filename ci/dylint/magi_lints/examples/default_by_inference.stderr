@@ -1,0 +1,7 @@
+error: client built outside `providers::provider_url::build_client`
+  --> $DIR/default_by_inference.rs:11:17
+   |
+   = note: `#[deny(magi_client_constructor)]` on by default
+
+error: aborting due to 1 previous error
+

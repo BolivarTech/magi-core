@@ -1,0 +1,11 @@
+error: `provider_url` exposes a URL-carrying type
+  --> $DIR/surface_url.rs:14:13
+   |
+   = note: `#[deny(magi_url_authority_surface)]` on by default
+
+error: `provider_url` exposes a URL-carrying type
+  --> $DIR/surface_url.rs:18:13
+   |
+
+error: aborting due to 2 previous errors
+

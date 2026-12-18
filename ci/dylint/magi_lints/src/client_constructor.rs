@@ -11,6 +11,22 @@
 
 use rustc_lint::LateLintPass;
 
+/// Client constructors that both layers forbid: this lint and `disallowed-methods` in the root
+/// `clippy.toml`. A library test keeps the two lists equal.
+pub(crate) const FORBIDDEN_PATHS: &[&str] = &[
+    "reqwest::Client::new",
+    "reqwest::Client::builder",
+    "reqwest::ClientBuilder::new",
+    "reqwest::ClientBuilder::build",
+    "reqwest::get",
+];
+
+/// Client constructors that only this lint can see. `Default::default()` with the type written on
+/// the binding resolves to the `Default` trait method, not to a `reqwest` path, so a
+/// `disallowed-methods` entry cannot name it; the lint recognizes it by trait and by the type of
+/// the expression instead.
+pub(crate) const DYLINT_ONLY_PATHS: &[&str] = &["<reqwest::Client as Default>::default"];
+
 rustc_session::declare_lint! {
     /// ### What it does
     ///

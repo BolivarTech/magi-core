@@ -1,0 +1,15 @@
+error: `build_client` must call `.referer(false)` and `.redirect(..)`
+  --> $DIR/build_client_other_shapes.rs:16:21
+   |
+   = note: `#[deny(magi_client_constructor)]` on by default
+
+error: `build_client` must call `.referer(false)` and `.redirect(..)`
+  --> $DIR/build_client_other_shapes.rs:20:21
+   |
+
+error: `build_client` must call `.referer(false)` and `.redirect(..)`
+  --> $DIR/build_client_other_shapes.rs:21:21
+   |
+
+error: aborting due to 3 previous errors
+
