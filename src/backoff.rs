@@ -148,6 +148,8 @@ pub enum RetryClass {
     EmptyCompletion,
     /// The backend generated nothing at all — a defect in this crate.
     NoGeneration,
+    /// The server said the prompt does not fit the model's context window.
+    ContextLengthExceeded,
     /// Failure reported by a provider implemented outside this crate.
     ///
     /// Adding this and `ResponseTooLarge` was additive rather than a break, because the enum is

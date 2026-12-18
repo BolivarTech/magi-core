@@ -1501,7 +1501,7 @@ impl SeatCollector<bool> for AbortFirst {
     async fn quorum_failure(&mut self) -> QuorumFailure {
         QuorumFailure::Insufficient
     }
-    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>, _model: &str) -> bool {
         false
     }
     fn take_partial(&mut self) -> PartialRun {
@@ -1515,6 +1515,7 @@ fn creation_order_jobs() -> Vec<SeatJob<bool>> {
         .map(|name| SeatJob {
             name,
             endpoint: None,
+            model: String::new(),
             run: Box::pin(async { true }),
         })
         .collect()
@@ -1545,7 +1546,7 @@ impl SeatCollector<bool> for SkipProbe {
     async fn quorum_failure(&mut self) -> QuorumFailure {
         QuorumFailure::Insufficient
     }
-    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>, _model: &str) -> bool {
         self.queries += 1;
         false
     }
@@ -1641,7 +1642,7 @@ impl SeatCollector<bool> for Counted {
     async fn quorum_failure(&mut self) -> QuorumFailure {
         QuorumFailure::Insufficient
     }
-    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>, _model: &str) -> bool {
         false
     }
     fn take_partial(&mut self) -> PartialRun {
@@ -1656,6 +1657,7 @@ fn jobs_returning(verdict: bool) -> Vec<SeatJob<bool>> {
         .map(|name| SeatJob {
             name,
             endpoint: None,
+            model: String::new(),
             run: Box::pin(async move { verdict }),
         })
         .collect()

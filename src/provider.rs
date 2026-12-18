@@ -1990,6 +1990,7 @@ pub(crate) fn is_retryable(error: &ProviderError) -> bool {
         // request: four identical attempts would only delay the diagnosis while burning the
         // chain the rotation needs.
         ProviderError::EmptyCompletion { .. } | ProviderError::NoGeneration { .. } => false,
+        ProviderError::ContextLengthExceeded { .. } => false,
         // The two contract causes split, and they split on whether asking again can return
         // something different. It can for a body that arrived unreadable — a cut connection, a
         // proxy that clipped the response — and it cannot for a body that parsed fine and
@@ -2103,7 +2104,8 @@ pub(crate) fn is_mage_local(err: &ProviderError) -> bool {
         ProviderError::NestedSession => false,
         ProviderError::RetryAbandoned { .. } => false,
         ProviderError::NoGeneration { .. } => false,
-        // The TWELVE variants, enumerated. No `_`.
+        ProviderError::ContextLengthExceeded { .. } => false,
+        // The THIRTEEN variants, enumerated. No `_`.
     }
 }
 
@@ -2162,7 +2164,8 @@ fn abandon(orig: Option<ProviderError>, reason: AbandonReason, attempts: u32) ->
             | ProviderError::External { .. }
             | ProviderError::ResponseContract { .. }
             | ProviderError::EmptyCompletion { .. }
-            | ProviderError::NoGeneration { .. },
+            | ProviderError::NoGeneration { .. }
+            | ProviderError::ContextLengthExceeded { .. },
         ) => ProviderError::RetryAbandoned { reason, attempts },
         None => {
             debug_assert!(
@@ -2208,6 +2211,7 @@ pub(crate) fn classify(err: &ProviderError) -> RetryClass {
         ProviderError::ResponseContract { .. } => RetryClass::ResponseContract,
         ProviderError::EmptyCompletion { .. } => RetryClass::EmptyCompletion,
         ProviderError::NoGeneration { .. } => RetryClass::NoGeneration,
+        ProviderError::ContextLengthExceeded { .. } => RetryClass::ContextLengthExceeded,
     }
 }
 
@@ -2347,7 +2351,8 @@ impl LlmProvider for RetryProvider {
                 | ProviderError::External { .. }
                 | ProviderError::ResponseContract { .. }
                 | ProviderError::EmptyCompletion { .. }
-                | ProviderError::NoGeneration { .. } => None,
+                | ProviderError::NoGeneration { .. }
+                | ProviderError::ContextLengthExceeded { .. } => None,
             };
 
             // The effective attempt cap depends on the class of the error that JUST happened,
@@ -2450,6 +2455,17 @@ mod message_composition_tests {
             "a server that sent 1 MiB will send it again"
         );
         assert_eq!(classify(&e), RetryClass::ResponseTooLarge);
+    }
+
+    #[test]
+    fn a_context_rejection_is_not_retried_and_has_its_own_class() {
+        let e = ProviderError::ContextLengthExceeded {
+            status: 400,
+            body: String::new(),
+        };
+        assert!(!is_retryable(&e));
+        assert!(!is_mage_local(&e));
+        assert_eq!(classify(&e), RetryClass::ContextLengthExceeded);
     }
 
     #[test]

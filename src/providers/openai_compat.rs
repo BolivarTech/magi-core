@@ -15,7 +15,9 @@
 //! Feature-gated behind `openai-compat`; pulls in `reqwest` as an optional
 //! dependency (shared with `claude-api`).
 
-use crate::error::{ProviderError, ResponseContractCause, STATUS_FORBIDDEN, STATUS_UNAUTHORIZED};
+use crate::error::{
+    ProviderError, ResponseContractCause, STATUS_BAD_REQUEST, STATUS_FORBIDDEN, STATUS_UNAUTHORIZED,
+};
 use crate::provider::{
     Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, EndpointId,
     FinishReason, ReasoningControl, ReasoningState,
@@ -250,6 +252,16 @@ impl OpenAiResponse {
 
 /// The backend name this provider reports when it cannot honour a reasoning control.
 const COMPAT_BACKEND_NAME: &str = "openai-compatible";
+
+/// The `error.code` the OpenAI API sends with a `400` when the prompt does not fit the model's
+/// context window.
+pub(crate) const OPENAI_CONTEXT_LENGTH_EXCEEDED_CODE: &str = "context_length_exceeded";
+
+/// Whether `body` is an OpenAI context-length rejection.
+pub(crate) fn is_context_length_exceeded(body: &str) -> bool {
+    let _ = (body, OPENAI_CONTEXT_LENGTH_EXCEEDED_CODE);
+    false
+}
 
 /// The name of the request field that caps generation — the one thing that varies between
 /// backends speaking this same wire format.
@@ -775,6 +787,12 @@ impl OpenAiCompatibleProvider {
                 message: body.to_string(),
                 status: Some(status),
             },
+            STATUS_BAD_REQUEST if is_context_length_exceeded(body) => {
+                ProviderError::ContextLengthExceeded {
+                    status,
+                    body: body.to_string(),
+                }
+            }
             _ => ProviderError::Http {
                 status,
                 body: body.to_string(),
@@ -934,6 +952,101 @@ impl LlmProvider for OpenAiCompatibleProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const OPENAI_CONTEXT_BODY: &str = r#"{"error":{"message":"This model's maximum context length is 128000 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#;
+
+    #[test]
+    fn only_the_openai_context_code_is_recognised() {
+        let cases: &[(&str, bool)] = &[
+            (OPENAI_CONTEXT_BODY, true),
+            // OpenAI max_tokens over the ceiling: generic code, NOT classified (the declared output ceiling covers it).
+            (
+                r#"{"error":{"message":"max_tokens is too large","type":"invalid_request_error","param":"max_tokens","code":"invalid_value"}}"#,
+                false,
+            ),
+            // OpenRouter: numeric code that repeats the status.
+            (
+                r#"{"error":{"message":"This endpoint's maximum context length is 128000 tokens.","code":400,"metadata":{"provider_name":null}}}"#,
+                false,
+            ),
+            // Ollama /v1: code null.
+            (
+                r#"{"error":{"message":"The prompt is too long","type":"invalid_request_error","param":null,"code":null}}"#,
+                false,
+            ),
+            // Anthropic: prose only.
+            (
+                r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 472527 tokens > 200000 maximum"}}"#,
+                false,
+            ),
+            // Ollama native: a bare string.
+            (
+                r#"{"error":"The prompt is too long: 213832, model maximum context length: 131072"}"#,
+                false,
+            ),
+            // The code at the root, or nested, or in another case, is not the OpenAI shape.
+            (r#"{"code":"context_length_exceeded"}"#, false),
+            (
+                r#"{"error":{"metadata":{"code":"context_length_exceeded"}}}"#,
+                false,
+            ),
+            (r#"{"error":{"code":"Context_Length_Exceeded"}}"#, false),
+            // `type` and `param` are not part of the contract: the code alone
+            // decides, with the type absent or different.
+            (r#"{"error":{"code":"context_length_exceeded"}}"#, true),
+            (
+                r#"{"error":{"message":"m","type":"server_error","param":null,"code":"context_length_exceeded"}}"#,
+                true,
+            ),
+            // Not JSON, empty, truncated by the diagnostic reader.
+            ("context_length_exceeded", false),
+            ("", false),
+            (r#"{"error":{"code":"context_length_exceeded""#, false),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(is_context_length_exceeded(body), *expected, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_400_with_the_context_code_maps_to_its_own_variant() {
+        let err =
+            OpenAiCompatibleProvider::map_status_to_error(400, OPENAI_CONTEXT_BODY, vec![], None);
+        assert!(
+            matches!(err, ProviderError::ContextLengthExceeded { status: 400, ref body } if body == OPENAI_CONTEXT_BODY),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn the_context_code_under_any_other_status_keeps_the_http_route() {
+        for status in [413u16, 422, 500] {
+            let err = OpenAiCompatibleProvider::map_status_to_error(
+                status,
+                OPENAI_CONTEXT_BODY,
+                vec![],
+                None,
+            );
+            assert!(
+                matches!(err, ProviderError::Http { status: s, .. } if s == status),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_400_without_the_code_stays_http() {
+        let err = OpenAiCompatibleProvider::map_status_to_error(
+            400,
+            r#"{"error":{"code":"invalid_value"}}"#,
+            vec![],
+            None,
+        );
+        assert!(
+            matches!(err, ProviderError::Http { status: 400, .. }),
+            "{err:?}"
+        );
+    }
 
     #[test]
     fn openai_compat_provider_reports_its_declared_output_ceiling() {

@@ -37,6 +37,10 @@ pub(crate) struct SeatJob<T> {
     /// ([`LlmProvider::endpoint`](crate::provider::LlmProvider::endpoint)). Read only by the
     /// serial loop, which hands it to [`SeatCollector::try_skip`] before launching the seat.
     pub(crate) endpoint: Option<EndpointId>,
+    /// The model of the seat's primary provider ([`LlmProvider::model`](crate::provider::LlmProvider::model)).
+    /// Read only by the serial loop, which hands it to [`SeatCollector::try_skip`] with
+    /// `endpoint`.
+    pub(crate) model: String,
     /// The seat's whole dispatch, boxed so both paths' futures share one type.
     pub(crate) run: Pin<Box<dyn Future<Output = T> + Send + 'static>>,
 }
@@ -95,6 +99,7 @@ pub(crate) trait SeatCollector<T> {
     /// # Parameters
     /// - `name`: the seat about to be launched.
     /// - `endpoint`: the endpoint of that seat's primary provider ([`SeatJob::endpoint`]).
+    /// - `model`: the model of that seat's primary provider ([`SeatJob::model`]).
     ///
     /// # Returns
     /// `false`: launch the seat as usual. `true`: the collector has ALREADY folded the seat in
@@ -111,7 +116,7 @@ pub(crate) trait SeatCollector<T> {
     /// the missing default is load-bearing: a forgotten `Insufficient` would misreport an
     /// account refusal. Here it is uniformity only: a default `false` would be conservative,
     /// since it skips nothing.
-    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>) -> bool;
+    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>, model: &str) -> bool;
 
     /// Hands over what the collector knows about the seats, by value.
     ///
@@ -369,7 +374,7 @@ impl<'a> SeatDispatcher<'a> {
             // count from before the skip would let the check dispatch one seat too many. The
             // skip is asked here, inside the serial loop only (see `SeatCollector::try_skip`).
             let pending = jobs.len();
-            let after = if collector.try_skip(seat, job.endpoint.as_ref()) {
+            let after = if collector.try_skip(seat, job.endpoint.as_ref(), job.model.as_str()) {
                 AfterSeat::Continue
             } else {
                 let handle = tokio::spawn(job.run);

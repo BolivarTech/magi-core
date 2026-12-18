@@ -640,7 +640,16 @@ pub enum Beh {
     /// latch. Running both over the SAME topology is what proves the scope difference is real
     /// rather than incidental.
     External,
+    /// Surface `ProviderError::ContextLengthExceeded` with the body the OpenAI API sends when the
+    /// prompt does not fit the model's context window.
+    ContextLengthExceeded,
+    /// Surface `ProviderError::Http { status: 400 }` with an empty body: a `400` that is not a
+    /// context-length rejection.
+    BadRequest,
 }
+
+/// The body the OpenAI API sends with a `400` when the prompt does not fit the context window.
+const OPENAI_CONTEXT_LENGTH_BODY: &str = r#"{"error":{"message":"This model's maximum context length is 128000 tokens. However, your messages resulted in 213762 tokens. Please reduce the length of the messages.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#;
 
 /// A provider whose behavior is FIXED per instance and scripted per call index.
 /// The pool assigns a distinct provider per lineage, so "which model ran" equals
@@ -839,6 +848,16 @@ impl LlmProvider for ScriptProvider {
                 "third-party backend unreachable",
                 ExternalErrorKind::Network,
             )),
+            Beh::ContextLengthExceeded => Err(ProviderError::ContextLengthExceeded {
+                status: 400,
+                body: OPENAI_CONTEXT_LENGTH_BODY.into(),
+            }),
+            Beh::BadRequest => Err(ProviderError::Http {
+                status: 400,
+                body: String::new(),
+                retry_after_raw: vec![],
+                received_at: None,
+            }),
             Beh::Panic => panic!("mock panic"),
         }
     }

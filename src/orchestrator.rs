@@ -26,8 +26,8 @@ use crate::reporting::{
 use crate::rotation::{
     ActiveEntry, AgentRotation, AgentRotationState, AgentSlotGuard, CandidateEligibility,
     CrateDefectRecord, DEFAULT_PREFLIGHT_TIMEOUT, FallbackPool, Lineage, LineageRegistry,
-    MAX_PREFLIGHT_CONCURRENCY, ModelCapability, ProviderProbe, RotationConfig, RotationEvent,
-    RotationKind, RotationPolicy, SERIAL_PREFLIGHT_CONCURRENCY, digest_collision,
+    MAX_PREFLIGHT_CONCURRENCY, ModelCapability, ModelKey, ProviderProbe, RotationConfig,
+    RotationEvent, RotationKind, RotationPolicy, SERIAL_PREFLIGHT_CONCURRENCY, digest_collision,
     run_preflight_within, strict_guard_is_inert,
 };
 use crate::schema::{AgentName, AgentOutput, Mode};
@@ -1659,12 +1659,14 @@ impl Magi {
         let mut collector = PlainCollector {
             tally: SeatTally::new(&agents, &agent_models),
             refused: BTreeSet::new(),
+            rejected_models: BTreeSet::new(),
         };
         let jobs: Vec<SeatJob<PlainDispatch>> = agents
             .into_iter()
             .map(|agent| SeatJob {
                 name: agent.name(),
                 endpoint: agent.provider().endpoint(),
+                model: agent.provider_model().to_string(),
                 run: Box::pin(dispatch_one_agent(
                     agent,
                     user_prompt.to_string(),
@@ -1851,6 +1853,7 @@ impl Magi {
                 SeatJob {
                     name,
                     endpoint: agent.provider().endpoint(),
+                    model: agent.provider_model().to_string(),
                     run: Box::pin(dispatch_one_agent_rotating(
                         agent,
                         user_prompt.to_string(),
@@ -1960,7 +1963,8 @@ fn record_attempt(
             | ProviderError::ResponseTooLarge { .. }
             | ProviderError::RetryAbandoned { .. }
             | ProviderError::External { .. }
-            | ProviderError::ResponseContract { .. },
+            | ProviderError::ResponseContract { .. }
+            | ProviderError::ContextLengthExceeded { .. },
         )) => records.push(CompletionRecord::new(model.to_string(), cap).with_control(control)),
         // A timeout: the attempt happened and nothing was measured.
         Err(_) => records.push(CompletionRecord::new(model.to_string(), cap).with_control(control)),
@@ -2038,6 +2042,7 @@ fn crate_defect_of(err: ProviderError, agent: AgentName, model: &str) -> Option<
         | ModelOutcome::OversizedResponse { .. }
         | ModelOutcome::ExternalFailure { .. }
         | ModelOutcome::AccountRefused { .. }
+        | ModelOutcome::ModelRejected { .. }
         | ModelOutcome::Unexpected(..) => None,
     }
 }
@@ -2107,6 +2112,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect,
                 account_refused,
+                model_rejected: None,
             };
         }
         Err(_elapsed) => {
@@ -2117,6 +2123,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect: None,
                 account_refused: None,
+                model_rejected: None,
             };
         }
     };
@@ -2131,6 +2138,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect: None,
                 account_refused: None,
+                model_rejected: None,
             };
         }
         Err(f) => f,
@@ -2172,6 +2180,7 @@ pub(crate) async fn dispatch_one_agent(
             records,
             defect: None,
             account_refused: None,
+            model_rejected: None,
         };
     }
 
@@ -2209,6 +2218,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect,
                 account_refused,
+                model_rejected: None,
             };
         }
         Err(_elapsed) => {
@@ -2219,6 +2229,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect: None,
                 account_refused: None,
+                model_rejected: None,
             };
         }
     };
@@ -2231,6 +2242,7 @@ pub(crate) async fn dispatch_one_agent(
             records,
             defect: None,
             account_refused: None,
+            model_rejected: None,
         },
         Err(f) => {
             // `attempt: 2` — the corrective retry, on the SAME model. The counter is
@@ -2248,6 +2260,7 @@ pub(crate) async fn dispatch_one_agent(
                 records,
                 defect: None,
                 account_refused: None,
+                model_rejected: None,
             }
         }
     }
@@ -2300,6 +2313,9 @@ pub(crate) struct PlainDispatch {
     /// collector gathers belongs to a seat without a verdict. The seat's cause string does
     /// not change; the mark is the typed copy the closing error reads.
     pub(crate) account_refused: Option<EndpointId>,
+    /// The model that rejected the request size, on its endpoint, when the seat failed on a
+    /// context-length rejection.
+    pub(crate) model_rejected: Option<ModelKey>,
 }
 
 /// The per-seat results both dispatch paths gather, in one place so they cannot drift.
@@ -2431,6 +2447,9 @@ struct PlainCollector {
     /// (normalisation, an exemption, the cause text) goes to the other in the same change;
     /// both build the cause from [`ACCOUNT_REFUSED_NOT_ATTEMPTED`].
     refused: BTreeSet<EndpointId>,
+    /// The models that rejected the request size on a seat of this run, each on its endpoint,
+    /// from each seat's [`PlainDispatch::model_rejected`].
+    rejected_models: BTreeSet<ModelKey>,
 }
 
 impl SeatCollector<PlainDispatch> for PlainCollector {
@@ -2448,10 +2467,12 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
                 records,
                 defect,
                 account_refused,
+                model_rejected,
             }) => {
                 self.tally
                     .record(name, result, was_retried, failures, records);
                 self.refused.extend(account_refused);
+                self.rejected_models.extend(model_rejected);
                 // Checked on every absorbed seat, on the same beat as the rotating path
                 // consults its latch. Draining every seat first made the abort guard inert
                 // here — nothing was left in flight to cancel — and made the error's own
@@ -2481,7 +2502,7 @@ impl SeatCollector<PlainDispatch> for PlainCollector {
     /// Skips a seat whose primary sits on an endpoint that already refused this account,
     /// recording `not attempted: …` as its cause. No rotation on this path, so the seat simply
     /// fails without sending anything.
-    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>) -> bool {
+    fn try_skip(&mut self, name: AgentName, endpoint: Option<&EndpointId>, _model: &str) -> bool {
         let Some(endpoint) = endpoint.filter(|e| self.refused.contains(*e)) else {
             return false;
         };
@@ -2649,7 +2670,7 @@ impl SeatCollector<RotatingDispatch> for RotatingCollector<'_> {
     /// before each attempt (the pre-attempt skip of [`dispatch_one_agent_rotating`]), and the
     /// seat must stay free to rotate to a candidate on another endpoint; skipping it here would
     /// take that away.
-    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>) -> bool {
+    fn try_skip(&mut self, _name: AgentName, _endpoint: Option<&EndpointId>, _model: &str) -> bool {
         false
     }
 
@@ -2860,6 +2881,7 @@ fn is_connection(err: &ProviderError) -> bool {
         ProviderError::ResponseContract { .. }
         | ProviderError::EmptyCompletion { .. }
         | ProviderError::NoGeneration { .. } => false,
+        ProviderError::ContextLengthExceeded { .. } => false,
     }
 }
 
@@ -2929,6 +2951,10 @@ enum ModelOutcome {
         detail: String,
     },
 
+    /// The server said the prompt does not fit the model's context window. The model, on that
+    /// endpoint, leaves the run; its lineage does not.
+    ModelRejected { detail: String },
+
     /// A non-schema, non-transport failure — never rotates; surfaced verbatim.
     Unexpected(String),
 }
@@ -2945,6 +2971,11 @@ enum ModelOutcome {
 /// was no rotation to run out of.
 const ACCOUNT_REFUSED_NOT_ATTEMPTED: &str =
     "not attempted: the endpoint already refused this account";
+
+/// The cause of an attempt that was not sent, because the model on that endpoint already
+/// rejected the request size during the run.
+const MODEL_REJECTED_NOT_ATTEMPTED: &str =
+    "not attempted: this model already rejected the request size in this run";
 
 /// The completion parameters to send to `provider`: `config` with `max_tokens` lowered to the
 /// provider's declared output ceiling, if it has one and it is smaller.
@@ -3215,6 +3246,9 @@ fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> Mo
             detail: MagiError::Provider(err).to_string(),
             kind: RotationKind::EmptyCompletion,
         },
+        ProviderError::ContextLengthExceeded { .. } => ModelOutcome::ModelRejected {
+            detail: MagiError::Provider(err).to_string(),
+        },
         // The observation and the hypothesis travel as SEPARATE fields, so the distinction
         // survives however someone later formats the message.
         ProviderError::NoGeneration { done_reason } => ModelOutcome::CrateDefect {
@@ -3270,7 +3304,8 @@ fn is_account_refusal(err: &ProviderError) -> bool {
         | ProviderError::External { .. }
         | ProviderError::ResponseContract { .. }
         | ProviderError::EmptyCompletion { .. }
-        | ProviderError::NoGeneration { .. } => false,
+        | ProviderError::NoGeneration { .. }
+        | ProviderError::ContextLengthExceeded { .. } => false,
     }
 }
 
@@ -3727,10 +3762,15 @@ pub(crate) async fn dispatch_one_agent_rotating(
                 .then_some(endpoint),
             None => None,
         };
+        let model_key = ModelKey::of(current_provider.as_ref());
         let outcome = if let Some(endpoint) = refused_endpoint {
             ModelOutcome::AccountRefused {
                 detail: format!("{ACCOUNT_REFUSED_NOT_ATTEMPTED} ({endpoint})"),
                 endpoint,
+            }
+        } else if registry.is_model_excluded(&model_key).await {
+            ModelOutcome::ModelRejected {
+                detail: format!("{MODEL_REJECTED_NOT_ATTEMPTED} ({})", model_key.model),
             }
         } else {
             attempt_model(
@@ -3859,6 +3899,10 @@ pub(crate) async fn dispatch_one_agent_rotating(
                     .await;
                 registry.register_account_refusal(endpoint).await;
                 (RotationKind::AccountRefused, detail)
+            }
+            ModelOutcome::ModelRejected { detail } => {
+                registry.exclude_model(model_key).await;
+                (RotationKind::ContextLengthExceeded, detail)
             }
             ModelOutcome::Schema(detail) => {
                 // Schema failure is mage-local: this mage will not retry this
@@ -4553,6 +4597,7 @@ mod tests {
                 telemetry: crate::provider::CompletionTelemetry::unmeasured(),
                 cap: 4096,
             },
+            context_rejection(),
         ];
 
         for err in cases {
@@ -4586,6 +4631,10 @@ mod tests {
                     !RotationKind::AccountRefused.is_mage_local(),
                     "an account refusal condemns the endpoint for every seat"
                 ),
+                ModelOutcome::ModelRejected { .. } => assert_eq!(
+                    RotationKind::ContextLengthExceeded.scope(),
+                    crate::rotation::CondemnationScope::Model
+                ),
                 other => panic!("{rendered} produced no scoped outcome: {other:?}"),
             }
         }
@@ -4605,6 +4654,30 @@ mod tests {
 
     fn ep() -> EndpointId {
         EndpointId::new("https", "a.example", 443, None)
+    }
+
+    fn context_rejection() -> ProviderError {
+        ProviderError::ContextLengthExceeded {
+            status: 400,
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_context_rejection_is_a_model_rejection_with_or_without_an_endpoint() {
+        assert!(matches!(
+            provider_err_outcome(context_rejection(), Some(&ep())),
+            ModelOutcome::ModelRejected { .. }
+        ));
+        assert!(matches!(
+            provider_err_outcome(context_rejection(), None),
+            ModelOutcome::ModelRejected { .. }
+        ));
+    }
+
+    #[test]
+    fn a_context_rejection_never_feeds_the_endpoint_down_latch() {
+        assert!(!is_connection(&context_rejection()));
     }
     fn auth(status: u16) -> ProviderError {
         ProviderError::Auth {
@@ -10697,9 +10770,9 @@ mod characterization_tests {
     /// entry to `all_errors` and raise this number -- in that order, and never the number
     /// alone.
     ///
-    /// 19 = 12 variants - 2 with an inner cause + 6 (`ExternalErrorKind`)
+    /// 20 = 13 variants - 2 with an inner cause + 6 (`ExternalErrorKind`)
     ///                                          + 3 (`ResponseContractCause`)
-    const CHARACTERIZED_ROWS: usize = 19;
+    const CHARACTERIZED_ROWS: usize = 20;
 
     /// Forces the compiler to demand a decision per variant AND per inner cause.
     ///
@@ -10738,6 +10811,7 @@ mod characterization_tests {
             ProviderError::NestedSession => (),
             ProviderError::EmptyCompletion { .. } => (),
             ProviderError::NoGeneration { .. } => (),
+            ProviderError::ContextLengthExceeded { .. } => (),
             // NONE `_`: a new variant breaks compilation here first.
         }
     }
@@ -10800,6 +10874,10 @@ mod characterization_tests {
             ProviderError::NoGeneration {
                 done_reason: Some(FinishReason::Length),
             },
+            ProviderError::ContextLengthExceeded {
+                status: 400,
+                body: String::new(),
+            },
         ]
     }
 
@@ -10823,6 +10901,7 @@ mod characterization_tests {
             ModelOutcome::OversizedResponse { .. } => "OversizedResponse".to_string(),
             ModelOutcome::ExternalFailure { kind, .. } => format!("ExternalFailure/{kind:?}"),
             ModelOutcome::AccountRefused { .. } => "AccountRefused".to_string(),
+            ModelOutcome::ModelRejected { .. } => "ModelRejected".to_string(),
             ModelOutcome::Unexpected(_) => "Unexpected".to_string(),
         }
     }
@@ -10855,6 +10934,7 @@ mod characterization_tests {
         "MageLocal/ResponseContract",
         "MageLocal/EmptyCompletion",
         "CrateDefect",
+        "ModelRejected",
     ];
 
     /// DERIVED, never a second hand-written list.
@@ -10910,6 +10990,8 @@ mod characterization_tests {
         /// Condemns the endpoint, not the lineage: every candidate behind the same endpoint and
         /// credential leaves the run, and the lineage itself stays available elsewhere.
         Endpoint,
+        /// Condemns the model, not the lineage: that model on that endpoint leaves the run.
+        Model,
     }
 
     /// Read from production, never guessed: the only arm that calls
@@ -10951,6 +11033,7 @@ mod characterization_tests {
             // refusal needs one. Neither `RunWide` (that row means a lineage condemned for every
             // seat) nor `MageLocal` would be true of it.
             ModelOutcome::AccountRefused { .. } => Condemnation::Endpoint,
+            ModelOutcome::ModelRejected { .. } => Condemnation::Model,
             // NO `_`: a new variant breaks compilation.
         }
     }
@@ -11021,6 +11104,7 @@ mod characterization_tests {
                 Condemnation::Endpoint => panic!(
                     "this table classifies without an endpoint, so no row can condemn one: {err:?}"
                 ),
+                Condemnation::Model => {}
             }
 
             // THE COUPLING `is_mage_local` <-> `is_retryable`, load-bearing and until now

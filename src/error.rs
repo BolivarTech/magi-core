@@ -311,6 +311,9 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 /// ```compile_fail,E0639
 /// let _ = magi_core::error::ProviderError::NoGeneration { done_reason: None };
 /// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::ContextLengthExceeded { status: 400, body: String::new() };
+/// ```
 #[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ProviderError {
@@ -656,6 +659,17 @@ pub enum ProviderError {
         /// The termination reason observed, when the backend reported one.
         done_reason: Option<crate::provider::FinishReason>,
     },
+
+    /// The server said, in a field meant for machines, that the prompt does not fit the model's
+    /// context window.
+    #[error("context length exceeded (http {status})")]
+    #[non_exhaustive]
+    ContextLengthExceeded {
+        /// HTTP status code of the rejection.
+        status: u16,
+        /// The response body, as the server sent it.
+        body: String,
+    },
 }
 
 /// The `Display` text of [`ProviderError::Auth`]: the status alone when the failure came from an
@@ -779,6 +793,11 @@ impl ProviderError {
                 .debug_struct("NoGeneration")
                 .field("done_reason", done_reason)
                 .finish(),
+            Self::ContextLengthExceeded { status, body } => f
+                .debug_struct("ContextLengthExceeded")
+                .field("status", status)
+                .field("body", body)
+                .finish(),
         }
     }
 }
@@ -896,6 +915,11 @@ pub(crate) const STATUS_PAYMENT_REQUIRED: u16 = 402;
 /// [`STATUS_UNAUTHORIZED`].
 #[cfg(any(feature = "claude-api", feature = "openai-compat"))]
 pub(crate) const STATUS_FORBIDDEN: u16 = 403;
+
+/// HTTP status of a request the server would not process as sent. Read by the
+/// OpenAI-compatible provider, which tells a context-length rejection apart from the rest.
+#[cfg(feature = "openai-compat")]
+pub(crate) const STATUS_BAD_REQUEST: u16 = 400;
 
 /// Marker appended when text is cut, so a truncated message never reads as a complete one.
 ///
@@ -2011,6 +2035,29 @@ mod tests {
         let dbg = format!("{err:?}");
         assert!(!dbg.contains("MARKER"), "{dbg}");
         assert_eq!(dbg, "Auth { message_len: 17, status: Some(401) }");
+    }
+
+    #[test]
+    fn the_context_variant_never_displays_its_body() {
+        let e = ProviderError::ContextLengthExceeded {
+            status: 400,
+            body: "SECRET-MARKER".into(),
+        };
+        let shown = e.to_string();
+        assert_eq!(shown, "context length exceeded (http 400)");
+        assert!(!shown.contains("SECRET-MARKER"));
+    }
+
+    // `Debug` carries the body's length, never its text.
+    #[test]
+    fn the_context_variant_debug_shows_the_body_length_not_the_text() {
+        let e = ProviderError::ContextLengthExceeded {
+            status: 400,
+            body: "SECRET-MARKER".into(),
+        };
+        let dbg = format!("{e:?}");
+        assert!(!dbg.contains("SECRET-MARKER"), "{dbg}");
+        assert_eq!(dbg, "ContextLengthExceeded { status: 400, body_len: 13 }");
     }
 
     #[test]

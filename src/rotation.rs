@@ -159,24 +159,46 @@ pub(crate) struct Candidate {
 }
 
 /// The run-wide exclusions the candidate filter reads: lineages condemned by a transport
-/// failure (condition 3) and endpoints that refused the account (condition 7).
+/// failure (condition 3), endpoints that refused the account (condition 7) and models that
+/// rejected the request size (condition 8).
 ///
-/// Grouped so the filter keeps one parameter per kind of state (per-seat, run-wide, live). Both
-/// sets live in the [`LineageRegistry`] and only grow during a run.
+/// Grouped so the filter keeps one parameter per kind of state (per-seat, run-wide, live). The
+/// three sets live in the [`LineageRegistry`] and only grow during a run.
 pub(crate) struct RunWideExclusions<'a> {
     pub(crate) lineages: &'a BTreeSet<Lineage>,
     pub(crate) endpoints: &'a BTreeSet<EndpointId>,
+    pub(crate) models: &'a BTreeSet<ModelKey>,
 }
 
 impl<'a> RunWideExclusions<'a> {
-    /// Bundles the two run-wide exclusion sets.
+    /// Bundles the three run-wide exclusion sets.
     pub(crate) fn new(
         lineages: &'a BTreeSet<Lineage>,
         endpoints: &'a BTreeSet<EndpointId>,
+        models: &'a BTreeSet<ModelKey>,
     ) -> Self {
         Self {
             lineages,
             endpoints,
+            models,
+        }
+    }
+}
+
+/// A model served on one endpoint: the key of the run-wide set of models that rejected the
+/// request size.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct ModelKey {
+    pub(crate) endpoint: Option<EndpointId>,
+    pub(crate) model: String,
+}
+
+impl ModelKey {
+    /// The key of the model `provider` runs, on the endpoint it reports.
+    pub(crate) fn of(provider: &dyn LlmProvider) -> ModelKey {
+        ModelKey {
+            endpoint: provider.endpoint(),
+            model: provider.model().to_string(),
         }
     }
 }
@@ -280,6 +302,7 @@ impl RotationPolicy {
                 && !digest_collisions.contains_key(&c.model) // 5: proven digest collision with an active mage
                 && self.window_admits(c) // 6: context window large enough (or unknown)
                 && !c.endpoint.as_ref().is_some_and(|e| run_wide.endpoints.contains(e)) // 7: endpoint refused the account
+                && !run_wide.models.contains(&ModelKey { endpoint: c.endpoint.clone(), model: c.model.clone() }) // 8: this model on this endpoint rejected the request size
         })
     }
 
@@ -670,6 +693,7 @@ struct RegistryInner {
     crate_defect: Option<CrateDefectRecord>,
     condemned_endpoints: BTreeSet<EndpointId>,
     refused_by_seat: BTreeMap<AgentName, BTreeSet<EndpointId>>,
+    excluded_models: BTreeSet<ModelKey>,
 }
 
 /// What the registry keeps about a defect of THIS crate, so the run can be aborted from the
@@ -717,6 +741,7 @@ impl LineageRegistry {
                 crate_defect: None,
                 condemned_endpoints: BTreeSet::new(),
                 refused_by_seat: BTreeMap::new(),
+                excluded_models: BTreeSet::new(),
             }),
         }
     }
@@ -808,6 +833,17 @@ impl LineageRegistry {
             .await
             .condemned_endpoints
             .contains(endpoint)
+    }
+
+    /// Excludes the model `key` names for the rest of the run.
+    pub(crate) async fn exclude_model(&self, key: ModelKey) {
+        let _ = key;
+    }
+
+    /// `true` iff the model `key` names already rejected the request size during this run.
+    pub(crate) async fn is_model_excluded(&self, key: &ModelKey) -> bool {
+        let _ = key;
+        false
     }
 
     /// Records that `seat` saw `endpoint` refuse the account during this run.
@@ -931,6 +967,9 @@ pub enum RotationKind {
     /// A provider that reports no endpoint keeps the `Transport` route for a 401 or a 402. A
     /// 403 is never this cause.
     AccountRefused,
+    /// The server said the prompt does not fit the model's context window. **Model-wide**: that
+    /// model, on that endpoint, leaves the run for every seat; its lineage stays available.
+    ContextLengthExceeded,
     /// The model's response failed the verdict schema (after the corrective
     /// retry). **Mage-local**: the model answered — just not in the right
     /// shape — which says nothing about a DIFFERENT mage's completion from
@@ -994,6 +1033,7 @@ impl RotationKind {
         match self {
             RotationKind::Transport | RotationKind::Timeout => CondemnationScope::Lineage,
             RotationKind::AccountRefused => CondemnationScope::Endpoint,
+            RotationKind::ContextLengthExceeded => CondemnationScope::Model,
             RotationKind::Schema
             | RotationKind::OversizedResponse
             | RotationKind::ExternalFailure
@@ -1051,6 +1091,8 @@ pub enum CondemnationScope {
     Lineage,
     /// Every seat stops using every candidate behind the endpoint and credential.
     Endpoint,
+    /// Every seat stops using the model, on that endpoint, for the rest of the run.
+    Model,
 }
 
 impl fmt::Display for RotationKind {
@@ -1059,6 +1101,7 @@ impl fmt::Display for RotationKind {
             RotationKind::Transport => "transport",
             RotationKind::Timeout => "timeout",
             RotationKind::AccountRefused => "account_refused",
+            RotationKind::ContextLengthExceeded => "context_length_exceeded",
             RotationKind::Schema => "schema",
             RotationKind::OversizedResponse => "oversized_response",
             RotationKind::ExternalFailure => "external_failure",
@@ -1297,7 +1340,7 @@ impl LineageRegistry {
                 .collect();
             let Some(chosen) = policy.next_model(
                 &state.failed_lineages,
-                &RunWideExclusions::new(&g.run_failed, &g.condemned_endpoints),
+                &RunWideExclusions::new(&g.run_failed, &g.condemned_endpoints, &g.excluded_models),
                 &in_play,
                 &state.used,
                 &state.digest_collisions,
@@ -2151,7 +2194,7 @@ mod tests {
         let none = BTreeSet::new();
         p.next_model(
             &none,
-            &RunWideExclusions::new(&none, &BTreeSet::new()),
+            &RunWideExclusions::new(&none, &BTreeSet::new(), &BTreeSet::new()),
             &none,
             &BTreeSet::new(),
             &BTreeMap::new(),
@@ -2253,7 +2296,7 @@ mod tests {
         assert_eq!(
             p.next_model(
                 &empty(),
-                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new(), &BTreeSet::new()),
                 &empty(),
                 &empty_s(),
                 &empty_wr(),
@@ -2279,7 +2322,7 @@ mod tests {
         assert_eq!(
             p.next_model(
                 &failed,
-                &RunWideExclusions::new(&runf, &BTreeSet::new()),
+                &RunWideExclusions::new(&runf, &BTreeSet::new(), &BTreeSet::new()),
                 &in_play,
                 &empty_s(),
                 &empty_wr(),
@@ -2295,7 +2338,7 @@ mod tests {
         assert!(
             p.next_model(
                 &failed,
-                &RunWideExclusions::new(&runf, &BTreeSet::new()),
+                &RunWideExclusions::new(&runf, &BTreeSet::new(), &BTreeSet::new()),
                 &in_play,
                 &empty_s(),
                 &wr,
@@ -2308,7 +2351,7 @@ mod tests {
         assert!(
             p.next_model(
                 &failed,
-                &RunWideExclusions::new(&runf, &BTreeSet::new()),
+                &RunWideExclusions::new(&runf, &BTreeSet::new(), &BTreeSet::new()),
                 &in_play,
                 &used2,
                 &empty_wr(),
@@ -2324,7 +2367,7 @@ mod tests {
         assert!(
             p.next_model(
                 &empty(),
-                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new(), &BTreeSet::new()),
                 &empty(),
                 &empty_s(),
                 &empty_wr(),
@@ -2335,7 +2378,7 @@ mod tests {
         assert!(
             p.next_model(
                 &empty(),
-                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new(), &BTreeSet::new()),
                 &empty(),
                 &empty_s(),
                 &empty_wr(),
@@ -2347,7 +2390,7 @@ mod tests {
         assert!(
             p0.next_model(
                 &empty(),
-                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new(), &BTreeSet::new()),
                 &empty(),
                 &empty_s(),
                 &empty_wr(),
@@ -2363,7 +2406,7 @@ mod tests {
             RotationPolicy::for_tests_no_probe(vec![], 3)
                 .next_model(
                     &empty(),
-                    &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                    &RunWideExclusions::new(&empty(), &BTreeSet::new(), &BTreeSet::new()),
                     &empty(),
                     &empty_s(),
                     &empty_wr(),
@@ -2379,7 +2422,7 @@ mod tests {
         let a = p
             .next_model(
                 &empty(),
-                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new(), &BTreeSet::new()),
                 &empty(),
                 &empty_s(),
                 &empty_wr(),
@@ -2391,7 +2434,7 @@ mod tests {
         let b = p
             .next_model(
                 &empty(),
-                &RunWideExclusions::new(&empty(), &BTreeSet::new()),
+                &RunWideExclusions::new(&empty(), &BTreeSet::new(), &BTreeSet::new()),
                 &empty(),
                 &empty_s(),
                 &empty_wr(),
@@ -2995,15 +3038,18 @@ mod tests {
             RotationKind::ExternalFailure,
             RotationKind::EmptyCompletion,
             RotationKind::ResponseContract,
+            RotationKind::ContextLengthExceeded,
         ];
         assert_eq!(
             all.len(),
-            8,
-            "EIGHT causes: family 1 is mage-local too, and an account refusal is its own"
+            9,
+            "NINE causes: family 1 is mage-local too, an account refusal is its own, and so is a \
+             context-length rejection"
         );
         for k in all {
             match k {
                 RotationKind::Transport | RotationKind::Timeout | RotationKind::AccountRefused => {}
+                RotationKind::ContextLengthExceeded => {}
                 RotationKind::Schema
                 | RotationKind::OversizedResponse
                 | RotationKind::ExternalFailure
@@ -3030,6 +3076,10 @@ mod tests {
             (RotationKind::ExternalFailure, "\"external_failure\""),
             (RotationKind::EmptyCompletion, "\"empty_completion\""),
             (RotationKind::ResponseContract, "\"response_contract\""),
+            (
+                RotationKind::ContextLengthExceeded,
+                "\"context_length_exceeded\"",
+            ),
         ];
         for (kind, expected) in cases {
             assert_eq!(serde_json::to_string(&kind).unwrap(), expected);
@@ -3060,6 +3110,7 @@ mod tests {
             RotationKind::Transport,
             RotationKind::Timeout,
             RotationKind::AccountRefused,
+            RotationKind::ContextLengthExceeded,
         ] {
             assert!(
                 !k.is_mage_local(),
@@ -3089,7 +3140,7 @@ mod tests {
     // variant, and `SCOPE_ROWS` equals the number of variants. A new variant gets row `SCOPE_ROWS`, `SCOPE_ROWS` goes up
     // by one, and the variant joins `ALL_KINDS` (the `[_; SCOPE_ROWS]` length then forces the entry). Giving it row 8
     // while leaving `SCOPE_ROWS` at 8 and `ALL_KINDS` untouched keeps this test green with the new scope unchecked.
-    const SCOPE_ROWS: usize = 8;
+    const SCOPE_ROWS: usize = 9;
     fn expected_scope(kind: &RotationKind) -> (usize, CondemnationScope) {
         match kind {
             RotationKind::Transport => (0, CondemnationScope::Lineage),
@@ -3100,6 +3151,7 @@ mod tests {
             RotationKind::ExternalFailure => (5, CondemnationScope::Mage),
             RotationKind::EmptyCompletion => (6, CondemnationScope::Mage),
             RotationKind::ResponseContract => (7, CondemnationScope::Mage),
+            RotationKind::ContextLengthExceeded => (8, CondemnationScope::Model),
         }
     }
     const ALL_KINDS: [RotationKind; SCOPE_ROWS] = [
@@ -3111,6 +3163,7 @@ mod tests {
         RotationKind::ExternalFailure,
         RotationKind::EmptyCompletion,
         RotationKind::ResponseContract,
+        RotationKind::ContextLengthExceeded,
     ];
 
     #[test]
@@ -3141,6 +3194,31 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn excluding_a_model_condemns_neither_its_lineage_nor_its_endpoint() {
+        let reg = LineageRegistry::new(BTreeMap::new());
+        let key = ModelKey {
+            endpoint: Some(EndpointId::new("https", "a.example", 443, None)),
+            model: "big".into(),
+        };
+        reg.exclude_model(key.clone()).await;
+        assert!(reg.is_model_excluded(&key).await);
+        assert!(
+            !reg.is_endpoint_refused(key.endpoint.as_ref().unwrap())
+                .await
+        );
+        assert!(reg.run_failed_lineages().await.is_empty());
+        assert!(reg.connection_failed_lineages().await.is_empty());
+        let other_endpoint = ModelKey {
+            endpoint: Some(EndpointId::new("https", "b.example", 443, None)),
+            ..key
+        };
+        assert!(
+            !reg.is_model_excluded(&other_endpoint).await,
+            "same tag, other endpoint"
+        );
     }
 
     #[test]
