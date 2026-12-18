@@ -801,8 +801,9 @@ pub fn build_magi_against(
     }
 }
 
-/// The time cap of a run dispatched in serial mode: `worst_case_per_seat × seats + probes ×
-/// DEFAULT_PREFLIGHT_TIMEOUT + RECORD_SETTLE_TIMEOUT`.
+/// The time budget of a run dispatched in serial mode: `worst_case_per_seat × seats + probes ×
+/// DEFAULT_PREFLIGHT_TIMEOUT`. [`timed_region_cap`] adds the settle wait on top, as it does for
+/// every run.
 ///
 /// DERIVED, never configured: a serial run lasts the SUM of its seats, so a cap taken from the
 /// parallel budgets would cut a legitimate serial run with a `TIMEOUT` that says nothing about
@@ -818,10 +819,6 @@ pub fn build_magi_against(
 ///   lasts at most [`DEFAULT_PREFLIGHT_TIMEOUT`], because that bound is per probe. If the number
 ///   of probes or how each is bounded changes, this formula changes in the same commit, or the
 ///   cap falls short and a legitimate serial run times out.
-///
-/// * After `analyze()` returns, the runner waits up to [`RECORD_SETTLE_TIMEOUT`] for the proxy's
-///   last record, inside the same `tokio::time::timeout`. That wait is added too, so the cap
-///   bounds the whole timed region and not only the crate's part of it.
 ///
 /// The transparency and erosion probes are NOT inside it: they run once, before the first run
 /// and outside every measured one, under their own window.
@@ -851,12 +848,32 @@ pub fn serial_dispatch_budget(
     worst_case_per_seat
         .saturating_mul(seats)
         .saturating_add(DEFAULT_PREFLIGHT_TIMEOUT.saturating_mul(probes))
-        .saturating_add(RECORD_SETTLE_TIMEOUT)
 }
 
 /// The cap of one attempt's timed region: the run's budget plus [`RECORD_SETTLE_TIMEOUT`].
+///
+/// After the run returns, the runner waits up to [`RECORD_SETTLE_TIMEOUT`] for the proxy's last
+/// record, inside the same `tokio::time::timeout`. Adding that wait here, once and for every
+/// run, keeps the budget for the run's own work: a configured budget and a derived serial budget
+/// both mean the same thing, and neither is eaten by the wait.
+///
+/// The wait is usually instant ([`SpyProxy::settle`] returns at once when nothing is pending),
+/// so the cap grows by at most [`RECORD_SETTLE_TIMEOUT`] and only a run whose last record is late
+/// spends any of it.
+///
+/// # Parameters
+///
+/// * `run_budget` — the run's own budget, configured or derived.
+///
+/// # Returns
+///
+/// `run_budget + RECORD_SETTLE_TIMEOUT`, saturating at `Duration::MAX`.
+///
+/// # Complexity
+///
+/// `O(1)`.
 pub fn timed_region_cap(run_budget: Duration) -> Duration {
-    run_budget
+    run_budget.saturating_add(RECORD_SETTLE_TIMEOUT)
 }
 
 /// The ids [`RunSpec::all`] produces, without generating a payload.
