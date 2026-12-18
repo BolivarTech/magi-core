@@ -1903,6 +1903,19 @@ mod tests {
         );
     }
 
+    /// The expected time sums the configured budgets, and the serial run's cap is not one of
+    /// them: it is derived from the crate's worst case per seat and can be hours. Announcing the
+    /// sum without saying so would read as the most the stage can take.
+    #[test]
+    fn the_announced_time_says_the_serial_cap_is_derived_and_not_in_the_sum() {
+        let announced = announce_cost(&Config::default(), false);
+        assert!(
+            announced.contains("an expectation, not a cap")
+                && announced.contains("derived from the crate's worst case per seat"),
+            "announcement: {announced}"
+        );
+    }
+
     #[test]
     fn the_announced_cost_counts_every_seat_and_both_sides_of_the_wire() {
         // R31's worked example is arithmetic, and the announcement did not do
