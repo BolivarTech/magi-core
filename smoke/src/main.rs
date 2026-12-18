@@ -459,6 +459,9 @@ impl ExecutesRuns for runner::Runner {
 /// runs, so billing a run outside that count would put work inside an interval
 /// that reports a different set.
 ///
+/// Every result, offline or not, leaves with its `wall_clock` stamped here: the
+/// one place that sees a run from before its execution to after its retry.
+///
 /// # Parameters
 ///
 /// * `ledger` — the ledger the preflight already announced against.
@@ -475,11 +478,16 @@ async fn dispatch_measured(
 ) -> Vec<runner::RunResult> {
     let mut results = Vec::with_capacity(specs.len());
     for spec in specs {
-        if spec.id.uses_backend() {
-            results.push(ledger.measure(run.execute(spec)).await);
+        // Around the whole execution, retry included: what the run cost, the same span the
+        // ledger bills for a backend run. The ledger's own count of intervals is untouched.
+        let started = std::time::Instant::now();
+        let mut result = if spec.id.uses_backend() {
+            ledger.measure(run.execute(spec)).await
         } else {
-            results.push(run.execute(spec).await);
-        }
+            run.execute(spec).await
+        };
+        result.wall_clock = Some(started.elapsed());
+        results.push(result);
     }
     results
 }

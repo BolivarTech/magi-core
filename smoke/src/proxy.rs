@@ -77,7 +77,7 @@
 //!
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -769,6 +769,138 @@ pub struct SpyProxy {
     /// the value comes from and why the proxy must not be the component
     /// without a bound.
     client: reqwest::Client,
+    /// How many accepted requests have not had their record RESOLVED yet — pushed, or settled
+    /// without one on the paths that record nothing. Raised when a request is accepted and
+    /// lowered by the [`PendingRecord`] guard's `Drop`, so a panic in the relay resolves too.
+    pending: Arc<AtomicUsize>,
+    /// Woken on every resolution, so [`settle`](SpyProxy::settle) waits without polling.
+    resolved: Arc<tokio::sync::Notify>,
+}
+
+/// One accepted request whose record is not resolved yet.
+///
+/// Created when the request is accepted and consumed by whatever resolves it: the path that
+/// pushes its record, the path that legitimately records nothing, or the [`RecordingBody`]
+/// that pushes when the relayed body ends. Its `Drop` lowers the count and wakes
+/// [`SpyProxy::settle`], so the count goes down exactly once per request, a panic included.
+struct PendingRecord {
+    pending: Arc<AtomicUsize>,
+    resolved: Arc<tokio::sync::Notify>,
+}
+
+impl PendingRecord {
+    /// Counts one more accepted request.
+    ///
+    /// # Parameters
+    ///
+    /// * `proxy` — the proxy whose count this request joins.
+    fn accept(proxy: &SpyProxy) -> PendingRecord {
+        proxy
+            .pending
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        PendingRecord {
+            pending: Arc::clone(&proxy.pending),
+            resolved: Arc::clone(&proxy.resolved),
+        }
+    }
+}
+
+impl Drop for PendingRecord {
+    fn drop(&mut self) {
+        self.pending
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.resolved.notify_waiters();
+    }
+}
+
+/// The relayed body of a streamed response, owner of the upstream stream, which pushes the
+/// request's record when the response has finished reaching the client.
+///
+/// # When the record is pushed, and why there
+///
+/// Exactly once, at the first of three events:
+///
+/// 1. **The stream ended** (or, for a response that declared its `content-length`, its last
+///    declared byte was handed over).
+/// 2. **The stream failed.**
+/// 3. **The body was dropped before its end** — the client walked away.
+///
+/// For the first two the stamp and the push happen INSIDE `poll_frame`, in the same call that
+/// receives the end (or the error) from upstream and BEFORE that end is returned to hyper. A
+/// stamp taken in `Drop` would come after hyper may already have written the end to the
+/// socket, so the client could read its last byte, the crate dispatch its next seat, and the
+/// proxy stamp that seat's start before this one's end: an overlap that never happened, in a
+/// serial run that is correct. With the stamp in `poll_frame` the causal chain — this end
+/// stamped, the end reaches the client, the next seat is dispatched, its start stamped — makes
+/// that false overlap impossible. The third event stays in `Drop`: the client received no end,
+/// so nothing is dispatched because of it.
+///
+/// In every case the record is pushed BEFORE the [`PendingRecord`] guard lowers the count: the
+/// guard is a field, and fields are dropped after `Drop::drop` runs. Without that order
+/// [`SpyProxy::settle`] could report `true` while a record was still missing.
+///
+/// Dropping it drops the upstream response with it, which closes that connection instead of
+/// holding it to the end of a body nobody will read.
+struct RecordingBody {
+    inner: ProxyBody,
+    /// `Some` until the record is pushed.
+    record: Option<RequestRecord>,
+    /// Bytes still to be handed over when the response declared its length; `None` otherwise.
+    remaining: Option<u64>,
+    proxy: SpyProxy,
+    _pending: PendingRecord,
+}
+
+impl RecordingBody {
+    /// Pushes the record if it is still unpushed; a no-op afterwards.
+    fn resolve(&mut self) {
+        if let Some(rec) = self.record.take() {
+            self.proxy.push(rec);
+        }
+    }
+}
+
+impl hyper::body::Body for RecordingBody {
+    type Data = Bytes;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        let this = self.get_mut();
+        let polled = std::pin::Pin::new(&mut this.inner).poll_frame(cx);
+        match &polled {
+            std::task::Poll::Pending => {}
+            std::task::Poll::Ready(None) | std::task::Poll::Ready(Some(Err(_))) => this.resolve(),
+            std::task::Poll::Ready(Some(Ok(frame))) => {
+                // A body of declared length is complete for the client once its last byte is
+                // handed over, whether or not the upstream has reported its end yet.
+                if let (Some(left), Some(data)) = (this.remaining.as_mut(), frame.data_ref()) {
+                    *left = left.saturating_sub(data.len() as u64);
+                    if *left == 0 {
+                        this.resolve();
+                    }
+                }
+            }
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl Drop for RecordingBody {
+    fn drop(&mut self) {
+        // The client went away before the end: the record still lands, stamped now.
+        self.resolve();
+    }
 }
 
 impl SpyProxy {
@@ -908,13 +1040,50 @@ impl SpyProxy {
         }
     }
 
-    /// Waits until every request accepted so far has its record resolved.
+    /// Waits until every request accepted so far has its record resolved, or `within` runs out.
+    ///
+    /// Needed because nothing orders "the client read the last byte" before "the proxy saw the
+    /// end of the stream": a reader that takes the records the moment `analyze()` returns can
+    /// miss the last one.
+    ///
+    /// # Returns
+    ///
+    /// `true` when, at the instant it returns, no request accepted up to that instant is still
+    /// unresolved; `false` if `within` ran out first. It never marks the proxy degraded on its
+    /// own: what an unsettled registry means is the caller's decision.
+    ///
+    /// The count is re-read on every wake rather than photographed on entry, so a request
+    /// accepted while this waits is waited for too. Only resolutions wake it (an increment
+    /// cannot make the condition true). To lose no wake, each turn creates the `Notified`, pins
+    /// it and ENABLES it — a `Notified` registers its interest on its first poll, not when it
+    /// is created — and only then re-reads the count. When the deadline passes, the count is
+    /// read once more before answering `false`, so a lost wake costs latency up to the
+    /// deadline, never a false `false` over a proxy that already drained.
+    ///
+    /// A request accepted AFTER this returns is not covered, on purpose: the runner calls it
+    /// only once `analyze()` has returned and the crate sends nothing more.
     ///
     /// # Parameters
     ///
-    /// * `_within` — how long to wait at most.
-    pub async fn settle(&self, _within: Duration) -> bool {
-        true
+    /// * `within` — how long to wait at most.
+    ///
+    /// # Complexity
+    ///
+    /// `O(1)` per resolution: one counter read per wake.
+    pub async fn settle(&self, within: Duration) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let notified = self.resolved.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.pending.load(SeqCst) == 0 {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.pending.load(SeqCst) == 0;
+            }
+        }
     }
 
     fn push(&self, mut rec: RequestRecord) {
@@ -1020,6 +1189,8 @@ impl SpyProxy {
             injection: Arc::new(Mutex::new(None)),
             record_cap: max_recorded_body(payload_target_bytes),
             client,
+            pending: Arc::new(AtomicUsize::new(0)),
+            resolved: Arc::new(tokio::sync::Notify::new()),
         };
         let srv = this.clone();
         tokio::spawn(async move {
@@ -1084,6 +1255,10 @@ impl SpyProxy {
         req: hyper::Request<hyper::body::Incoming>,
         upstream: String,
     ) -> Result<hyper::Response<ProxyBody>, ConnectionDropped> {
+        // Counted and stamped BEFORE anything can fail: every path out of here resolves this
+        // guard exactly once, by pushing a record or by dropping it on a path that records none.
+        let pending = PendingRecord::accept(self);
+        let accepted_at = Instant::now();
         let (parts, body) = req.into_parts();
         // The path for ROUTING, which is compared against known endpoints, and the path WITH
         // its query for forwarding and recording, which is what the client actually sent.
@@ -1141,7 +1316,8 @@ impl SpyProxy {
                     .unwrap_or_else(|_| build_failed(LOCAL_BUILD_FAILED_STATUS)));
             }
         };
-        let rec = RequestRecord::record_of(&bytes, &target);
+        let mut rec = RequestRecord::record_of(&bytes, &target);
+        rec.started_at = accepted_at;
 
         // ONE push per request, AFTER the answer exists, so both halves land
         // in the same record. This connection owns `rec` until then — no
@@ -1258,8 +1434,23 @@ impl SpyProxy {
         let resp = self
             .forward(&method, &target, parts.headers, bytes, &upstream)
             .await;
-        self.push(rec.with_status_only(resp.status().as_u16()));
-        Ok(resp)
+        let (resp_parts, resp_body) = resp.into_parts();
+        let remaining = resp_parts
+            .headers
+            .get(hyper::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        let status = resp_parts.status.as_u16();
+        // The record is pushed when the BODY has reached the client, not now: a backend may send
+        // its headers at once and hold the body for the whole generation.
+        let relayed = RecordingBody {
+            inner: resp_body,
+            record: Some(rec.with_status_only(status)),
+            remaining,
+            proxy: self.clone(),
+            _pending: pending,
+        };
+        Ok(hyper::Response::from_parts(resp_parts, boxed(relayed)))
     }
 
     /// The probe path: buffers the response so it can be recorded. **Never

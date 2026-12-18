@@ -25,7 +25,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::alias::magi_core::error::{MagiError, ProviderError};
-use crate::alias::magi_core::orchestrator::{DispatchMode, Magi, MagiBuilder, MagiConfig};
+use crate::alias::magi_core::orchestrator::{
+    DispatchMode, Magi, MagiBuilder, MagiConfig, SerialOrder,
+};
 use crate::alias::magi_core::prompts;
 use crate::alias::magi_core::provider::{
     CompletionConfig, CompletionTelemetry, LlmProvider, ReasoningControl, RetryConfig,
@@ -34,7 +36,7 @@ use crate::alias::magi_core::provider::{
 use crate::alias::magi_core::providers::ollama::OllamaProvider;
 use crate::alias::magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
 use crate::alias::magi_core::reporting::MagiReport;
-use crate::alias::magi_core::rotation::{FallbackPool, Lineage};
+use crate::alias::magi_core::rotation::{FallbackPool, Lineage, DEFAULT_PREFLIGHT_TIMEOUT};
 use crate::alias::magi_core::schema::{AgentName, Mode};
 use crate::config::{Config, Fallback, RunId, Seat};
 use crate::external;
@@ -572,7 +574,12 @@ pub struct RunResult {
     pub injected_agent: Option<AgentName>,
     /// What a single-completion run measured — see [`RunContext::completion`].
     pub completion: Option<CompletionEvidence>,
-    /// The wall clock the dispatch loop measured for this run.
+    /// The wall clock the dispatch loop measured for this run, BOTH attempts included when it
+    /// was retried: what the run cost, the same span the cost ledger bills for a backend run.
+    ///
+    /// `None` when the run did not go through the dispatch loop — no constructor measures it,
+    /// the loop stamps it. A `TIMEOUT` carries its clock (what it spent up to the cut); the
+    /// field says nothing about the verdict.
     pub wall_clock: Option<Duration>,
 }
 
@@ -647,6 +654,9 @@ pub fn attempts_for(first: &RunOutcome) -> u32 {
 ///   indistinguishable from the one that exercises degradation, and the scenario
 ///   reading it can only report that it could not be tested.
 /// * `kind` — which provider backs them.
+/// * `reasoning` — what the run asks the backend to do with its reasoning channel.
+/// * `trace` — whether the run asks for the reasoning trace's text.
+/// * `dispatch` — whether the crate launches the seats together or one after another.
 ///
 /// # Errors
 ///
@@ -661,7 +671,7 @@ pub fn build_magi_against(
     kind: ProviderKind,
     reasoning: ReasoningControl,
     trace: bool,
-    _dispatch: DispatchMode,
+    dispatch: DispatchMode,
 ) -> Result<Magi, String> {
     let first = seats.first().ok_or("no seats configured")?;
     // The dispatch is on the BUILDER call, not on an erased Arc, because the two
@@ -698,6 +708,7 @@ pub fn build_magi_against(
             }
             builder
                 .with_fallback_pool(pool.build())
+                .with_dispatch_mode(dispatch)
                 // The control reaches the seats ONLY through here. A run that wants reasoning
                 // disabled and does not set it would still converge often enough to look
                 // configured, which is why the run declares it and the scenario reads what came
@@ -743,6 +754,7 @@ pub fn build_magi_against(
                 }
             }
             builder
+                .with_dispatch_mode(dispatch)
                 .with_completion_config(
                     CompletionConfig::default()
                         .with_reasoning(reasoning)
@@ -761,7 +773,10 @@ pub fn build_magi_against(
                 builder =
                     builder.with_agent(name, Arc::clone(&stub), Lineage::new(seat.lineage.clone()));
             }
-            builder.build().map_err(|e| e.to_string())
+            builder
+                .with_dispatch_mode(dispatch)
+                .build()
+                .map_err(|e| e.to_string())
         }
         // Not a configuration fault of the run but a routing fault of the CALLER: this kind
         // builds no trio by definition, and `Runner::run_once` dispatches it before reaching
@@ -776,19 +791,52 @@ pub fn build_magi_against(
     }
 }
 
-/// The time cap of a run dispatched in serial mode.
+/// The time cap of a run dispatched in serial mode: `worst_case_per_seat × seats + probes ×
+/// DEFAULT_PREFLIGHT_TIMEOUT`.
+///
+/// DERIVED, never configured: a serial run lasts the SUM of its seats, so a cap taken from the
+/// parallel budgets would cut a legitimate serial run with a `TIMEOUT` that says nothing about
+/// the crate.
+///
+/// # Preconditions it rests on, as an upper bound
+///
+/// * `worst_case_per_seat` bounds a seat's whole wall clock **including its rotations**
+///   (`timeout × calls_per_model × (1 + max_rotations)`) and **excludes** the probes, which
+///   this function adds apart. So the caller passes the `worst_case_per_seat()` of the `Magi`
+///   built with the SAME fallbacks the run uses, not one of a trio without a pool.
+/// * The preflight sends **exactly one** probe per target (seats plus fallbacks), and each
+///   lasts at most [`DEFAULT_PREFLIGHT_TIMEOUT`], because that bound is per probe. If the number
+///   of probes or how each is bounded changes, this formula changes in the same commit, or the
+///   cap falls short and a legitimate serial run times out.
+///
+/// The transparency and erosion probes are NOT inside it: they run once, before the first run
+/// and outside every measured one, under their own window.
+///
+/// # Saturation
+///
+/// Every step saturates, the count conversions included: a count that does not fit in `u32`
+/// becomes `u32::MAX`, never a truncation (`(1 << 32) as u32` is 0). An absurd input gives an
+/// absurd cap, never a small one.
 ///
 /// # Parameters
 ///
-/// * `_worst_case_per_seat` — the crate's worst case for one seat.
-/// * `_seats` — how many seats the run dispatches.
-/// * `_probes` — how many probes its preflight sends.
+/// * `worst_case_per_seat` — the crate's worst case for one seat, rotations included.
+/// * `seats` — how many seats the run dispatches.
+/// * `probes` — how many probes its preflight sends.
+///
+/// # Complexity
+///
+/// `O(1)`.
 pub fn serial_dispatch_budget(
-    _worst_case_per_seat: Duration,
-    _seats: usize,
-    _probes: usize,
+    worst_case_per_seat: Duration,
+    seats: usize,
+    probes: usize,
 ) -> Duration {
-    Duration::ZERO
+    let seats = u32::try_from(seats).unwrap_or(u32::MAX);
+    let probes = u32::try_from(probes).unwrap_or(u32::MAX);
+    worst_case_per_seat
+        .saturating_mul(seats)
+        .saturating_add(DEFAULT_PREFLIGHT_TIMEOUT.saturating_mul(probes))
 }
 
 /// The ids [`RunSpec::all`] produces, without generating a payload.
@@ -833,6 +881,7 @@ pub fn stage_e1_run_ids(no_backend: bool) -> Vec<RunId> {
         RunId::DialectMaxCompletionTokens,
         RunId::NativeReasoningDisabled,
         RunId::NativeReasoningEnabled,
+        RunId::SerialDispatch,
         RunId::NoBackend,
     ]
 }
@@ -922,6 +971,8 @@ impl RunSpec {
         // request already carries via `system_prompt_for`.
         let small_for_reasoning_disabled = small.clone();
         let small_for_reasoning_enabled = small.clone();
+        // The happy run's shape exactly, so its wall clock is the one this run is read against.
+        let small_for_serial = small.clone();
         let large_no_reasoning = payload::generate(repo_root, cfg.payload_target_bytes)?;
         Ok(vec![
             RunSpec {
@@ -1178,6 +1229,20 @@ impl RunSpec {
                 reasoning: ReasoningControl::Enabled,
                 trace: false,
                 dispatch: DispatchMode::Parallel,
+            },
+            // `S-D1` reads it: the happy run's shape, with the seats dispatched one after
+            // another in the crate's default order. Its seats come from the config, which the
+            // preflight already refuses unless it holds exactly `REQUIRED_SEATS`.
+            RunSpec {
+                id: RunId::SerialDispatch,
+                seats: cfg.seats.clone(),
+                fallbacks: cfg.fallbacks.clone(),
+                payload: small_for_serial,
+                injection: None,
+                providers: ProviderKind::Ollama,
+                reasoning: ReasoningControl::Default,
+                trace: false,
+                dispatch: DispatchMode::Serial(SerialOrder::default()),
             },
             no_backend_spec,
         ])
@@ -1477,11 +1542,7 @@ impl Runner {
         // and a reading taken when `tokio::time::timeout` fires IS the cap —
         // presented as an overrun it claimed a run had taken twice its budget.
         let cap = if spec.id == RunId::SerialDispatch {
-            serial_dispatch_budget(
-                Duration::ZERO,
-                spec.seats.len(),
-                spec.seats.len() + spec.fallbacks.len(),
-            )
+            self.serial_cap(spec)
         } else {
             self.config.budget(spec.id)
         };
@@ -1510,6 +1571,35 @@ impl Runner {
             // It ran out of time. A TIME failure is NOT a verdict about the
             // crate: it says the deployment is slower than the cap someone chose.
             Err(_) => timed_out(spec.id, cap, injected_agent(spec)),
+        }
+    }
+
+    /// The cap of the serial run, derived from the `Magi` that run builds.
+    ///
+    /// Built with the same proxy URL and arguments as `run_once`, so the worst case that fixes
+    /// the cap belongs to the trio that runs; building does no I/O. A trio that will not build
+    /// gets the configured budget instead: `run_once` then fails at once with "cannot test",
+    /// and no cap is ever reached.
+    ///
+    /// # Parameters
+    ///
+    /// * `spec` — the serial run.
+    fn serial_cap(&self, spec: &RunSpec) -> Duration {
+        match build_magi_against(
+            &self.proxy.base_url(),
+            &spec.seats,
+            &spec.fallbacks,
+            spec.providers,
+            spec.reasoning,
+            spec.trace,
+            spec.dispatch.clone(),
+        ) {
+            Ok(magi) => serial_dispatch_budget(
+                magi.worst_case_per_seat(),
+                spec.seats.len(),
+                spec.seats.len().saturating_add(spec.fallbacks.len()),
+            ),
+            Err(_) => self.config.budget(spec.id),
         }
     }
 

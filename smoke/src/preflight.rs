@@ -2471,6 +2471,8 @@ mod tests {
             // property was measured against.
             Ok("native reasoning disabled"),
             Ok("native reasoning enabled"),
+            // The serial dispatch run ends like the happy one.
+            Ok("serial dispatch"),
         ];
         assert_eq!(outcomes.len(), announced, "one outcome per announced run");
         for outcome in outcomes {
