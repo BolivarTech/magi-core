@@ -2204,9 +2204,8 @@ mod tests {
     // Too few seats left to reach consensus is the crate telling the truth about the
     // world around it, not `analyze()` breaking; reading it as a crate failure sends
     // whoever runs this into the crate over a backend that died. The variant can no
-    // longer be built by literal outside the crate, so a real run produces it. Its
-    // sibling `EndpointDown` cannot be produced here without a dead endpoint and a
-    // pool; the live `S-R5b` scenario covers its classification.
+    // longer be built by literal outside the crate, so a real run produces it, as the
+    // test after this one does for its sibling `EndpointDown`.
     #[tokio::test]
     async fn a_real_insufficient_agents_is_an_environment_failure() {
         let stub: Arc<dyn LlmProvider> = Arc::new(crate::external::AlwaysFailsExternally);
@@ -2216,6 +2215,30 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, MagiError::InsufficientAgents { .. }));
+        assert_eq!(classify_error(&err), ErrorClass::Environment);
+    }
+
+    /// The sibling of the test above. A dead endpoint is the crate reporting the world, not
+    /// failing: built the way the `EndpointDown` run builds it (the default trio and pool on
+    /// `OllamaProvider`), against a port that refuses every connection at once.
+    #[tokio::test]
+    async fn a_real_endpoint_down_is_an_environment_failure() {
+        let cfg = Config::default();
+        let magi = build_magi_against(
+            "http://127.0.0.1:1",
+            &cfg.seats,
+            &cfg.fallbacks,
+            ProviderKind::Ollama,
+            ReasoningControl::Default,
+            false,
+            DispatchMode::Parallel,
+        )
+        .expect("the default trio builds");
+        let err = magi
+            .analyze(&Mode::CodeReview, "fn main() {}")
+            .await
+            .unwrap_err();
+        assert!(is_endpoint_down(&err), "expected EndpointDown, got {err}");
         assert_eq!(classify_error(&err), ErrorClass::Environment);
     }
 
