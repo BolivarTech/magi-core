@@ -4,32 +4,205 @@
 
 //! The invalid-key account refusal scenario, `S-AR1`.
 
-use crate::runner::Scenario;
-#[cfg(test)]
-use crate::runner::{Assertion, RunContext};
+use crate::config::RunId;
+use crate::runner::{
+    http_status_in, Assertion, BackendNeed, ErrorClass, RefusalReading, RunContext, Scenario,
+    Source, VendorProbeBlock, DELIBERATELY_INVALID_API_KEY, INVALID_KEY_LINEAGES,
+};
 
-#[cfg(test)]
+/// The verdict row: an invalid key must end the run in an account refusal after one request.
 const NAME_INVALID_KEY_REFUSED: &str =
     "an obviously invalid key ends the run in an account refusal that names the vendor, after one request";
-#[cfg(test)]
+/// The leak row: the rejected key must not appear in anything the crate rendered.
 const NAME_KEY_NEVER_RENDERED: &str =
     "the rejected key never appears in the rendered error, the per-seat causes or the report";
-#[cfg(test)]
+/// The verdict row's name when the vendor never answered the credential-free probe.
 const NAME_VENDOR_PROBE_NO_ANSWER: &str =
     "the vendor did not answer a credential-free probe, so the invalid-key question was not asked";
-#[cfg(test)]
+/// The verdict row's name when the vendor answered the probe with a server error.
 const NAME_VENDOR_PROBE_SERVER_ERROR: &str =
     "the vendor answered a credential-free probe with a server error, so the invalid-key question was not asked";
 
-/// The row `S-AR1` produces.
-#[cfg(test)]
-fn s_ar1_invalid_key_is_an_account_refusal(_ctx: &RunContext<'_>) -> Vec<Assertion> {
-    Vec::new()
+/// Why both rows skip a run that produced neither a report nor a typed failure.
+const NEVER_HAPPENED_REASON: &str = "the run never happened";
+/// The first status that is a server error.
+const SERVER_ERROR_FLOOR: u16 = 500;
+/// HTTP 401, which the crate reads as an account refusal.
+const STATUS_UNAUTHORIZED: u16 = 401;
+/// HTTP 402, which the crate reads as an account refusal.
+const STATUS_PAYMENT_REQUIRED: u16 = 402;
+/// How many seats the first refusal leaves undispatched: every seat but the one that was asked.
+const SEATS_LEFT_UNASKED: usize = INVALID_KEY_LINEAGES.len() - 1;
+
+/// What a typed failure's per-seat causes say about the vendor's status.
+///
+/// # Parameters
+///
+/// * `reading` — what the run read off its typed error.
+fn first_status_cause(reading: &RefusalReading) -> Option<(&str, u16)> {
+    reading
+        .causes
+        .iter()
+        .find_map(|cause| http_status_in(cause).map(|status| (cause.as_str(), status)))
 }
 
-/// The scenarios this module contributes.
+/// The verdict row, over a run the vendor was actually asked.
+///
+/// Classification, first match wins: no evidence at all `SKIP`; a report `OBSERVED` (the vendor
+/// accepted the key, its choice); a crate failure `FAIL`; a refusal naming exactly the
+/// configured endpoint with every other seat unasked `PASS`; any other refusal `FAIL`; no
+/// refusal despite a 401 or 402 in a cause `FAIL`; otherwise the vendor's own answer: a 5xx
+/// `SKIP`, any other status `OBSERVED`, no status at all `SKIP`.
+///
+/// # Parameters
+///
+/// * `ctx` — what the run produced.
+fn verdict_row(ctx: &RunContext<'_>) -> Assertion {
+    let name = NAME_INVALID_KEY_REFUSED;
+    let Some(reading) = ctx.account_refusal else {
+        return if ctx.report.is_some() {
+            observed_acceptance()
+        } else {
+            Assertion::skip(name, NEVER_HAPPENED_REASON)
+        };
+    };
+    if ctx.report.is_some() {
+        return observed_acceptance();
+    }
+    if ctx.error_class == Some(ErrorClass::CrateFailure) {
+        return Assertion {
+            name,
+            state: crate::outcome::ScenarioState::Fail,
+        };
+    }
+    if reading.refused {
+        let names_the_configured_endpoint =
+            reading
+                .configured_endpoint
+                .as_ref()
+                .is_some_and(|configured| {
+                    reading.endpoints.len() == 1 && &reading.endpoints[0] == configured
+                });
+        let held = names_the_configured_endpoint && reading.not_dispatched == SEATS_LEFT_UNASKED;
+        return pass_or_fail(name, held);
+    }
+    if reading.causes.iter().any(|cause| {
+        matches!(
+            http_status_in(cause),
+            Some(STATUS_UNAUTHORIZED | STATUS_PAYMENT_REQUIRED)
+        )
+    }) {
+        return pass_or_fail(name, false);
+    }
+    match first_status_cause(reading) {
+        Some((cause, status)) if status >= SERVER_ERROR_FLOOR => Assertion::skip(
+            name,
+            format!("the vendor answered the probe and then failed the request: {cause}"),
+        ),
+        Some((cause, status)) => Assertion {
+            name,
+            state: crate::outcome::ScenarioState::Observed(format!(
+                "the vendor answered {status} to an invalid key: {cause}"
+            )),
+        },
+        None => Assertion::skip(
+            name,
+            format!(
+                "the request did not reach the vendor: {}",
+                reading
+                    .causes
+                    .first()
+                    .map(String::as_str)
+                    .or(ctx.error)
+                    .unwrap_or("no cause was recorded")
+            ),
+        ),
+    }
+}
+
+/// The observation for a vendor that accepted the invalid key and answered.
+fn observed_acceptance() -> Assertion {
+    Assertion {
+        name: NAME_INVALID_KEY_REFUSED,
+        state: crate::outcome::ScenarioState::Observed(
+            "the vendor accepted an obviously invalid key and answered".to_string(),
+        ),
+    }
+}
+
+/// `PASS` when `held`, `FAIL` otherwise.
+fn pass_or_fail(name: &'static str, held: bool) -> Assertion {
+    Assertion {
+        name,
+        state: if held {
+            crate::outcome::ScenarioState::Pass
+        } else {
+            crate::outcome::ScenarioState::Fail
+        },
+    }
+}
+
+/// The leak row: the key must appear in none of the rendered error, the per-seat causes, the
+/// endpoints or the serialised report. A property of the crate, even if the vendor echoes the
+/// key in its own body: that body never reaches the error text.
+///
+/// # Parameters
+///
+/// * `ctx` — what the run produced.
+fn leak_row(ctx: &RunContext<'_>) -> Assertion {
+    let name = NAME_KEY_NEVER_RENDERED;
+    if ctx.report.is_none() && ctx.account_refusal.is_none() {
+        return Assertion::skip(name, NEVER_HAPPENED_REASON);
+    }
+    let mut rendered: Vec<String> = ctx.error.map(str::to_string).into_iter().collect();
+    if let Some(reading) = ctx.account_refusal {
+        rendered.extend(reading.causes.iter().cloned());
+        rendered.extend(reading.endpoints.iter().cloned());
+    }
+    if let Some(report) = ctx.report {
+        match serde_json::to_string(report) {
+            Ok(json) => rendered.push(json),
+            Err(e) => {
+                return Assertion::skip(name, format!("the report did not serialise: {e}"));
+            }
+        }
+    }
+    pass_or_fail(
+        name,
+        !rendered
+            .iter()
+            .any(|text| text.contains(DELIBERATELY_INVALID_API_KEY)),
+    )
+}
+
+/// `S-AR1`: the verdict row and the leak row, or both out of scope when the vendor never
+/// answered the credential-free probe.
+///
+/// # Parameters
+///
+/// * `ctx` — what the invalid-key run produced.
+fn s_ar1_invalid_key_is_an_account_refusal(ctx: &RunContext<'_>) -> Vec<Assertion> {
+    if let Some(block) = ctx.vendor_probe_blocked {
+        let verdict_name = match block {
+            VendorProbeBlock::NoAnswer(_) => NAME_VENDOR_PROBE_NO_ANSWER,
+            VendorProbeBlock::ServerError(_) => NAME_VENDOR_PROBE_SERVER_ERROR,
+        };
+        return vec![
+            Assertion::out_of_scope(verdict_name),
+            Assertion::out_of_scope(NAME_KEY_NEVER_RENDERED),
+        ];
+    }
+    vec![verdict_row(ctx), leak_row(ctx)]
+}
+
+/// The scenarios this module contributes: `S-AR1` over the invalid-key run.
 pub fn ar_scenarios() -> Vec<Scenario> {
-    Vec::new()
+    vec![Scenario {
+        id: "S-AR1",
+        source: Source::Run(RunId::AccountRefusedInvalidKey),
+        backend_tag: BackendNeed::Required,
+        assert_fn: s_ar1_invalid_key_is_an_account_refusal,
+    }]
 }
 
 #[cfg(test)]

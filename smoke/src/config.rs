@@ -312,7 +312,6 @@ pub enum RunId {
     /// The trio pointed straight at the real vendor's OpenAI-compatible endpoint with a key
     /// that is invalid on purpose, dispatched serially with every seat required. `S-AR1`
     /// reads whether the crate ends the run in an account refusal after a single request.
-    #[cfg(test)]
     AccountRefusedInvalidKey,
     NoBackend,
 }
@@ -337,7 +336,6 @@ impl RunId {
             Self::NativeReasoningDisabled => "native_reasoning_disabled",
             Self::NativeReasoningEnabled => "native_reasoning_enabled",
             Self::SerialDispatch => "serial_dispatch",
-            #[cfg(test)]
             Self::AccountRefusedInvalidKey => "account_refused_invalid_key",
             Self::NoBackend => "no_backend",
         }
@@ -365,7 +363,6 @@ impl RunId {
             | Self::NativeReasoningDisabled
             | Self::NativeReasoningEnabled
             | Self::SerialDispatch => true,
-            #[cfg(test)]
             Self::AccountRefusedInvalidKey => true,
             Self::NoBackend => false,
         }
@@ -568,7 +565,6 @@ impl Config {
             RunId::SerialDispatch => self.budgets.happy_secs,
             // ONE rejected request and a ten-second credential-free probe: a strict subset of
             // what the happy run pays for, so it borrows that budget too.
-            #[cfg(test)]
             RunId::AccountRefusedInvalidKey => self.budgets.happy_secs,
             RunId::NoBackend => self.budgets.no_backend_secs,
         };

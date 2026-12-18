@@ -1289,7 +1289,9 @@ pub(crate) fn is_large_payload(run: RunId) -> bool {
 /// * `cfg` — the loaded configuration, for the seat count.
 /// * `run` — the run being priced.
 fn completions_for(cfg: &Config, run: RunId) -> usize {
-    if is_single_completion(run) {
+    // The invalid-key run is a trio, but the quorum cut stops it after its first seat: it is
+    // priced by the request it sends, not by the seats it builds.
+    if run == RunId::AccountRefusedInvalidKey || is_single_completion(run) {
         1
     } else {
         cfg.seats.len()
@@ -1330,7 +1332,6 @@ fn output_cap_for(run: RunId) -> usize {
         | RunId::NativeReasoningEnabled
         | RunId::SerialDispatch
         | RunId::NoBackend => CompletionConfig::default().max_tokens as usize,
-        #[cfg(test)]
         RunId::AccountRefusedInvalidKey => CompletionConfig::default().max_tokens as usize,
     }
 }
@@ -1365,7 +1366,6 @@ fn is_single_completion(run: RunId) -> bool {
         | RunId::EndpointDown
         | RunId::SerialDispatch
         | RunId::NoBackend => false,
-        #[cfg(test)]
         RunId::AccountRefusedInvalidKey => false,
     }
 }

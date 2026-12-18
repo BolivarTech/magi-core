@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::alias::magi_core::consensus::ConsensusConfig;
 use crate::alias::magi_core::error::{MagiError, ProviderError};
 use crate::alias::magi_core::orchestrator::{
     DispatchMode, Magi, MagiBuilder, MagiConfig, SerialOrder,
@@ -237,10 +238,8 @@ pub struct RefusalReading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VendorProbeBlock {
     /// The credential-free probe got no HTTP answer; carries the transport error text.
-    #[cfg(test)]
     NoAnswer(String),
     /// The credential-free probe got a server error; carries the status.
-    #[cfg(test)]
     ServerError(u16),
 }
 
@@ -532,7 +531,6 @@ pub enum ProviderKind {
     /// The trio pointed straight at the vendor's OpenAI-compatible endpoint with a key that is
     /// invalid on purpose; built by [`build_invalid_key_magi`], never by the proxy-bound
     /// builder.
-    #[cfg(test)]
     RemoteInvalidKey,
 }
 
@@ -843,7 +841,6 @@ pub fn build_magi_against(
         // here. Refused rather than given a trio it never asked for, so a caller that
         // misroutes it reads "could not test" with the reason instead of a run that
         // measured the wrong thing.
-        #[cfg(test)]
         ProviderKind::RemoteInvalidKey => Err(
             "the invalid-key run builds its own trio against the vendor, never through the proxy"
                 .to_string(),
@@ -986,6 +983,7 @@ pub fn stage_e1_run_ids(no_backend: bool) -> Vec<RunId> {
         RunId::NativeReasoningDisabled,
         RunId::NativeReasoningEnabled,
         RunId::SerialDispatch,
+        RunId::AccountRefusedInvalidKey,
         RunId::NoBackend,
     ]
 }
@@ -1077,6 +1075,9 @@ impl RunSpec {
         let small_for_reasoning_enabled = small.clone();
         // The happy run's shape exactly, so its wall clock is the one this run is read against.
         let small_for_serial = small.clone();
+        // The invalid-key run is about the verdict of a vendor on one key, not the content: the
+        // cheapest payload serves.
+        let small_for_invalid_key = small.clone();
         let large_no_reasoning = payload::generate(repo_root, cfg.payload_target_bytes)?;
         Ok(vec![
             RunSpec {
@@ -1344,6 +1345,21 @@ impl RunSpec {
                 payload: small_for_serial,
                 injection: None,
                 providers: ProviderKind::Ollama,
+                reasoning: ReasoningControl::Default,
+                trace: false,
+                dispatch: DispatchMode::Serial(SerialOrder::default()),
+            },
+            // `S-AR1` reads it: the trio against the real vendor with a key that is invalid on
+            // purpose. Serial, because with every seat required the quorum cut then stops the
+            // run after the first rejected request. The seats come from the config only to
+            // satisfy the shape of a spec; this run reads none of them.
+            RunSpec {
+                id: RunId::AccountRefusedInvalidKey,
+                seats: cfg.seats.clone(),
+                fallbacks: Vec::new(),
+                payload: small_for_invalid_key,
+                injection: None,
+                providers: ProviderKind::RemoteInvalidKey,
                 reasoning: ReasoningControl::Default,
                 trace: false,
                 dispatch: DispatchMode::Serial(SerialOrder::default()),
@@ -1727,6 +1743,10 @@ impl Runner {
         if spec.providers == ProviderKind::SingleCompletionNative {
             return Self::complete_once_native(proxy, spec, mark).await;
         }
+        // The one run that never touches the proxy: it talks to the real vendor directly.
+        if spec.providers == ProviderKind::RemoteInvalidKey {
+            return Self::run_invalid_key(spec).await;
+        }
         let magi = match build_magi_against(
             &proxy.base_url(),
             &spec.seats,
@@ -1979,6 +1999,31 @@ impl Runner {
             wall_clock: None,
         }
     }
+
+    /// The invalid-key run: probes the vendor without a credential, then sends the trio's one
+    /// request carrying a key that is invalid on purpose.
+    ///
+    /// # Why it bypasses the proxy
+    ///
+    /// This is the harness's second deliberate exception to "every request goes through the
+    /// proxy" (the first is the direct half of the transparency probe). The proxy forwards to
+    /// ONE upstream, the local Ollama daemon, which signs with its own session and never
+    /// relays a bearer; a second upstream for one request that costs no credit would be new
+    /// code in the most delicate piece of the harness, to observe something the scenario does
+    /// not read. `S-AR1` judges what `analyze()` returned and the causes the crate wrote,
+    /// never the wire, so `records` stays empty for this run.
+    ///
+    /// # Parameters
+    ///
+    /// * `spec` — the run: its payload and dispatch mode.
+    async fn run_invalid_key(spec: &RunSpec) -> RunResult {
+        run_invalid_key_against(
+            REMOTE_OPENAI_COMPAT_BASE_URL,
+            &spec.payload.text,
+            spec.dispatch.clone(),
+        )
+        .await
+    }
 }
 
 /// The crate's own system prompt for a seat, for the run that speaks to one provider
@@ -2192,82 +2237,292 @@ fn is_endpoint_down(e: &MagiError) -> bool {
     matches!(e, MagiError::EndpointDown { .. })
 }
 
-/// The key the invalid-key run sends: invalid on purpose, and not a secret.
-#[cfg(test)]
+/// The vendor endpoint the invalid-key run talks to: Ollama's OpenAI-compatible API, reached
+/// directly and never through the proxy.
+pub(crate) const REMOTE_OPENAI_COMPAT_BASE_URL: &str = "https://ollama.com/v1";
+
+/// The key the invalid-key run sends. Invalid on purpose and legible as such: it is not a
+/// secret, it is never replaced by a real key, and it is never read from the environment or
+/// the configuration. If a vendor ever accepted it, `S-AR1` says so (`OBSERVED`) rather than
+/// hiding it.
 pub(crate) const DELIBERATELY_INVALID_API_KEY: &str = "magi-smoke-deliberately-invalid-key";
-/// The model the invalid-key run names.
-#[cfg(test)]
+
+/// The model the invalid-key run names, in the vendor's own spelling (no `-cloud` suffix,
+/// which belongs to the local daemon). It does not decide the verdict: any answer other than
+/// 401 or 402 is recorded as an observation.
 pub(crate) const INVALID_KEY_MODEL: &str = "gpt-oss:120b";
-/// One lineage per seat of the invalid-key trio.
-#[cfg(test)]
+
+/// One lineage per seat of the invalid-key trio. The trio has no rotation pool, so they only
+/// satisfy the builder's contract.
 pub(crate) const INVALID_KEY_LINEAGES: [&str; 3] =
     ["invalid-key-a", "invalid-key-b", "invalid-key-c"];
-#[cfg(test)]
+
+/// How the crate renders an `Auth` error that carries a status: `auth error {status}`.
 const AUTH_ERROR_MARKER: &str = "auth error ";
-#[cfg(test)]
+
+/// How the crate renders an `Http` error: `http error {status}`.
 const HTTP_ERROR_MARKER: &str = "http error ";
-/// The longest the credential-free probe waits for the vendor.
-#[cfg(test)]
+
+/// How many digits an HTTP status has.
+const STATUS_DIGITS: usize = 3;
+
+/// The longest the credential-free probe waits for the vendor before reporting no answer.
 pub(crate) const VENDOR_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Reads what a typed failure said, by variant.
-#[cfg(test)]
-fn refusal_reading_of(_e: &MagiError) -> RefusalReading {
-    RefusalReading::default()
+/// Reads what a typed failure said, by variant and never by its rendered text.
+///
+/// The causes and the not-dispatched count come from the `partial` of the four variants that
+/// carry one; any other error reads as empty. `configured_endpoint` is left `None`: only the
+/// run knows which endpoint it configured.
+///
+/// # Parameters
+///
+/// * `e` — the failure `analyze()` returned.
+fn refusal_reading_of(e: &MagiError) -> RefusalReading {
+    let (refused, endpoints, partial) = match e {
+        MagiError::AccountRefused {
+            endpoints, partial, ..
+        } => (true, endpoints.clone(), Some(partial)),
+        MagiError::InsufficientAgents { partial, .. }
+        | MagiError::EndpointDown { partial, .. }
+        | MagiError::CrateDefect { partial, .. } => (false, Vec::new(), Some(partial)),
+        _ => (false, Vec::new(), None),
+    };
+    RefusalReading {
+        refused,
+        endpoints,
+        causes: partial
+            .map(|p| p.causes.values().cloned().collect())
+            .unwrap_or_default(),
+        not_dispatched: partial.map_or(0, |p| p.not_dispatched.len()),
+        configured_endpoint: None,
+    }
 }
 
-/// The HTTP status a per-seat cause carries, if the crate wrote one.
-#[cfg(test)]
-pub(crate) fn http_status_in(_cause: &str) -> Option<u16> {
-    let _markers = [AUTH_ERROR_MARKER, HTTP_ERROR_MARKER];
-    None
+/// The HTTP status a per-seat cause carries, when the crate wrote one.
+///
+/// Finds the FIRST occurrence (lowest position, whichever marker) of `auth error ` or
+/// `http error ` and returns the three ASCII digits right after it, provided the text then ends
+/// or continues with a non-digit. Anything else is `None`: a number elsewhere in the text, a
+/// four-digit run, or an `Auth` error without a status (`auth error: …`, crate-authored text).
+///
+/// # Parameters
+///
+/// * `cause` — one per-seat cause, as the crate rendered it.
+///
+/// # Complexity
+///
+/// `O(n)` in the length of `cause`.
+pub(crate) fn http_status_in(cause: &str) -> Option<u16> {
+    let (at, marker) = [AUTH_ERROR_MARKER, HTTP_ERROR_MARKER]
+        .into_iter()
+        .filter_map(|marker| cause.find(marker).map(|at| (at, marker)))
+        .min_by_key(|(at, _)| *at)?;
+    let rest = &cause.as_bytes()[at + marker.len()..];
+    let digits = rest.get(..STATUS_DIGITS)?;
+    if !digits.iter().all(u8::is_ascii_digit)
+        || rest.get(STATUS_DIGITS).is_some_and(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
-/// Builds the invalid-key trio.
-#[cfg(test)]
-pub fn build_invalid_key_magi(
-    _base_url: &str,
-    _model: &str,
-    _dispatch: DispatchMode,
-) -> Result<Magi, String> {
-    Err(format!(
-        "not built yet: {} seats",
-        INVALID_KEY_LINEAGES.len()
-    ))
-}
-
-/// The endpoint the invalid-key providers render as.
-#[cfg(test)]
-pub fn invalid_key_endpoint(_base_url: &str, _model: &str) -> Result<Option<String>, String> {
-    Err("not built yet".to_string())
-}
-
-/// What a credential-free probe's answer means for the question.
-#[cfg(test)]
-pub(crate) fn vendor_probe_block(_probe: Result<u16, String>) -> Option<VendorProbeBlock> {
-    None
-}
-
-/// The credential-free probe itself.
-#[cfg(test)]
-async fn probe_vendor(_base_url: &str) -> Result<u16, String> {
-    Err(format!(
-        "not built yet (probe window {VENDOR_PROBE_TIMEOUT:?})"
-    ))
-}
-
-/// The invalid-key run against `base_url`.
-#[cfg(test)]
-async fn run_invalid_key_against(
-    _base_url: &str,
-    _payload: &str,
-    _dispatch: DispatchMode,
-) -> RunResult {
-    let probe = probe_vendor(_base_url).await;
-    RunResult::cannot_test(
-        RunId::AccountRefusedInvalidKey,
-        format!("not built yet: {probe:?}"),
+/// One provider speaking to the vendor with the invalid key.
+///
+/// Shared by [`build_invalid_key_magi`] and [`invalid_key_endpoint`], so the endpoint the
+/// error names and the endpoint the run configured come from one construction.
+///
+/// # Errors
+///
+/// The provider's own failure to build (bad URL), rendered.
+fn invalid_key_provider(base_url: &str, model: &str) -> Result<OpenAiCompatibleProvider, String> {
+    OpenAiCompatibleProvider::with_dialect(
+        base_url,
+        model,
+        Some(DELIBERATELY_INVALID_API_KEY.to_string()),
+        Dialect::MaxTokens,
+        DEFAULT_CLIENT_TIMEOUT,
     )
+    .map_err(|e| e.to_string())
+}
+
+/// Builds the invalid-key trio: three `OpenAiCompatibleProvider`s, one per seat, each carrying
+/// [`DELIBERATELY_INVALID_API_KEY`] as its bearer, with no rotation pool and no retry wrapper.
+///
+/// `min_agents` equals the number of seats, so the quorum is unreachable after the first seat
+/// that answers without a verdict: with the seats dispatched serially the run sends ONE request
+/// while the vendor refuses the key (401, 402, 403, 400, 429, 5xx or a network failure: the
+/// count is `0 + 2 < 3`). If the vendor accepted the key and answered, the quorum would stay
+/// reachable and all three seats would be dispatched, up to six requests when a successful
+/// answer is malformed and triggers the corrective retry.
+///
+/// That count rests on a second fact: a provider error (401/402/403/5xx/network) does not
+/// trigger the seat's corrective retry, which only runs after a successful but malformed
+/// answer. If that changed, a vendor answering 5xx would cost two requests.
+///
+/// # Parameters
+///
+/// * `base_url` — the vendor's OpenAI-compatible base URL; tests point it at a local stub.
+/// * `model` — the model every seat names.
+/// * `dispatch` — how the seats are dispatched; the run uses serial.
+///
+/// # Errors
+///
+/// A provider that does not build, or a builder that refuses the trio, rendered.
+pub fn build_invalid_key_magi(
+    base_url: &str,
+    model: &str,
+    dispatch: DispatchMode,
+) -> Result<Magi, String> {
+    let default: Arc<dyn LlmProvider> = Arc::new(invalid_key_provider(base_url, model)?);
+    let mut builder = MagiBuilder::new(default);
+    let seats = [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar];
+    for (name, lineage) in seats.into_iter().zip(INVALID_KEY_LINEAGES) {
+        let provider: Arc<dyn LlmProvider> = Arc::new(invalid_key_provider(base_url, model)?);
+        builder = builder.with_agent(name, provider, Lineage::new(lineage));
+    }
+    let mut consensus = ConsensusConfig::default();
+    consensus.min_agents = INVALID_KEY_LINEAGES.len();
+    builder
+        .with_dispatch_mode(dispatch)
+        .with_consensus_config(consensus)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// The endpoint the invalid-key providers render as: the `Display` of the `EndpointId` the
+/// error will name, so the expected origin comes from the configured URL and is never retyped.
+///
+/// # Parameters
+///
+/// * `base_url` — the vendor's base URL, as configured.
+/// * `model` — the model the providers name.
+///
+/// # Errors
+///
+/// A provider that does not build, rendered.
+pub fn invalid_key_endpoint(base_url: &str, model: &str) -> Result<Option<String>, String> {
+    Ok(invalid_key_provider(base_url, model)?
+        .endpoint()
+        .map(|endpoint| endpoint.to_string()))
+}
+
+/// What a credential-free probe's answer means for the invalid-key question.
+///
+/// Only silence and server errors block it: any status below 500 (a 401, a 404, a redirect)
+/// proves the vendor is up.
+///
+/// # Parameters
+///
+/// * `probe` — the probe's result: `Ok(status)` for any HTTP answer, `Err(text)` for none.
+pub(crate) fn vendor_probe_block(probe: Result<u16, String>) -> Option<VendorProbeBlock> {
+    match probe {
+        Ok(status) if status < SERVER_ERROR_FLOOR => None,
+        Ok(status) => Some(VendorProbeBlock::ServerError(status)),
+        Err(text) => Some(VendorProbeBlock::NoAnswer(text)),
+    }
+}
+
+/// The first HTTP status that is a server error.
+const SERVER_ERROR_FLOOR: u16 = 500;
+
+/// One `GET` to the vendor's base URL with no credential, no body and no redirect following.
+///
+/// It asks whether the HOST answers, not whether the completions route works.
+///
+/// # Parameters
+///
+/// * `base_url` — the vendor's base URL.
+///
+/// # Errors
+///
+/// The transport failure, rendered: no connection, a timeout, a TLS failure.
+async fn probe_vendor(base_url: &str) -> Result<u16, String> {
+    let client = reqwest::Client::builder()
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(VENDOR_PROBE_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    client
+        .get(base_url)
+        .send()
+        .await
+        .map(|response| response.status().as_u16())
+        .map_err(|e| e.to_string())
+}
+
+/// A finished run that never touched the proxy: nothing recorded, nothing read yet.
+///
+/// # Parameters
+///
+/// * `run` — which run this is.
+fn unproxied_result(run: RunId) -> RunResult {
+    RunResult {
+        outcome: RunOutcome::Complete,
+        error: None,
+        error_class: None,
+        ..RunResult::cannot_test(run, String::new())
+    }
+}
+
+/// The invalid-key run against `base_url`: probe the vendor without a credential, then (only if
+/// it answered below 500) ask once with the invalid key.
+///
+/// A vendor that did not answer the probe is never sent the key: the run returns at once with
+/// `vendor_probe_blocked` set and an environment error naming why. Otherwise the trio runs and
+/// the typed failure is kept, with the endpoint the providers were configured with, so the
+/// scenario can compare it against the one the error names.
+///
+/// # Parameters
+///
+/// * `base_url` — the vendor's base URL; tests point it at a local stub.
+/// * `payload` — the content to analyse.
+/// * `dispatch` — how the seats are dispatched.
+async fn run_invalid_key_against(
+    base_url: &str,
+    payload: &str,
+    dispatch: DispatchMode,
+) -> RunResult {
+    let run = RunId::AccountRefusedInvalidKey;
+    if let Some(block) = vendor_probe_block(probe_vendor(base_url).await) {
+        let detail = match &block {
+            VendorProbeBlock::NoAnswer(text) => text.clone(),
+            VendorProbeBlock::ServerError(status) => format!("server error {status}"),
+        };
+        return RunResult {
+            error: Some(format!("vendor probe: {detail}")),
+            error_class: Some(ErrorClass::Environment),
+            vendor_probe_blocked: Some(block),
+            ..unproxied_result(run)
+        };
+    }
+    let configured_endpoint = match invalid_key_endpoint(base_url, INVALID_KEY_MODEL) {
+        Ok(endpoint) => endpoint,
+        Err(e) => return RunResult::cannot_test(run, e),
+    };
+    let magi = match build_invalid_key_magi(base_url, INVALID_KEY_MODEL, dispatch) {
+        Ok(magi) => magi,
+        Err(e) => return RunResult::cannot_test(run, e),
+    };
+    match magi.analyze(&Mode::Design, payload).await {
+        Ok(report) => RunResult {
+            report: Some(report),
+            ..unproxied_result(run)
+        },
+        Err(e) => {
+            let mut reading = refusal_reading_of(&e);
+            reading.configured_endpoint = configured_endpoint;
+            RunResult {
+                error: Some(render_error(&e)),
+                error_class: Some(classify_error(&e)),
+                reported_endpoint_down: is_endpoint_down(&e),
+                account_refusal: Some(reading),
+                ..unproxied_result(run)
+            }
+        }
+    }
 }
 
 /// Which of the two things a typed failure means — see [`ErrorClass`].
