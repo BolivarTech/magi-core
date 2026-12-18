@@ -1238,7 +1238,8 @@ pub fn announce_cost(cfg: &Config, no_backend: bool) -> String {
          for the default-dialect run that is verified to cut there, and the default again for \
          the classic-dialect run, whose cap a backend may ignore), ~{} tokens in all; expected \
          time budget \
-         ~{expected_secs}s in total",
+         ~{expected_secs}s in total (an expectation, not a cap: the serial run is capped by \
+         a bound derived from the crate's worst case per seat, which can run to hours)",
         backend_runs.len(),
         names.join(", "),
         input_tokens.saturating_add(output_tokens)
