@@ -83,5 +83,9 @@ path = "examples/surface_alias.rs"
 name = "surface_impl_future"
 path = "examples/surface_impl_future.rs"
 
+[[example]]
+name = "surface_newtype"
+path = "examples/surface_newtype.rs"
+
 [package.metadata.rust-analyzer]
 rustc_private = true

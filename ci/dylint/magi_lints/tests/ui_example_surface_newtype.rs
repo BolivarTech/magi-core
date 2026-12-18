@@ -1,0 +1,11 @@
+// Author: Julian Bolivar
+// Version: 5.0.0
+// Date: 2027-03-30
+
+//! UI case `examples/surface_newtype.rs`, in a test binary of its own: `dylint_testing` serializes its
+//! runs behind a global lock, so a failing case would poison the next one in the same binary.
+
+#[test]
+fn ui_example() {
+    dylint_testing::ui_test_example(env!("CARGO_PKG_NAME"), "surface_newtype");
+}

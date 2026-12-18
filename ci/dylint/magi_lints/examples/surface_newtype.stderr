@@ -1,0 +1,16 @@
+error: `provider_url` exposes a URL-carrying type
+  --> $DIR/surface_newtype.rs:26:13
+   |
+LL |             pub(crate) fn wrapped(&self) -> Leak { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(magi_url_authority_surface)]` on by default
+
+error: `provider_url` exposes a URL-carrying type
+  --> $DIR/surface_newtype.rs:30:13
+   |
+LL |             pub(crate) fn nested(&self) -> Option<Leak> { // BAD
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 2 previous errors
+
