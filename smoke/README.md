@@ -115,6 +115,15 @@ them fails. If the proxy degrades mid-run (a poisoned lock, an accept error) it 
 assertion that reads the recorded traffic skips rather than failing over a registry it knows is
 partial.
 
+**Each record carries an interval, and the interval ends when the BODY does.** It starts when
+the proxy accepts the request and ends when the response body has finished reaching the client,
+not when its headers arrive. That difference is the whole point: a backend can answer with
+headers at once and then hold the body open for the entire generation (measured: headers at
+3 s, the JSON at 40 s), so an interval stamped at the headers would cover a small fraction of
+the completion, and two seats in flight together would look sequential. Before any scenario
+reads the records, the runner waits a bounded time for every accepted request to settle; if the
+registry has not settled by then, the run's assertions skip and say so.
+
 **One proxy fault IS a verdict, deliberately: a proxy that ran fine and relayed something other
 than what it received.** `S2b` compares the request body, the response body and the status
 against what the harness sent and got directly, and goes **red** when they differ. That is not
@@ -184,9 +193,10 @@ The order is enforced rather than conventional: the ledger refuses to produce a 
 estimate was announced first. Before the spend the number is a decision the operator can still
 make; after it, the same number is only a receipt.
 
-The default invocation runs **fourteen** backend runs: eight trio runs over a small payload —
+The default invocation runs **fifteen** backend runs: nine trio runs over a small payload —
 happy path, rotation, degradation, mixed trio, the crate-defect replay, the pool-eligibility
-one, the endpoint blip and the dead endpoint — plus **two** over the large one, plus the
+one, the endpoint blip, the dead endpoint and the serial-dispatch one — plus **two** over the
+large one, plus the
 **two request-dialect runs** and the **two native-reasoning-control runs** (§6.1), none of
 which are trios, and one run with no backend.
 
@@ -249,6 +259,53 @@ channel ON — one reads a completion that spent more than the old default would
 other reads a trace — while `S8b` needs it OFF, because what it certifies is that switching the
 channel off makes the payload converge. Both properties are about the same payload and cannot
 share a run. Naming the cost is better than quietly weakening one of them.
+
+### The serial-dispatch run (`S-D1`)
+
+`S-D1` checks one thing: when the seats are dispatched one after another, the backend never has
+two completion requests in flight at the same time. The run behind it is the happy run with a
+single change. Same seats, same fallbacks, same small payload, but the trio is built with
+`DispatchMode::Serial` in the crate's default order. Because the dispatch mode is the only
+difference, the happy run is the baseline the serial one is read against.
+
+**It costs the happy run's tokens and up to three times its clock.** A serial run lasts the sum
+of its seats rather than the longest of them, so on a cloud backend that answers each seat in
+about the same time, expect close to three times the happy run's wall clock. Nothing in the
+harness asserts that ratio, but it does print it (below), so the figure for any given profile is
+whatever the last invocation reported.
+
+**Its time cap is derived, and you cannot configure it.** The cap is the crate's own
+`worst_case_per_seat()` for the trio this run builds, times the seats, plus one preflight probe
+per target at the crate's per-probe bound. A cap borrowed from the parallel budgets would cut a
+legitimate serial run short and report a `TIMEOUT` that says nothing about the crate. With the
+product defaults this cap runs to hours, not minutes, because it covers every retry and
+rotation a seat may legally spend. A `TIMEOUT` here is never a `PASS`.
+
+**It judges only runs that show three seats answering.** It skips, each time with its own
+reason, when the proxy's records did not settle in time, when the proxy degraded, when the run
+never happened, when the run ended in an error, and when fewer completions reached the backend
+than there are seats. In all of those, the records cannot show three seats answering one after
+another, and a `PASS` would certify something that did not happen.
+
+**The `S-D1 clock:` line on stderr.** After the table, every invocation prints one line like
+this:
+
+```text
+magi-smoke — S-D1 clock: HappySmall 40.0s, SerialDispatch 110.0s, ratio 2.75 (informational, not asserted)
+```
+
+It gives the wall clock of both runs and their quotient; a missing run or a zero happy clock
+prints `n/a`, never a number. The line is informational only. It is not a row, it appears in
+neither the JSON nor the certificate, and it affects neither the verdict nor the cap nor the
+exit code.
+Read it to decide whether a serial run got out of proportion with the happy one; a ratio far
+above three is the cue to look at the backend's latency before trusting the next certificate.
+
+**What it does not cover: the reason serial mode exists.** The mode was built for a local
+server with a single GPU, where three concurrent requests queue anyway and only add memory
+pressure. This run goes to whatever endpoint the profile configures, usually cloud, and asserts
+only that the requests did not overlap. Whether serial dispatch is faster or lighter against a
+single GPU has not been measured here, and the certificate does not claim it.
 
 **It was not always so.** Through the E1 stage the large payload was generated and checked by
 size but never analysed, because no assertion read it — the only honest claim available before
@@ -371,6 +428,9 @@ Anyone reading a certificate needs to know what was **not** verified.
   prove the backend still answers that way. Only a live scenario proves currency, and entries
   marked `unverified:` have not had one.
 - **The probe does not see contention that starts after the preflight** (§4).
+- **Serial dispatch is verified for overlap, not for its purpose.** `S-D1` shows that no two
+  completions were in flight at once against the configured endpoint; the benefit against a
+  single local GPU is out of scope and not measured (§6).
 - **The modern request dialect is recorded against Ollama, never verified.** `S-R7b` sends
   `max_completion_tokens` to a backend measured to discard it, so the row can only say what the
   backend did with the field; the property the dialect exists for — a backend that *requires*
@@ -401,7 +461,7 @@ invocation: putting two together leaves the second one unrun, which is green by 
 
 | invocation | what it covers |
 |---|---|
-| `cargo run` | the live path: the outside provider, the happy run, proxy transparency, rotation, degradation, the mixed trio, the crate-defect abort, the pool-eligibility snapshot, the endpoint blip, the dead endpoint, the two request-dialect completions, and both large-payload runs |
+| `cargo run` | the live path: the outside provider, the happy run, proxy transparency, rotation, degradation, the mixed trio, the crate-defect abort, the pool-eligibility snapshot, the endpoint blip, the dead endpoint, the serial-dispatch run, the two request-dialect completions, and both large-payload runs |
 | `MAGI_SMOKE_ENDPOINT=http://127.0.0.1:1 cargo run` | an unreachable backend |
 | `cargo run -- --break-proxy` | a proxy that refuses to start |
 | `MAGI_SMOKE_ENDPOINT=http://127.0.0.1:8099 MAGI_SMOKE_PROBE_TIMEOUT_SECS=1 cargo run` | a saturated endpoint — needs the stub below |
