@@ -290,9 +290,9 @@ jobs:
       - run: cargo nextest run
         working-directory: smoke
 
-  # The crate's Windows-only code paths (the prompt temp file's DACL and its cleanup, the
-  # orphan sweep's directory handle) only compile on Windows, and every other job runs on
-  # Linux. This job builds and runs the CLI provider's unit and integration tests there,
+  # The crate's Windows-only code paths (the prompt temp file's delete-on-close handle and
+  # the Windows-only test helpers, including the DACL check) only compile on Windows, and
+  # every other job runs on Linux. This job builds and runs the CLI provider's unit and integration tests there,
   # nothing else.
   windows-cli:
     name: CLI provider tests (Windows)
