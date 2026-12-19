@@ -2462,6 +2462,11 @@ mod tests {
             powershell_literal(r"C:\Users\O'Brien\Temp"),
             r"'C:\Users\O''Brien\Temp'"
         );
+        // PowerShell also closes a single-quoted string on the typographic quotes.
+        assert_eq!(
+            powershell_literal("O\u{2019}Brien \u{2018}\u{201A}\u{201B}"),
+            "'O\u{2019}\u{2019}Brien \u{2018}\u{2018}\u{201A}\u{201A}\u{201B}\u{201B}'"
+        );
     }
 
     /// The real file's DACL. PowerShell prints the SID of the user this process runs as,
