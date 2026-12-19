@@ -545,3 +545,117 @@ fn is_refused_redirect(err: &ProviderError) -> bool {
 }
 # let _ = is_refused_redirect;
 ```
+
+## Changed: `ClaudeCliProvider` hands the system prompt over in a file
+
+**Was.** The provider passed the system prompt on the command line as `--system-prompt <text>`.
+Any local user who could list processes could read it, and a long prompt could hit the
+command-line limit on Windows.
+
+**Is.** The prompt goes into a private temp file in the system temp directory, and only the
+file's path goes on the command line, as `--system-prompt-file <path>`. The file name carries no
+part of the prompt. On Unix the file is created with mode `0600`; on Windows it inherits the
+permissions of your `%TEMP%`. The file is deleted when the call ends, whether it succeeded, failed,
+timed out or was cancelled.
+
+If the process dies abruptly, two things still clean up. On Windows the file is opened so that the
+system deletes it once its last handle closes. On every platform, before a new temp file is
+created, leftovers older than 24 hours are swept. That sweep removes another process's leftovers
+whenever it runs. It removes this process's own leftovers only once the process has been creating
+temp files for 24 hours; before that they are left alone, so a jump of the system clock cannot
+delete the file of a call that is still running. Two cases are not covered: a leftover stays if no
+later CLI call ever happens, and the file of a direct call to `complete` (outside the orchestrator)
+that runs for more than 24 hours is not protected from another process's sweep.
+
+**What you do.** Run Claude Code CLI **2.1.353** or later. That is the version the option was
+verified against. An older CLI fails every call with `ProviderError::Process`, and the CLI's own
+message in `stderr` names the option.
+
+### Runbook: a CLI that no longer accepts the option
+
+`claude --help` does not list `--system-prompt-file` as an option of its own (2.1.332 mentions it
+only inside the description of `--bare`), so a later CLI could drop or rename it without notice.
+There is no fallback to the command line, because that would expose the prompt again. If it
+happens, every call of `ClaudeCliProvider` fails with `ProviderError::Process`. That error is not
+retried and it condemns the lineage for the whole run.
+
+In `MagiReport.rotations` it looks like this:
+
+```text
+rotations.<seat>.chain[].kind    "transport"
+rotations.<seat>.chain[].detail  starts with "process error (exit_code="
+                                 followed by the CLI's text, which names "system-prompt-file"
+```
+
+`transport` here does not mean a network problem: this failure never counts towards the
+endpoint-down abort, which only connection failures feed. Check the installed CLI version against
+2.1.353 before you look at the network. No dedicated rotation kind is added for this case: telling
+it apart would mean reading the CLI's `stderr`, and this crate does not classify by text.
+
+## Changed: the rotation log event keeps `reasoning = "unsupported"` when it has a count
+
+**Was.** When a backend could not separate its reasoning but the character count was still read,
+the `tracing` event `mage rotated to a new lineage` carried `reasoning_chars` and dropped the
+`reasoning` field.
+
+**Is.** That event carries both: `reasoning_chars = N` and `reasoning = "unsupported"`. Events for
+a measured reasoning channel and for an unmeasured one are unchanged. This is log output, not part
+of the API.
+
+**What you do.** Nothing, unless a log filter treated a present `reasoning_chars` as proof that the
+reasoning was measured. Read the `reasoning` field for that.
+
+## Changed: neutralized header lines get their two spaces at the start of the line
+
+**Was.** A line of the analyzed content that starts with `MODE`, `CONTEXT`, `---BEGIN` or `---END`,
+after any run of non-letters, got two spaces inserted right before the keyword.
+
+**Is.** The line is still neutralized with two spaces, but they now go at the very start of the
+line. Everything after them is the original line, byte for byte:
+
+```text
+input:  "- MODE: x"
+4.2.0:  "-   MODE: x"
+5.0.0:  "  - MODE: x"
+
+input:  "    42|CONTEXT_FILE = 1"
+4.2.0:  "    42|  CONTEXT_FILE = 1"
+5.0.0:  "      42|CONTEXT_FILE = 1"
+```
+
+With numbered content, such as `{n:>6}|{line}`, the code after the margin now reaches the model
+unchanged, so a constant named `CONTEXT_*` or `MODE_*` no longer looks mis-indented. Unnumbered
+content with indentation is still shifted two columns, as before. The same rule applies to the
+error text placed in the retry prompt.
+
+**What you do.** If you rebuild what the model saw by copying this crate's header pattern, move
+the two spaces to the start of the line in your copy.
+
+## New: a finding can quote the line it objects to
+
+`Finding` and `DedupFinding` gain `quote: Option<String>`: the line of code the finding objects
+to, as the model copied it. It is not verified, and it is kept exactly as received, with no
+trimming or cleanup. The field is lenient: a value that is not a string, is empty, spans more than
+one line, or is longer than 500 characters becomes `None`, and the verdict is still accepted. The
+prompts ask for the exact line but do not state the 500-character limit, so a longer line copied
+faithfully arrives as `None`.
+
+- When `quote` is `None` the key is left out of the JSON, so a report without quotes serializes
+  exactly as it did in 4.2.0.
+- `quote` is not part of a finding's `id` and does not affect deduplication. A merged finding takes
+  the quote of the same finding that supplied its `detail`.
+- The markdown report does not show quotes.
+- How often a quote matches the real line depends on the model; this crate does not measure it.
+
+The three system prompts now ask for `quote`, so their contents and their hashes changed.
+
+**What you do.** Read the field if you want it.
+
+### `Finding` equality now includes `quote`
+
+`Finding` still derives `PartialEq`, `Eq` and `Hash`, and they now include `quote`. Two findings
+that differ only in their quote are no longer equal. The crate's own deduplication is unaffected,
+because it groups findings by location id or title, not by `Finding` equality. If you deduplicate
+findings with `Finding`'s `Hash` or `==`, findings that differ only in their quote now land in
+separate groups. Group by `file`, `line` and `category`, or by title, as this crate does, to keep
+the old behaviour.
