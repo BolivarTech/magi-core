@@ -390,6 +390,22 @@ def self_test():
         return root
     case("13 a failed git diff FAILS, not OK", 1, broken_diff, "git diff")
 
+    # 14. A file untouched since the last tag keeps the previous release's
+    #     version: the header rule covers new or MODIFIED files only, so this
+    #     is correct and must not be flagged.
+    def untouched_previous_release(tmp):
+        root = _repo(tmp, manifest="4.2.0")
+        (root / "src" / "consensus.rs").write_text(HEADER % "4.1.0", encoding="utf-8")
+        (root / "src" / "a.rs").write_text(HEADER % "4.2.0", encoding="utf-8")
+        _commit(root, "base")
+        git(["tag", "v4.1.0"], cwd=root)
+        git(["tag", "v4.2.0"], cwd=root)
+        (root / "src" / "a.rs").write_text(HEADER % "4.2.0" + "// e\n", encoding="utf-8")
+        _commit(root, "edit")
+        return root
+    case("14 untouched file keeps the previous release", 0,
+         untouched_previous_release, "OK")
+
     if failures:
         print("\nSELF-TEST FAILED:")
         for line in failures:
