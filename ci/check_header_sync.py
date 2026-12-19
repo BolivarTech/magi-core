@@ -50,20 +50,6 @@ from pathlib import Path
 # opposite and "fixes" it.
 ROOTS = ("src", "tests", "examples", "benches", "smoke/src")
 
-# Files whose header was stale from BEFORE the last tag. Without the pin they would
-# not appear in "modified since the last tag" at all, and the check would have been
-# blind to exactly the drift it exists to repair.
-#
-# The pin is CONDITIONAL and it has ALREADY switched itself off -- earlier than the
-# rationale first written here predicted. That text said the two would re-enter
-# "once the repair ships and is tagged"; in fact the repair commit modified them,
-# so they are reached by the GENERAL RULE and the pin no longer does any work --
-# no tag involved. Stated in that order because the version comparison is not
-# what stopped it: `if pinned in candidates: continue` fires first, so
-# `(4,1,0) < (4,0,0)` is never evaluated for these two at all. The mechanism was
-# right; the story about when and why it would stop was not.
-PINNED = ("src/consensus.rs", "src/verdict_markers.rs")
-
 HEADER_VERSION = re.compile(r"^//\s*Version:\s*(\S+)\s*$", re.M)
 MANIFEST_VERSION = re.compile(r'^version\s*=\s*"([^"]+)"', re.M)
 TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -180,17 +166,6 @@ def check(root_dir=Path("."), manifest=None):
         return 1, ["FAIL: `git diff %s..HEAD` failed -- cannot tell which "
                    "files changed since the last release." % tag_name]
     candidates = [p for p in changed if in_scope(p, root_dir)]
-
-    for pinned in PINNED:
-        if pinned in candidates or not (root_dir / pinned).is_file():
-            continue
-        header = HEADER_VERSION.search(
-            (root_dir / pinned).read_text(encoding="utf-8"))
-        got = parse_version(header.group(1)) if header else None
-        # Only while it is BELOW the last tag. Once repaired and tagged the
-        # condition is false and the pin stops applying, on its own.
-        if got is None or got < tag_version:
-            candidates.append(pinned)
 
     findings = []
     for path_str in sorted(set(candidates)):
@@ -334,43 +309,29 @@ def self_test():
         return root
     case("8  no tags FAILS CLOSED", 1, no_tags, "no reachable")
 
-    def pin_stale(tmp):
+    # 11. TWO TAGS spanning the 9 -> 10 boundary. The diff base must be the HIGHEST
+    #     version, v4.10.0. a.rs changed between the two tags and carries 4.10.0, which
+    #     was right for that release; b.rs changed after v4.10.0 and carries the manifest
+    #     version. Picking v4.9.0 by text would bring a.rs into the diff and flag it.
+    def two_tags(tmp):
+        root = _repo(tmp, manifest="4.11.0")
+        (root / "src" / "a.rs").write_text(HEADER % "4.9.0", encoding="utf-8")
+        _commit(root, "base")
+        git(["tag", "v4.9.0"], cwd=root)
+        (root / "src" / "a.rs").write_text(HEADER % "4.10.0" + "// e\n", encoding="utf-8")
+        _commit(root, "release 4.10")
+        git(["tag", "v4.10.0"], cwd=root)
+        (root / "src" / "b.rs").write_text(HEADER % "4.11.0", encoding="utf-8")
+        _commit(root, "next")
+        return root
+    case("11 v4.10.0 beats v4.9.0 as the diff base", 0, two_tags,
+         "(last tag v4.10.0)")
+
+    def absent_root(tmp):
         root = _repo(tmp)
-        (root / "src" / "consensus.rs").write_text(HEADER % "1.0.0", encoding="utf-8")
         (root / "src" / "a.rs").write_text(HEADER % "4.1.0", encoding="utf-8")
         _commit(root, "base")
         git(["tag", "v4.0.0"], cwd=root)
-        (root / "src" / "a.rs").write_text(HEADER % "4.1.0" + "// e\n", encoding="utf-8")
-        _commit(root, "edit")
-        return root
-    case("9a pin catches drift from before the tag", 1, pin_stale, "consensus.rs")
-
-    def pin_off(tmp):
-        root = _repo(tmp)
-        (root / "src" / "consensus.rs").write_text(HEADER % "4.1.0", encoding="utf-8")
-        _commit(root, "base")
-        git(["tag", "v4.0.0"], cwd=root)
-        return root
-    case("9b pin switches itself off when repaired", 0, pin_off, "OK")
-
-    # 11. TWO TAGS spanning the 9 -> 10 boundary. This is the case the docstring's
-    #     headline claim needs and case 7 did NOT provide: case 7 exercises
-    #     `got != want`, which is order-independent, so a TEXT comparison satisfies
-    #     it identically. Ordering only matters where a tag is CHOSEN, and picking
-    #     v4.9.0 over v4.10.0 by text silently disarms the pin -- a pinned file whose
-    #     header reads 4.9.x then satisfies `got < (4, 9, 0) == False` and is skipped,
-    #     which is the one direction the pin exists to cover.
-    def two_tags(tmp):
-        root = _repo(tmp, manifest="4.10.0")
-        (root / "src" / "consensus.rs").write_text(HEADER % "4.9.0", encoding="utf-8")
-        _commit(root, "base")
-        git(["tag", "v4.9.0"], cwd=root)
-        git(["tag", "v4.10.0"], cwd=root)
-        return root
-    case("11 v4.10.0 beats v4.9.0, so the pin fires", 1, two_tags, "consensus.rs")
-
-    def absent_root(tmp):
-        root = pin_off(tmp)
         return root
     case("10 absent root is SAID, not silent", 0, absent_root, "SKIP: root benches")
 
@@ -411,7 +372,7 @@ def self_test():
         for line in failures:
             print("  " + line)
         return 1
-    print("\nSELF-TEST OK -- 13 cases")
+    print("\nSELF-TEST OK -- 12 cases")
     return 0
 
 
