@@ -622,6 +622,52 @@ mod tests {
         ConsensusEngine::new(config)
     }
 
+    /// R-14: the first number of every `HOLD (a-b)` is the count of agents on the EMITTED
+    /// verdict's side, on BOTH paths that build one.
+    #[test]
+    fn both_hold_paths_print_the_emitted_side_first() {
+        let default_engine = ConsensusEngine::new(ConsensusConfig::default());
+        // Path 1: the final `else` of `classify` (three agents, negative score).
+        let classify_hold = default_engine
+            .determine(&[
+                make_output(AgentName::Melchior, Verdict::Approve, 0.9),
+                make_output(AgentName::Balthasar, Verdict::Reject, 0.9),
+                make_output(AgentName::Caspar, Verdict::Reject, 0.9),
+            ])
+            .expect("three agents clear min_agents");
+        assert_eq!(classify_hold.consensus, "HOLD (2-1)");
+        // Path 2: the degraded-mode cap of STRONG NO-GO.
+        let degraded_hold = default_engine
+            .determine(&[
+                make_output(AgentName::Melchior, Verdict::Reject, 0.9),
+                make_output(AgentName::Balthasar, Verdict::Reject, 0.9),
+            ])
+            .expect("two agents clear min_agents");
+        assert_eq!(degraded_hold.consensus, "HOLD (2-0)");
+        // The epsilon boundary reaches path 1 with a POSITIVE score (see `classify`).
+        let boundary_hold = engine(ConsensusConfig {
+            epsilon: 0.5,
+            ..Default::default()
+        })
+        .determine(&[
+            agent(AgentName::Melchior, Verdict::Conditional),
+            agent(AgentName::Balthasar, Verdict::Conditional),
+        ])
+        .expect("two agents clear min_agents");
+        assert_eq!(boundary_hold.consensus, "HOLD (0-2)");
+
+        for r in [&classify_hold, &degraded_hold, &boundary_hold] {
+            assert_eq!(r.consensus_verdict, Verdict::Reject);
+            let emitted = r
+                .votes
+                .values()
+                .filter(|v| v.effective() == r.consensus_verdict)
+                .count();
+            let other = r.votes.len() - emitted;
+            assert_eq!(r.consensus, format!("HOLD ({emitted}-{other})"), "{r:?}");
+        }
+    }
+
     // -- Attribution follows the EMITTED verdict, not the count majority --
 
     /// Two Conditionals and one Reject: score = (0.5 + 0.5 - 1.0)/3 = 0.0, so the
