@@ -141,11 +141,16 @@ run_install() {
   if tools_ready; then
     say "cargo-dylint $DYLINT_VERSION and dylint-link already installed"
   else
-    # --force replaces a binary that is present at another version, or one whose install
-    # record a cache did not restore.
-    with_retries cargo install --locked --force \
-      "cargo-dylint@$DYLINT_VERSION" "dylint-link@$DYLINT_VERSION" || exit 2
+    with_retries install_dylint_tools || exit 2
   fi
+}
+
+# One attempt at installing cargo-dylint and dylint-link at the pinned version. --force replaces
+# a binary that is present at another version, or one whose install record a cache did not
+# restore.
+install_dylint_tools() {
+  cargo install --locked --force \
+    "cargo-dylint@$DYLINT_VERSION" "dylint-link@$DYLINT_VERSION"
 }
 
 run_lints() {
