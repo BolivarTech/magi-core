@@ -1057,7 +1057,7 @@ pub(crate) enum WriteFailure {
 /// Label put on the envelope's `result` when it travels as a process diagnosis.
 ///
 /// A field named `stderr` carrying something that is not stderr is the defect class
-/// this release corrects elsewhere, so it says what it carries. Its content is fixed
+/// `4.0.0` corrects elsewhere, so it says what it carries. Its content is fixed
 /// here rather than at the moment the code is written: two things match it -- the
 /// unit test that pins it and the mutation operator that empties it -- and choosing
 /// it later leaves both agreeing with whatever the code says.
@@ -1670,8 +1670,8 @@ mod tests {
         // -- which is exactly the trap this crate hit with the error-body cap, so
         // repeating it inside the guard written to avoid it would be the whole joke.
         //
-        // Under the stacked branch topology it is guaranteed by construction, so this
-        // is the last-resort probe for someone branching from elsewhere. The
+        // Every build of this crate normally carries it, so this
+        // is the last-resort probe for a tree where it is missing. The
         // assertions are deliberately trivial: one that also asserted behaviour would
         // go red for a second reason and stop being a probe.
         assert!(!crate::provider::is_retryable(
@@ -1682,8 +1682,8 @@ mod tests {
         // The same probe over the API SHAPES the tests assume: `FinishReason` compared
         // with `assert_eq!` needs `PartialEq + Debug`, and the two telemetry fields are
         // read through `Completion.telemetry`, never `Completion.finish` -- `Completion`
-        // has exactly `text` and `telemetry`. Discovering either by compiling the Red
-        // sends the executor hunting for a typo instead of a missing derive.
+        // has exactly `text` and `telemetry`. Discovering either by compiling the failing tests
+        // sends the implementer hunting for a typo instead of a missing derive.
         assert_eq!(FinishReason::from_wire("end_turn"), FinishReason::Stop);
         let probe = parse_completion(
             r#"{"is_error":false,"result":"hi"}"#,
@@ -2213,7 +2213,7 @@ mod tests {
     /// against `CliOutput` rather than against an envelope. The requirement names
     /// two; this one is their sibling, found by grepping for the word rather than
     /// by trusting the list. Fixing the sites a finding names and leaving their
-    /// siblings is the recurring shape this release exists to correct.
+    /// siblings is the recurring shape `4.0.0` set out to correct.
     #[test]
     fn an_envelope_without_a_stop_reason_leaves_finish_none() {
         // The assertion is unchanged and still true; its NAME and its message were

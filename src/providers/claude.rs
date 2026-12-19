@@ -1031,7 +1031,7 @@ mod tests {
             ("", cut, false),
             // only text, and it came back empty -> the compat wire's `content: ""`, exactly
             (text_empty, ended, true),
-            // THE CASE THIS RELEASE IS ABOUT: reasoned to the ceiling, emitted nothing
+            // THE CASE THE 4.0.0 CHANGES ARE ABOUT: reasoned to the ceiling, emitted nothing
             (&format!("{thinking},{text_empty}"), cut, true),
             // the turn produced a tool call, not an exhausted budget
             (&format!("{tool},{text_empty}"), ended, false),
@@ -1206,7 +1206,7 @@ mod tests {
     ///
     /// The fix for the budget-cut case first fired on ANY content carrying no text block, so a
     /// `tool_use` response told the operator to raise `max_tokens` for a completion nothing had
-    /// truncated -- the same misdiagnosis this release exists to end, re-created one level down
+    /// truncated -- the same misdiagnosis `4.0.0` set out to end, re-created one level down
     /// by the correction for it. The termination reason is what separates them.
     #[test]
     fn a_non_text_block_with_a_normal_ending_is_not_reported_as_a_budget_cut() {
@@ -1277,7 +1277,7 @@ mod tests {
     ///
     /// The narrowing that stopped calling a `tool_use` a budget cut sent it to the contract arm,
     /// which discarded the telemetry — rendering it identically to a literally empty
-    /// `content: []`. Discarding telemetry on an error path is precisely the defect this release
+    /// `content: []`. Discarding telemetry on an error path is precisely the defect `4.0.0`
     /// fixed for `EmptyCompletion`, re-created by the fix for it.
     /// The two wires must give the SAME answer for a present-but-empty reasoning payload.
     ///

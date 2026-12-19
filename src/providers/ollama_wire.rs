@@ -321,7 +321,7 @@ impl NativeResponse {
 
         // The telemetry is assembled BEFORE the empty-content branch, and that ordering is the
         // fix rather than an accident of style. Built after it, the branch returned an error
-        // that had thrown away `thinking` -- so on the ONE failure this release exists to
+        // that had thrown away `thinking` -- so on the ONE failure `4.0.0` set out to
         // diagnose, the report named the cut and lost the measurement that explains it.
         //
         // `resolve_reasoning` reads the CONTROL before the trace: what came back is read in the
@@ -416,7 +416,7 @@ pub(crate) struct NativeError {
 /// `Auth` on `401`/`403`, mirroring the OpenAI-compatible path's
 /// `map_status_to_error` for the same statuses. Every other status becomes
 /// `Http { status, .. }`, which since `4.0.0` carries only real statuses —
-/// and this one is real (B-3). The `Retry-After` header and the receipt
+/// and this one is real. The `Retry-After` header and the receipt
 /// instant are carried through, so a rate-limited native call honours the
 /// delay the server asked for instead of guessing at one. The body attached
 /// prefers the single `error` key from [`NativeError`] when the body parses
@@ -744,7 +744,7 @@ mod tests {
     /// deployment shapes.
     ///
     /// A review round raised, as its only critical finding, that the switch might be REJECTED
-    /// there -- which would turn the declaration this release promises into a run-wide lineage
+    /// there -- which would turn the declaration `4.0.0` promises into a run-wide lineage
     /// condemnation, since a `400` is an `Http` and every `Http` is run-wide. The remedy asked
     /// for was to capture it rather than reason about it, and the capture refutes the fear:
     /// HTTP 200, `done_reason: "stop"`, content present, no `thinking` block.

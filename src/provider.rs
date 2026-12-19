@@ -404,7 +404,7 @@ impl FinishReason {
             // things depending on which backend answered. Leaving these two behind while
             // moving the not-the-budget words was worse than not merging at all: it made
             // `Other` mean "unpublished" for the words nobody was arguing about and
-            // "published but untranslated" for the two this release is named after.
+            // "published but untranslated" for the two the 4.0.0 changes are about.
             "length" | "max_tokens" | "model_context_window_exceeded" => Self::Length,
             "load" => Self::Load,
             other => {
@@ -1965,7 +1965,7 @@ pub(crate) fn is_retryable(error: &ProviderError) -> bool {
         // An explicit match with NO catch-all, for the same reason the outer one has none. A
         // `matches!` reads as exhaustive and is not: it is an `_ => false` wearing better
         // clothes, so a new shape would arrive classified as non-retryable in silence — the
-        // precise defect this release removed one level up. Inside the crate that defines it,
+        // precise defect `4.0.0` removed one level up. Inside the crate that defines it,
         // `#[non_exhaustive]` does not block exhaustiveness, so this costs nothing and makes the
         // compiler demand a decision.
         ProviderError::External { kind, .. } => match kind {
@@ -3558,7 +3558,7 @@ mod tests {
             }),
             RetryClass::RetryAbandoned
         );
-        // The two variants this release adds. The name of this test says "every variant", and it
+        // The two variants `4.0.0` added. The name of this test says "every variant", and it
         // stopped being true the moment they landed — a stale exhaustiveness test is a claim that
         // outlives its evidence.
         assert_eq!(
@@ -4511,7 +4511,7 @@ mod tests {
 
     #[test]
     fn no_synthetic_http_status_survives_anywhere_in_the_crate() {
-        // B-1/B-3, as a MECHANICAL check rather than a reading. The sentinel this looks for was
+        // The no-synthetic-status rule, as a MECHANICAL check rather than a reading. The sentinel this looks for was
         // a contract failure wearing an HTTP error's clothes, and that disguise is the root
         // cause of the misdiagnosis the typed failure classes fixed: it inherited run-wide
         // semantics by carrying the wrong type.

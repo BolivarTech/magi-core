@@ -133,7 +133,7 @@ pub(crate) const REMEDY_UNKNOWN: &str = "cannot be told";
 /// observation. What is conditional is the PRESCRIPTION: telling an operator to
 /// raise `max_tokens` when the backend said it refused sends them to change a
 /// number that had nothing to do with it -- the same shape of misdiagnosis as the
-/// `http error 0` this release removed, one layer in.
+/// `http error 0` that `4.0.0` removed, one layer in.
 ///
 /// The third branch is the one that took two rounds to get right. Saying "not the
 /// budget" for a reason this crate does not interpret asserts a negative it cannot
@@ -607,7 +607,7 @@ pub enum ProviderError {
         ///
         /// It carries the termination reason, the token counts and -- the reason this is a
         /// whole telemetry rather than a lone one -- the **reasoning measurement**. That is the
-        /// exact failure this release exists to diagnose: the model spent its entire output
+        /// exact failure `4.0.0` set out to diagnose: the model spent its entire output
         /// budget reasoning and emitted nothing, and the `Display` of this variant now prints
         /// that measurement in its own closing sentence (see `reasoning_clause`), so an
         /// operator reading `failed_agents` or `rotations[..].detail` sees where the budget
@@ -1842,7 +1842,7 @@ mod tests {
         // BOTH messages state the budget in force, because "what was the budget" is an
         // observation. What must not survive a refusal is the PRESCRIPTION: sending an
         // operator to raise `max_tokens` when the backend said it refused is the same shape
-        // of misdiagnosis as the `http error 0` this release removed, one layer down -- and
+        // of misdiagnosis as the `http error 0` that `4.0.0` removed, one layer down -- and
         // it reached here through the one lane the termination narrowing does not cover, a
         // text-only response that came back blank.
         //

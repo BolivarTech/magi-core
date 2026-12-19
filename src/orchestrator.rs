@@ -1209,9 +1209,9 @@ impl WarnOnce<'_> {
     /// How many variants there are, maintained BY HAND because Rust generates no such
     /// item for an enum.
     ///
-    /// The sketch prescribed `assert!(WarnOnce::COUNT <= 32)` against a `COUNT` that did
+    /// An earlier draft asserted `assert!(WarnOnce::COUNT <= 32)` against a `COUNT` that did
     /// not exist, so the guard protecting the mask's ceiling **did not compile** — a guard
-    /// that reads as present while being absent, which is the class this release is about.
+    /// that reads as present while being absent, which is the class of defect `4.0.0` set out to remove.
     /// It is asserted against the list it counts in
     /// `every_warning_owns_a_distinct_bit_inside_the_mask`.
     pub(crate) const COUNT: u32 = 4;
@@ -1929,7 +1929,7 @@ fn record_attempt(
         // Symmetric with the success arm on purpose: an empty completion now carries the SAME
         // telemetry a successful one does, so the record is filled the same way. It used to
         // keep only the termination reason, which said the completion was cut and threw away
-        // the reasoning length that explains WHY -- on the one failure this release exists to
+        // the reasoning length that explains WHY -- on the one failure `4.0.0` set out to
         // diagnose.
         Ok(Err(ProviderError::EmptyCompletion { telemetry, .. })) => records.push(
             CompletionRecord::from_telemetry(model.to_string(), cap, telemetry)
@@ -2096,8 +2096,8 @@ pub(crate) async fn dispatch_one_agent(
             //
             // Found by review: the abort existed only on the rotating path, so a defect of
             // ours in the DEFAULT configuration — no fallback pool — degraded the run to 2/3
-            // and filed itself among ordinary model failures, which is exactly what B-5 says
-            // it must never do.
+            // and filed itself among ordinary model failures, which a crate defect must never do: it
+            // has to abort the run, not degrade it.
             let reason = MagiError::Provider(provider_err.clone()).to_string();
             let account_refused = account_refusal_mark(&agent, &provider_err);
             let model_rejected = model_rejection_mark(&agent, &provider_err);
@@ -3387,7 +3387,7 @@ fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> Mo
         // the same status on the same wire. Splitting on the number would claim a diagnosis
         // nobody made.
         //
-        // What makes leaving it acceptable is that it is NOT new and NOT what this release is
+        // What makes leaving it acceptable is that it is NOT new and NOT what `4.0.0` is
         // about: `3.2.0` routed these identically through the compat provider, so nothing
         // regresses. Narrowing it needs its own evidence, the way `think: false` got measured
         // rather than assumed. (A `401` or `402` with a known endpoint never gets here: it left
@@ -8688,8 +8688,8 @@ mod tests {
     }
     // ---------------------------------------------------------------------
     // Populating `completions`: success AND failure, one entry per
-    // ATTEMPT. Recording only the cut ones is the very blindness this release
-    // exists to end, so the clean run is the first test, not an afterthought.
+    // ATTEMPT. Recording only the cut ones is the very blindness `4.0.0`
+    // set out to end, so the clean run is the first test, not an afterthought.
     // ---------------------------------------------------------------------
 
     #[tokio::test]

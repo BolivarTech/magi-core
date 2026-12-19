@@ -549,7 +549,7 @@ pub struct MagiReport {
 /// # Every completion, not only the ones that were cut
 ///
 /// Recording only the notable attempts leaves the consumer blind until the FIRST cut, which is
-/// precisely the blindness this release exists to end: the old 4096-token default did not fail all
+/// precisely the blindness `4.0.0` set out to end: the old 4096-token default did not fail all
 /// at once, it had been scraping by. Knowing how close an attempt came is what makes the next cap
 /// a decision instead of a reaction.
 ///

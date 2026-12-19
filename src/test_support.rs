@@ -106,7 +106,7 @@ pub fn cannot_test(reason: &str) -> ! {
 //
 // Moved here from `claude_cli.rs`'s private test module rather than copied: the
 // integration tests live in another crate and could not see it there, and two
-// copies of a helper with `unsafe` inside is the duplication this release removes
+// copies of a helper with `unsafe` inside is the duplication `4.0.0` removed
 // in several other places -- the one that drifts is always the one nobody reads.
 // ---------------------------------------------------------------------------
 
@@ -189,7 +189,7 @@ pub fn without_claudecode<F: FnOnce()>(f: F) {
 /// Measured after the move, they do not: `without_claudecode` is consumed from
 /// `tests/` -- another crate -- and this one is called from exactly one place, a unit
 /// test inside this crate. So the premise holds for one half of the pair and not the
-/// other, which is the class of checkable-and-false claim this release exists to
+/// other, which is the class of checkable-and-false claim `4.0.0` set out to
 /// correct.
 ///
 /// Splitting the pair is the deviation, and it is taken because the rule stated below

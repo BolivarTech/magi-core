@@ -101,7 +101,7 @@ pub(crate) struct OpenAiResponse {
 struct OpenAiChoice {
     message: OpenAiRespMessage,
     /// Why the model stopped. Until `4.0.0` this field was **not deserialized at all**, and that
-    /// single omission is the head of the causal chain this release exists for: without it, "the
+    /// single omission is the head of the causal chain `4.0.0` addresses: without it, "the
     /// model burned its whole budget reasoning" and "the server sent nothing" are the same opaque
     /// error, and the operator goes looking at a network that answered HTTP 200 perfectly.
     #[serde(default)]
@@ -243,7 +243,7 @@ impl OpenAiResponse {
             // `NoGeneration` is deliberately NOT considered here. Its discriminant is a set of
             // NATIVE wire fields that do not exist in this format, so there is no way to assert
             // the defect is ours — and this crate takes the reversible route when it cannot tell.
-            // Aborting a run on a guess is the failure this release exists to stop making.
+            // Aborting a run on a guess is the failure `4.0.0` stopped making.
             return Err(ProviderError::EmptyCompletion { telemetry, cap });
         }
         Ok(Completion::new(content).with_telemetry(telemetry))
@@ -1440,7 +1440,7 @@ mod tests {
 
     /// A `/v1` capture whose model burned its whole budget reasoning: HTTP 200,
     /// `finish_reason: "length"`, empty content, 15 409 chars of reasoning.
-    /// This exact shape is the head of the causal chain this release exists for.
+    /// This exact shape is the head of the causal chain `4.0.0` addresses.
     const FIX_C: &str = include_str!("../../tests/fixtures/ec/resp-C.json");
 
     /// The same model against a small payload: it converges, so content is
@@ -1717,7 +1717,7 @@ mod tests {
         // `NoGeneration`'s discriminant is a set of NATIVE wire fields that do not
         // exist here. With no way to assert the defect is ours, the reversible
         // route is the only honest one — an aborted run on a guess is the failure
-        // this release exists to stop making.
+        // `4.0.0` stopped making.
         for body in [
             r#"{"choices":[{"message":{}}]}"#,
             r#"{"choices":[{"message":{"content":null}}]}"#,
