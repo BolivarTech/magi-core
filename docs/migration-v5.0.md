@@ -2,7 +2,167 @@
 
 This guide lists every change in 5.0.0 that a consumer can observe, with what to do about it.
 
-## New: serial dispatch
+## Removed
+The six items below were deprecated before 5.0 and are gone now. Each one has a replacement that
+already exists in 4.2, so you can switch before you upgrade. Every pair of blocks shows the old call,
+which no longer compiles, and what to write instead.
+
+### `AgentFactory::create_agents`
+
+`create_agents` ignored the prompts set with `AgentFactory::with_custom_prompt`. To get the three
+agents for a run, build a `Magi` and let it create them:
+
+```rust,compile_fail,E0599
+fn old(factory: &magi_core::agent::AgentFactory) {
+    let _ = factory.create_agents(magi_core::schema::Mode::Analysis);
+}
+```
+
+```rust
+use std::sync::Arc;
+fn new_way(
+    p: Arc<dyn magi_core::provider::LlmProvider>,
+) -> Result<magi_core::orchestrator::Magi, magi_core::error::MagiError> {
+    magi_core::orchestrator::MagiBuilder::new(p).build()
+}
+```
+
+### `MagiBuilder::with_custom_prompt`
+
+The replacement takes the same three arguments:
+
+```rust,compile_fail,E0599
+use std::sync::Arc;
+fn old(
+    p: Arc<dyn magi_core::provider::LlmProvider>,
+    prompt: String,
+) -> Result<magi_core::orchestrator::Magi, magi_core::error::MagiError> {
+    magi_core::orchestrator::MagiBuilder::new(p)
+        .with_custom_prompt(
+            magi_core::schema::AgentName::Caspar,
+            magi_core::schema::Mode::Design,
+            prompt,
+        )
+        .build()
+}
+```
+
+```rust
+use std::sync::Arc;
+fn new_way(
+    p: Arc<dyn magi_core::provider::LlmProvider>,
+    prompt: String,
+) -> Result<magi_core::orchestrator::Magi, magi_core::error::MagiError> {
+    magi_core::orchestrator::MagiBuilder::new(p)
+        .with_custom_prompt_for_mode(
+            magi_core::schema::AgentName::Caspar,
+            magi_core::schema::Mode::Design,
+            prompt,
+        )
+        .build()
+}
+```
+
+### `schema::ZERO_WIDTH_PATTERN`
+
+The pattern covered a different set of characters than the cleaning the crate applies. Call
+`validate::clean_title`, which strips the full set and also trims and collapses whitespace:
+
+```rust,compile_fail,E0425
+fn old() {
+    let _ = &*magi_core::schema::ZERO_WIDTH_PATTERN;
+}
+```
+
+```rust
+fn new_way(title: &str) -> String {
+    magi_core::validate::clean_title(title)
+}
+```
+
+### `Finding::stripped_title`
+
+```rust,compile_fail,E0599
+fn old(finding: &magi_core::schema::Finding) -> String {
+    finding.stripped_title()
+}
+```
+
+```rust
+fn new_way(finding: &magi_core::schema::Finding) -> String {
+    magi_core::validate::clean_title(&finding.title)
+}
+```
+
+### `OpenAiCompatibleProvider::new`
+
+`with_dialect` states the dialect and the timeout that `new` filled in for you. Pass
+`Dialect::MaxTokens` and `DEFAULT_CLIENT_TIMEOUT` to get the request 4.2 sent. This and the next
+item need the `openai-compat` feature.
+
+```rust,compile_fail,E0599
+use magi_core::providers::openai_compat::OpenAiCompatibleProvider;
+
+let _ = OpenAiCompatibleProvider::new("http://localhost:8000/v1", "my-model", None);
+```
+
+```rust
+# #[cfg(feature = "openai-compat")]
+# fn build() -> Result<(), magi_core::error::ProviderError> {
+use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
+use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
+
+let provider = OpenAiCompatibleProvider::with_dialect(
+    "http://localhost:8000/v1",
+    "my-model",
+    None,
+    Dialect::MaxTokens,
+    DEFAULT_CLIENT_TIMEOUT,
+)?;
+# let _ = provider;
+# Ok(())
+# }
+```
+
+### `OpenAiCompatibleProvider::with_timeout`
+
+Same replacement, with your own timeout:
+
+```rust,compile_fail,E0599
+use std::time::Duration;
+
+use magi_core::providers::openai_compat::OpenAiCompatibleProvider;
+
+let _ = OpenAiCompatibleProvider::with_timeout(
+    "http://localhost:8000/v1",
+    "my-model",
+    None,
+    Duration::from_secs(120),
+);
+```
+
+```rust
+# #[cfg(feature = "openai-compat")]
+# fn build() -> Result<(), magi_core::error::ProviderError> {
+use std::time::Duration;
+
+use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
+
+let provider = OpenAiCompatibleProvider::with_dialect(
+    "http://localhost:8000/v1",
+    "my-model",
+    None,
+    Dialect::MaxTokens,
+    Duration::from_secs(120),
+)?;
+# let _ = provider;
+# Ok(())
+# }
+```
+
+## Behaviour changes
+
+### New: serial dispatch
 
 The three seats can now run one after another instead of all at once. Nothing changes unless you
 ask for it: the default is still parallel. The additions are:
@@ -16,7 +176,7 @@ ask for it: the default is still parallel. The additions are:
 
 All three types are in the prelude.
 
-```rust
+```rust,no_run
 use magi_core::prelude::*;
 # fn provider() -> std::sync::Arc<dyn LlmProvider> { unimplemented!() }
 let order = SerialOrder::new([AgentName::Caspar, AgentName::Melchior, AgentName::Balthasar])?;
@@ -33,7 +193,7 @@ the report are the same as in parallel mode. What changes is the wall clock, whi
 sum of the seats, and a run that can no longer reach its quorum stops dispatching early. The
 rustdoc of `DispatchMode::Serial` gives the worst-case formula.
 
-## Errors that cut a run short now say which seats never ran
+### Errors that cut a run short now say which seats never ran
 
 With `DispatchMode::Serial` a run dispatches its three seats one after another, and it stops as
 soon as the quorum can no longer be reached. The seats it never sent would otherwise show up
@@ -46,7 +206,7 @@ string (logs, metrics) will not see the undispatched seats, so read the field in
 `PartialRun` is `#[non_exhaustive]` and may gain fields in a later release. It derives `Serialize`
 but not `Deserialize`.
 
-### `MagiError::InsufficientAgents`
+#### `MagiError::InsufficientAgents`
 
 Now `#[non_exhaustive]`, the variant gains `partial`. Outside the crate a pattern needs `..`, and
 a literal no longer compiles.
@@ -75,7 +235,7 @@ changes: every seat runs, and `partial.not_dispatched` is empty.
 `ConsensusEngine::determine` also returns this variant, with an empty `partial`: the engine does
 not know how the seats were dispatched.
 
-### `MagiError::EndpointDown`
+#### `MagiError::EndpointDown`
 
 This variant also becomes `#[non_exhaustive]`, and it gains three fields:
 
@@ -89,7 +249,7 @@ The shape is now `EndpointDown { lineages, succeeded, required, partial, .. }`. 
 `..`, and a literal no longer compiles outside the crate. `Display` is unchanged; none of the three
 new fields is part of the text.
 
-### `MagiError::CrateDefect`
+#### `MagiError::CrateDefect`
 
 Nobody outside the crate could build this one before, since it was already `#[non_exhaustive]`.
 It gains `partial`, with the seats a serial run never dispatched.
@@ -101,7 +261,7 @@ which only happens in serial mode. A third group appears in neither list: in par
 that were dispatched and then aborted before they were joined. So "every seat except these" is not
 the set of seats that ran.
 
-### `PartialRun` carries what each seat did
+#### `PartialRun` carries what each seat did
 
 Besides `not_dispatched`, `PartialRun` now has four per-seat maps, with the same types as the
 matching fields of `MagiReport`:
@@ -135,12 +295,12 @@ When a run is cut with seats still in flight (an abort in parallel mode), those 
 map: treat the maps as a hint, not a census. `ConsensusEngine::determine` returns every map empty,
 because the engine never sees the dispatch; empty there means unknown, not clean.
 
-### `AgentRotation` and `RotationEvent` derive `PartialEq` and `Eq`
+#### `AgentRotation` and `RotationEvent` derive `PartialEq` and `Eq`
 
 Both types gain `PartialEq` and `Eq`, an additive change: two rotation maps can now be compared
 directly.
 
-## Changed: the default request dialect of `OpenAiCompatibleProvider`
+### Changed: the default request dialect of `OpenAiCompatibleProvider`
 
 `Dialect::default()` is now `Dialect::MaxCompletionTokens`. A provider built with the default
 dialect sends its output cap as `max_completion_tokens`, the field OpenAI documents for its current
@@ -178,6 +338,8 @@ an Ollama older than 0.40.22, check that a low cap actually cuts the answer. If 
 not, go back to the classic field:
 
 ```rust
+# #[cfg(feature = "openai-compat")]
+# fn build() -> Result<(), magi_core::error::ProviderError> {
 use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
 use magi_core::providers::openai_compat::{Dialect, OpenAiCompatibleProvider};
 
@@ -189,12 +351,13 @@ let provider = OpenAiCompatibleProvider::with_dialect(
     DEFAULT_CLIENT_TIMEOUT,
 )?;
 # let _ = provider;
-# Ok::<(), magi_core::error::ProviderError>(())
+# Ok(())
+# }
 ```
 
 With `Dialect::MaxTokens` the request body is byte for byte the one 4.2.0 sent by default.
 
-## Changed: the body of an HTTP error is no longer part of its message
+### Changed: the body of an HTTP error is no longer part of its message
 
 **Was.** `ProviderError::Http` rendered as `http error {status}: {body}`. The body is text the
 server chose, capped at 8 KiB but never redacted, so a server that echoed your credential back put
@@ -226,7 +389,7 @@ The `stderr` of `Process` and the `message` of `External` still travel in the er
 README section "Credentials in a provider URL" lists which channel is which. `Auth` has its own
 section below.
 
-## Changed: an unintelligible `Retry-After` is shown by its length
+### Changed: an unintelligible `Retry-After` is shown by its length
 
 **Was.** `ProviderError::RetryAbandoned` rendered its reason with `{:?}`, so an unparseable
 `Retry-After` printed the header's raw value, which the server chose.
@@ -240,7 +403,7 @@ place of `raw`. The raw value stays in `AbandonReason::RetryAfterUnintelligible 
 **What you do.** Read `raw` from the reason if you need it. A log filter or alert keyed on the `raw`
 field of that warning has to move to `raw_len`. `AbandonReason` now implements `Display`.
 
-## Changed: `Debug` of `ProviderError` and `AbandonReason` hides the server's text
+### Changed: `Debug` of `ProviderError` and `AbandonReason` hides the server's text
 
 **Was.** Both derived `Debug`, so `{:?}`, `{:#?}` and an `unwrap()` on an error printed the HTTP
 body, the raw `Retry-After` values of an `Http` error, and the raw value of an unintelligible
@@ -260,7 +423,7 @@ For example: `Http { status: 500, body_len: 21, retry_after_raw_len: 0, received
 `AbandonReason::RetryAfterUnintelligible { raw, .. }` from the fields, and update anything that
 compares the output of `{:?}` for these types.
 
-## Changed: `ProviderError::Auth` carries its HTTP status, and its text stops showing the server's body
+### Changed: `ProviderError::Auth` carries its HTTP status, and its text stops showing the server's body
 
 **Was.** `ProviderError::Auth` had a single field, `message`, and rendered as
 `auth error: {message}`. For a `401` or a `403` that message was the body the server sent, which
@@ -288,7 +451,7 @@ from a forbidden one, read `status`. To see the server's text, read `message` fr
 text is not in the report, and not in `partial.causes` when the run fails. Anything that searched `failed_agents` for the
 body of a `401` or `403` has to look for `auth error 401` or `auth error 403` instead.
 
-## New: `LlmProvider::endpoint` names the endpoint a provider talks to
+### New: `LlmProvider::endpoint` names the endpoint a provider talks to
 
 **Is.** `LlmProvider` gains `fn endpoint(&self) -> Option<EndpointId>`, with a default body that
 returns `None`. It is additive: an implementation outside this crate does nothing and keeps
@@ -308,7 +471,7 @@ forward the call to the provider it wraps, as `RetryProvider` does; one that doe
 endpoint, and a `401` or `402` behind it keeps the 4.2.0 route. The value is fixed for the life
 of a provider: to rotate a credential, build a new provider.
 
-## New: a provider can declare its model's output ceiling
+### New: a provider can declare its model's output ceiling
 
 **Is.** `LlmProvider` gains `fn output_ceiling(&self) -> Option<u32>`, with a default body that
 returns `None`, and `ClaudeProvider`, `OpenAiCompatibleProvider` and `OllamaProvider` gain
@@ -321,6 +484,8 @@ Until now one `max_tokens` went to every model. A model with a lower ceiling of 
 with a `400`, which condemned its lineage for all three seats.
 
 ```rust
+# #[cfg(feature = "openai-compat")]
+# fn build() -> Result<(), magi_core::error::ProviderError> {
 use std::num::NonZeroU32;
 
 use magi_core::provider::DEFAULT_CLIENT_TIMEOUT;
@@ -335,7 +500,8 @@ let provider = OpenAiCompatibleProvider::with_dialect(
 )?
 .with_output_ceiling(NonZeroU32::new(16_384).expect("non-zero"));
 # let _ = provider;
-# Ok::<(), magi_core::error::ProviderError>(())
+# Ok(())
+# }
 ```
 
 **What you do.** Nothing, unless you want a ceiling or you implement or wrap `LlmProvider`. A
@@ -349,7 +515,7 @@ A backend can still cut the answer shorter than the cap the crate asked for, or 
 cap of its own without saying so. If a verdict comes back truncated with `cap` equal to the
 declared ceiling and `completion_tokens` well below it, the limit is on the backend's side.
 
-## Changed: with the strict context guard on, a candidate's window has to cover the output too
+### Changed: with the strict context guard on, a candidate's window has to cover the output too
 
 **Is.** With `MagiBuilder::with_strict_context_guard(true)`, a fallback candidate with a measured
 context window is eligible only if that window is at least the estimated input plus the
@@ -386,7 +552,7 @@ The check has limits worth knowing:
   does not send `num_ctx`, so the server applies its own effective context, which can be smaller,
   and it truncates the input without an error. The check cannot see that.
 
-## Changed: a `401` or `402` from a known endpoint is reported as `account_refused`
+### Changed: a `401` or `402` from a known endpoint is reported as `account_refused`
 
 **Was.** A `401` or a `402` was a transport failure: the rotation telemetry showed `"transport"`,
 the lineage was condemned for every seat, and `RotationKind::is_mage_local() == false` always
@@ -437,7 +603,7 @@ endpoint condemned (`AccountRefused`), or a model condemned on one endpoint
   Code that keeps reading only `is_mage_local()` groups an account refusal with the lineage
   condemnations, and its report shows a lost lineage that never happened.
 
-### New: `MagiError::AccountRefused`
+#### New: `MagiError::AccountRefused`
 
 **Was.** A run that lost its quorum because an endpoint answered `401` or `402` returned
 `InsufficientAgents`, or `EndpointDown` when two lineages had also lost their connection.
@@ -485,7 +651,7 @@ first endpoint-down signal. In a parallel run the refusal is seen once it has ha
 endpoint-down cut is decided while a seat whose refusal has not arrived yet is still in flight,
 the run ends with `EndpointDown`.
 
-## New: a prompt too long for the model's window takes that model out of the run
+### New: a prompt too long for the model's window takes that model out of the run
 
 **Was.** A `400` meaning "the prompt does not fit this model's context window" was a plain
 `ProviderError::Http`: the rotation showed `"transport"` and the lineage was condemned for every
@@ -519,7 +685,7 @@ and vLLM (not measured). A `400` from `OpenAiCompatibleProvider` without that co
 `CondemnationScope` or `RetryClass`, your fallback arm already covers the new variants; give
 them their own arm if you report them.
 
-## Changed: HTTP providers no longer follow redirects
+### Changed: HTTP providers no longer follow redirects
 
 **Was.** The HTTP clients followed redirects with reqwest's default policy, and a `3xx` that the
 policy did not follow (no `Location`, or a status such as `300` or `304`) reached the caller as
@@ -546,7 +712,7 @@ fn is_refused_redirect(err: &ProviderError) -> bool {
 # let _ = is_refused_redirect;
 ```
 
-## Changed: `ClaudeCliProvider` hands the system prompt over in a file
+### Changed: `ClaudeCliProvider` hands the system prompt over in a file
 
 **Was.** The provider passed the system prompt on the command line as `--system-prompt <text>`.
 Any local user who could list processes could read it, and a long prompt could hit the
@@ -573,7 +739,7 @@ breaking change. 2.1.353 is the version the option was verified against; older v
 verified. A CLI that does not accept the option fails every call with `ProviderError::Process`,
 and the CLI's own message in `stderr` names the option.
 
-### Runbook: a CLI that no longer accepts the option
+#### Runbook: a CLI that no longer accepts the option
 
 `claude --help` does not list `--system-prompt-file` as an option of its own (2.1.332 mentions it
 only inside the description of `--bare`), so a later CLI could drop or rename it without notice.
@@ -594,7 +760,7 @@ endpoint-down abort, which only connection failures feed. Check the installed CL
 2.1.353 before you look at the network. No dedicated rotation kind is added for this case: telling
 it apart would mean reading the CLI's `stderr`, and this crate does not classify by text.
 
-## Changed: the rotation log event keeps `reasoning = "unsupported"` when it has a count
+### Changed: the rotation log event keeps `reasoning = "unsupported"` when it has a count
 
 **Was.** When a backend could not separate its reasoning but the character count was still read,
 the `tracing` event `mage rotated to a new lineage` carried `reasoning_chars` and dropped the
@@ -607,7 +773,7 @@ of the API.
 **What you do.** Nothing, unless a log filter treated a present `reasoning_chars` as proof that the
 reasoning was measured. Read the `reasoning` field for that.
 
-## Changed: neutralized header lines get their two spaces at the start of the line
+### Changed: neutralized header lines get their two spaces at the start of the line
 
 **Was.** A line of the analyzed content that starts with `MODE`, `CONTEXT`, `---BEGIN` or `---END`,
 after any run of non-letters, got two spaces inserted right before the keyword.
@@ -633,7 +799,7 @@ error text placed in the retry prompt.
 **What you do.** If you rebuild what the model saw by copying this crate's header pattern, move
 the two spaces to the start of the line in your copy.
 
-## New: a finding can quote the line it objects to
+### New: a finding can quote the line it objects to
 
 `Finding` and `DedupFinding` gain `quote: Option<String>`: the line of code the finding objects
 to, as the model copied it. It is not verified, and it is kept exactly as received, with no
@@ -653,7 +819,7 @@ The three system prompts now ask for `quote`, so their contents and their hashes
 
 **What you do.** Read the field if you want it.
 
-### `Finding` equality now includes `quote`
+#### `Finding` equality now includes `quote`
 
 `Finding` still derives `PartialEq`, `Eq` and `Hash`, and they now include `quote`. Two findings
 that differ only in their quote are no longer equal. The crate's own deduplication is unaffected,

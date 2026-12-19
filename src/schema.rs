@@ -716,24 +716,6 @@ mod tests {
 
     // -- Finding tests --
 
-    #[allow(deprecated)]
-    #[test]
-    fn test_finding_stripped_title_removes_zero_width_characters() {
-        let finding = Finding::new(
-            Severity::Warning,
-            "Hello\u{200B}World\u{FEFF}Test\u{200C}End",
-            "detail",
-        );
-        assert_eq!(finding.stripped_title(), "HelloWorldTestEnd");
-    }
-
-    #[allow(deprecated)]
-    #[test]
-    fn test_finding_stripped_title_preserves_normal_text() {
-        let finding = Finding::new(Severity::Info, "Normal title", "detail");
-        assert_eq!(finding.stripped_title(), "Normal title");
-    }
-
     #[test]
     fn test_finding_serde_roundtrip() {
         let finding = Finding::new(

@@ -489,7 +489,6 @@ mod tests {
     // -- BDD Scenario 26: agents with different providers --
 
     /// Each agent uses its own provider (verify mock receives exactly 1 call).
-    #[allow(deprecated)]
     #[tokio::test]
     async fn test_each_agent_uses_its_own_provider() {
         let p1 = Arc::new(MockProvider::new("p1", "m1", "r1"));
@@ -501,7 +500,7 @@ mod tests {
             .with_provider(AgentName::Balthasar, p2.clone() as Arc<dyn LlmProvider>)
             .with_provider(AgentName::Caspar, p3.clone() as Arc<dyn LlmProvider>);
 
-        let agents = factory.create_agents(Mode::CodeReview);
+        let agents = factory.create_agents_with_prompts(Mode::CodeReview, &BTreeMap::new());
         let config = CompletionConfig::default();
 
         for agent in &agents {
@@ -516,7 +515,6 @@ mod tests {
     // -- BDD Scenario 27: factory with default and override --
 
     /// Factory uses default provider for unoverridden agents, override for Caspar.
-    #[allow(deprecated)]
     #[tokio::test]
     async fn test_factory_default_and_override_providers() {
         let default = Arc::new(MockProvider::new("default", "m1", "r1"));
@@ -527,7 +525,7 @@ mod tests {
             caspar_override.clone() as Arc<dyn LlmProvider>,
         );
 
-        let agents = factory.create_agents(Mode::CodeReview);
+        let agents = factory.create_agents_with_prompts(Mode::CodeReview, &BTreeMap::new());
 
         let melchior = agents
             .iter()
@@ -623,12 +621,11 @@ mod tests {
     // -- AgentFactory tests --
 
     /// AgentFactory::new creates 3 agents sharing default provider.
-    #[allow(deprecated)]
     #[test]
     fn test_agent_factory_creates_three_agents() {
         let provider = Arc::new(MockProvider::new("mock", "m1", "r1")) as Arc<dyn LlmProvider>;
         let factory = AgentFactory::new(provider);
-        let agents = factory.create_agents(Mode::CodeReview);
+        let agents = factory.create_agents_with_prompts(Mode::CodeReview, &BTreeMap::new());
 
         assert_eq!(agents.len(), 3);
 
@@ -638,13 +635,12 @@ mod tests {
         assert!(names.contains(&AgentName::Caspar));
     }
 
-    /// AgentFactory::create_agents returns agents in order [Melchior, Balthasar, Caspar].
-    #[allow(deprecated)]
+    /// AgentFactory::create_agents_with_prompts returns agents in order [Melchior, Balthasar, Caspar].
     #[test]
     fn test_agent_factory_creates_agents_in_order() {
         let provider = Arc::new(MockProvider::new("mock", "m1", "r1")) as Arc<dyn LlmProvider>;
         let factory = AgentFactory::new(provider);
-        let agents = factory.create_agents(Mode::CodeReview);
+        let agents = factory.create_agents_with_prompts(Mode::CodeReview, &BTreeMap::new());
 
         assert_eq!(agents[0].name(), AgentName::Melchior);
         assert_eq!(agents[1].name(), AgentName::Balthasar);
@@ -652,7 +648,6 @@ mod tests {
     }
 
     /// AgentFactory::with_provider overrides provider for specific agent.
-    #[allow(deprecated)]
     #[test]
     fn test_agent_factory_with_provider_overrides_specific_agent() {
         let default = Arc::new(MockProvider::new("default", "m1", "r1")) as Arc<dyn LlmProvider>;
@@ -660,7 +655,7 @@ mod tests {
             Arc::new(MockProvider::new("override", "m2", "r2")) as Arc<dyn LlmProvider>;
 
         let factory = AgentFactory::new(default).with_provider(AgentName::Caspar, override_p);
-        let agents = factory.create_agents(Mode::CodeReview);
+        let agents = factory.create_agents_with_prompts(Mode::CodeReview, &BTreeMap::new());
 
         let caspar = agents
             .iter()
@@ -675,39 +670,35 @@ mod tests {
         assert_eq!(melchior.provider_name(), "default");
     }
 
-    /// AgentFactory::with_custom_prompt overrides prompt for specific agent.
-    #[allow(deprecated)]
+    /// AgentFactory::with_custom_prompt stores the prompt for the chosen agent in every
+    /// mode, and for no other agent.
     #[test]
     fn test_agent_factory_with_custom_prompt_overrides_prompt() {
         let provider = Arc::new(MockProvider::new("mock", "m1", "r1")) as Arc<dyn LlmProvider>;
 
         let factory = AgentFactory::new(provider)
             .with_custom_prompt(AgentName::Melchior, "My custom prompt".to_string());
-        let agents = factory.create_agents(Mode::CodeReview);
+        let prompts = factory.custom_prompts();
 
-        let melchior = agents
-            .iter()
-            .find(|a| a.name() == AgentName::Melchior)
-            .unwrap();
-        assert_eq!(melchior.system_prompt(), "My custom prompt");
-
-        let balthasar = agents
-            .iter()
-            .find(|a| a.name() == AgentName::Balthasar)
-            .unwrap();
-        assert_ne!(balthasar.system_prompt(), "My custom prompt");
-        assert!(!balthasar.system_prompt().is_empty());
+        for mode in [Mode::CodeReview, Mode::Design, Mode::Analysis] {
+            assert_eq!(
+                prompts
+                    .get(&(AgentName::Melchior, mode))
+                    .map(String::as_str),
+                Some("My custom prompt")
+            );
+            assert!(!prompts.contains_key(&(AgentName::Balthasar, mode)));
+        }
     }
 
-    /// AgentFactory::create_agents returns exactly 3 agents for all modes.
-    #[allow(deprecated)]
+    /// AgentFactory::create_agents_with_prompts returns exactly 3 agents for all modes.
     #[test]
     fn test_agent_factory_creates_three_agents_for_all_modes() {
         let provider = Arc::new(MockProvider::new("mock", "m1", "r1")) as Arc<dyn LlmProvider>;
         let factory = AgentFactory::new(provider);
 
         for mode in [Mode::CodeReview, Mode::Design, Mode::Analysis] {
-            let agents = factory.create_agents(mode);
+            let agents = factory.create_agents_with_prompts(mode, &BTreeMap::new());
             assert_eq!(agents.len(), 3, "Expected 3 agents for mode {mode}");
         }
     }

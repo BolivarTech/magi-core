@@ -132,3 +132,15 @@ pub mod validate;
 /// called from outside gets reimplemented — most likely with `str::lines()`, which does
 /// not split on a lone `\r`. Drift across the crate boundary is as bad as drift within it.
 pub mod verdict_markers;
+
+// Lifecycle: deliberate coupling while 5.x is current. The task that opens the next major removes this
+// hook and turns the guide's fences into text fences in the same commit, adding a line that the examples
+// show the 5.0 API. Never edit the guide to describe a migration nobody performed.
+//
+// Every ```rust fence of `docs/migration-v5.0.md` is a doctest that compiles as an external crate, and a
+// block that must not compile there uses a `text` fence. A `compile_fail` block for an item behind a
+// feature is only honest under `cargo test --doc --all-features`: without the feature it fails for the
+// wrong reason (the path is absent).
+#[cfg(doctest)]
+#[doc = include_str!("../docs/migration-v5.0.md")]
+pub struct MigrationGuideV5;

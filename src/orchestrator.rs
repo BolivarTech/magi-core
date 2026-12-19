@@ -8284,17 +8284,16 @@ mod tests {
         );
     }
 
-    /// Deprecated with_custom_prompt delegates to with_custom_prompt_for_mode.
+    /// with_custom_prompt_for_mode stores a mode-specific override.
     #[test]
-    fn test_legacy_with_custom_prompt_delegates_to_for_mode() {
+    fn test_with_custom_prompt_for_mode_stores_a_mode_specific_override() {
         let provider: Arc<dyn LlmProvider> = Arc::new(MockProvider::success(
             "mock",
             "model",
             vec![mock_agent_json("melchior", "approve", 0.9)],
         ));
-        #[allow(deprecated)]
         let magi = MagiBuilder::new(provider)
-            .with_custom_prompt(AgentName::Caspar, Mode::Design, contract_prompt("Z"))
+            .with_custom_prompt_for_mode(AgentName::Caspar, Mode::Design, contract_prompt("Z"))
             .build()
             .expect("build should succeed");
         assert_eq!(
@@ -8478,63 +8477,6 @@ mod tests {
         assert!(
             matches!(result, Err(MagiError::InvalidInput { .. })),
             "nonce collision must yield MagiError::InvalidInput, got: {result:?}"
-        );
-    }
-
-    /// The deprecated `with_custom_prompt` shim must round-trip through the
-    /// new `with_custom_prompt_for_mode` path and produce a result identical
-    /// to calling `with_custom_prompt_for_mode` directly.
-    #[tokio::test]
-    #[allow(deprecated)]
-    async fn test_legacy_with_custom_prompt_shim_roundtrip() {
-        let captured_legacy = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let captured_new = Arc::new(std::sync::Mutex::new(Vec::new()));
-
-        let provider_legacy = Arc::new(CapturingMockProvider::with_routing(
-            captured_legacy.clone(),
-            vec![(contract_prompt("SHIM PROMPT"), AgentName::Caspar)],
-        ));
-        let provider_new = Arc::new(CapturingMockProvider::with_routing(
-            captured_new.clone(),
-            vec![(contract_prompt("SHIM PROMPT"), AgentName::Caspar)],
-        ));
-
-        let magi_legacy = MagiBuilder::new(provider_legacy as Arc<dyn LlmProvider>)
-            .with_custom_prompt(
-                AgentName::Caspar,
-                Mode::CodeReview,
-                contract_prompt("SHIM PROMPT"),
-            )
-            .build()
-            .expect("legacy build should succeed");
-
-        let magi_new = MagiBuilder::new(provider_new as Arc<dyn LlmProvider>)
-            .with_custom_prompt_for_mode(
-                AgentName::Caspar,
-                Mode::CodeReview,
-                contract_prompt("SHIM PROMPT"),
-            )
-            .build()
-            .expect("new build should succeed");
-
-        let _ = magi_legacy
-            .analyze(&Mode::CodeReview, "test")
-            .await
-            .unwrap();
-        let _ = magi_new.analyze(&Mode::CodeReview, "test").await.unwrap();
-
-        let legacy_calls = captured_legacy.lock().unwrap();
-        let new_calls = captured_new.lock().unwrap();
-
-        // Both paths must have forwarded the same custom prompt to Caspar.
-        let expected = contract_prompt("SHIM PROMPT");
-        assert!(
-            legacy_calls.iter().any(|(sys, _)| *sys == expected),
-            "legacy shim must forward the custom prompt to Caspar"
-        );
-        assert!(
-            new_calls.iter().any(|(sys, _)| *sys == expected),
-            "new API must forward the custom prompt to Caspar"
         );
     }
 
