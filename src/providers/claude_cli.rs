@@ -31,8 +31,10 @@ use tokio::process::Command;
 /// private temp file whose path is passed with `--system-prompt-file`; the file name never
 /// contains any of the prompt. On Unix the file is readable and writable by its owner only
 /// (`0600`). On Windows it inherits the ACL of the user's `%TEMP%` directory, which on a
-/// standard profile was measured with `icacls` to grant only the owner, `SYSTEM` and the
-/// Administrators group.
+/// standard profile was measured with `icacls` to grant only the user, `SYSTEM` and the
+/// Administrators group. The user is the account the process runs as; under an elevated
+/// token the file's owner is the Administrators group instead, which changes nothing about
+/// who can read it.
 ///
 /// The file lives for one call. It is removed when the call ends, whether it succeeded,
 /// failed, timed out or was cancelled. If the process dies before it can remove the file
@@ -148,8 +150,8 @@ static TEMP_FILE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::Onc
 /// is never opened or overwritten. Its name never derives from its contents. On Unix the
 /// file is readable and writable by its owner only (`0600`). On Windows no ACL is set: the
 /// file inherits the DACL of the user's `%TEMP%` directory, which on a standard profile
-/// grants only the owner, `SYSTEM` and the Administrators group; setting one explicitly
-/// would need `unsafe` code or a dependency.
+/// grants only the user the process runs as, `SYSTEM` and the Administrators group; setting
+/// one explicitly would need `unsafe` code or a dependency.
 ///
 /// Cleanup has three layers:
 ///
