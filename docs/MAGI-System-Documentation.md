@@ -40,7 +40,7 @@ The effectiveness of multi-perspective systems rests on three conditions identif
 
 1. **Diversity of perspective.** Each evaluator must genuinely see the problem differently; the same analysis under different labels does not count. MAGI achieves this through radically different system prompts that define what each agent prioritizes and ignores.
 
-2. **Independence of judgment.** Evaluators must form opinions without knowing what the others concluded. Anchoring (adjusting your opinion toward what others already said) is the primary destroyer of multi-perspective value. MAGI enforces this by running agents in parallel with no shared context.
+2. **Independence of judgment.** Evaluators must form opinions without knowing what the others concluded. Anchoring (adjusting your opinion toward what others already said) is the primary destroyer of multi-perspective value. MAGI enforces this by giving each agent its own context with nothing shared between them, whether the three run in parallel (the default) or one after another.
 
 3. **Structured aggregation.** Raw disagreement is noise. Value comes from a synthesis mechanism that weights votes, preserves dissent, and surfaces the *reasons* behind disagreement. MAGI's weight-based scoring and findings deduplication serve this role.
 
@@ -147,7 +147,8 @@ lib.rs (crate root)
 ├── rotation.rs       — per-agent lineage rotation, RotationKind, pool eligibility
 ├── test_support.rs   — behind `test-utils`, hidden from the docs, outside SemVer: RoutingMockProvider and friends
 ├── agent.rs          — PRIVATE. Agent struct, AgentFactory with per-agent/per-mode overrides
-├── orchestrator.rs   — Magi struct + MagiBuilder, analyze() via concurrent dispatch
+├── orchestrator.rs   — Magi struct + MagiBuilder, DispatchMode/SerialOrder, analyze()
+├── dispatch/         — PRIVATE. SeatDispatcher: launches, awaits and counts the seats for both modes
 ├── prelude.rs        — Re-exports of the COMMON types (not every public one)
 └── providers/
     ├── provider_url.rs — PRIVATE. Owns the URL, renders it redacted, builds requests
@@ -197,7 +198,7 @@ Melchior           Balthasar          Caspar
 (tokio::spawn)     (tokio::spawn)     (tokio::spawn)
   │                  │                  │
   ▼                  ▼                  ▼
-parse_agent_response() — strip code fences, extract JSON
+parse_agent_response() — read the JSON between the verdict markers
   │                  │                  │
   ▼                  ▼                  ▼
 Validator::validate_mut() — confidence, text lengths, findings
@@ -216,14 +217,24 @@ MagiReport { agents, consensus, banner, report, degraded, failed_agents,
 
 ### 4.4 Concurrency Model
 
-Agents are launched as independent `tokio::spawn` tasks with per-agent timeout via `tokio::time::timeout`. An `AbortGuard` RAII struct holds `AbortHandle`s for all spawned tasks: if the `analyze()` future is dropped (e.g., caller timeout), the guard aborts every running task, preventing wasted LLM API quota.
+Each agent runs as its own `tokio::spawn` task with a per-agent timeout via `tokio::time::timeout`. A single internal dispatcher launches and collects the seats, with and without a fallback pool, and `MagiConfig::dispatch` chooses how it does it. An `AbortGuard` RAII struct holds the `AbortHandle`s of the spawned tasks: if the `analyze()` future is dropped (e.g., caller timeout), the guard aborts every running task, preventing wasted LLM API quota.
+
+**Parallel (`DispatchMode::Parallel`, the default).** All three seats are launched together. Total time equals the slowest agent, not the sum.
+
+**Serial (`DispatchMode::Serial(SerialOrder)`).** Seats run one after another, so at most one completion request is in flight against the backend at any moment. That suits a backend that serves one request at a time anyway, such as a local server on a single GPU, where parallel dispatch only queues the requests on the server side while each seat's timeout keeps counting. The order comes from `SerialOrder` and defaults to Caspar, Melchior, Balthasar; `SerialOrder::new` returns `MagiError::InvalidInput` if a seat appears twice. The order has no effect in parallel mode and does not change how the report lists the seats. Only the moment each seat is launched changes: validation, retries, rotation, consensus, the report and cancellation work as in parallel mode, and dropping the `analyze()` future aborts the seat in flight (a retry backoff included) so no later seat starts.
+
+Serial mode also changes two things about cost and early exit:
+
+- **Clock.** The worst case is the sum of `Magi::worst_case_per_seat()` over the dispatched seats, plus the preflight probes (each bounded by a 30 s timeout) when a fallback pool is configured. The probes run one at a time too, primaries first in dispatch order, then the pool candidates in declared order. It is an upper bound, not a prediction.
+- **Early stop.** After each seat finishes, and once before the first, the dispatcher checks whether `min_agents` can still be reached. If it cannot, no further seat is dispatched and `analyze()` returns the insufficient-agents error at once. The seats that never ran are listed in `PartialRun::not_dispatched` of the error, apart from the seats that failed. A run that still can reach `min_agents` dispatches all three seats. Parallel mode has no such stop, since all seats start together.
 
 Key properties:
 
-- **Parallel execution**: Total time equals the slowest agent, not the sum.
+- **Seat isolation**: In both modes a panic inside a seat is caught and reported as that seat's failure; it does not unwind `analyze()`.
 - **Agent identity preserved**: Each `JoinHandle` is stored alongside its `AgentName`, ensuring panicked tasks are correctly attributed.
 - **Graceful degradation**: If one agent fails, synthesis proceeds with two (flagged as degraded). If fewer than two succeed, `MagiError::InsufficientAgents` is returned.
-- **Failure diagnostics**: `MagiReport.failed_agents` is a `BTreeMap<AgentName, String>` containing the specific failure reason for each failed agent.
+- **Failure diagnostics**: `MagiReport.failed_agents` is a `BTreeMap<AgentName, String>` containing the specific failure reason for each failed agent. When a run falls below `min_agents`, the error carries the same causes per seat (plus rotations, completions and extraction failures) in its `PartialRun`.
+- **No redirects, no bodies in error text**: The HTTP providers follow no redirect to any destination; a refused redirect is a `ResponseContract` error, never an `Http` one. The `Display` of `ProviderError::Http` is `http error {status}` and that of `Auth` with a status is `auth error {status}`; the server's body stays in the typed field and does not reach `failed_agents` or the report.
 
 ---
 
@@ -247,7 +258,8 @@ Each agent responds with a JSON object (deserialized as `AgentOutput`):
       "detail": "Explanation",
       "file": "src/main.rs",
       "line": 42,
-      "category": "logic-error"
+      "category": "logic-error",
+      "quote": "let total = a + b;"
     }
   ],
   "recommendation": "What this agent recommends"
@@ -258,6 +270,7 @@ Key fields:
 
 - **verdict**: The binary vote (`conditional` counts as approve for majority but generates conditions in the report).
 - **confidence**: Agent certainty in its own verdict (0.0-1.0). Validated to reject NaN/Infinity.
+- **quote** (inside a finding, optional): the single source line the finding objects to, as the agent saw it. It is unverified, left out of the serialized report when absent, and ignored by finding identity and deduplication.
 - **findings**: Atomic units of analysis. The consensus engine deduplicates by stable id when a finding carries a file and a positive line, and by case-insensitive title otherwise. See §5.4.
 
 ### 5.2 Voting Rules
@@ -383,7 +396,7 @@ So the same consensus engine, validation, and reporting pipeline works regardles
 | 2-of-3 voting | `ConsensusEngine` with weight-based majority rules |
 | Personality transplant | System prompts (3 markdown files, one per agent, mode-agnostic since v0.3.0) |
 | Terminal Dogma | `MagiBuilder` (hidden configuration depth) |
-| AT Field | Agent independence (parallel execution, no shared context) |
+| AT Field | Agent independence (no shared context, in parallel or serial dispatch) |
 | Pribnow Box | `Validator` (schema validation — containment layer) |
 | Entry Plug | `LlmProvider` trait (the interface connecting the model to the agent) |
 
@@ -403,6 +416,6 @@ magi-core preserves the same consensus algorithm, confidence formula, and findin
 
 ---
 
-*Technical reference document for magi-core v4.2.0.*
+*Technical reference document for magi-core v5.0.0.*
 *The MAGI concept originates from Neon Genesis Evangelion (Hideaki Anno, Gainax, 1995).*
 *The implementation as a Rust library is a creative adaptation for LLM-agnostic multi-perspective analysis.*
