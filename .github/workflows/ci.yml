@@ -157,7 +157,9 @@ jobs:
       - uses: taiki-e/install-action@nextest
       # No other job compiles the Windows-only code, so it is linted here.
       - run: cargo clippy --features claude-cli,test-utils --all-targets -- -D warnings
-      - run: cargo nextest run --features claude-cli,test-utils -E '(test(/claude_cli/) | binary(/claude_cli_integration/)) & !test(/temp_file_dacl_on_windows_/)'
+      # The filter and its floor live in the script, shared with the other workflow.
+      - run: sh ci/run_windows_cli_tests.sh
+        shell: bash
       # Informative only: records the hosted runner's inherited temp ACL. The closing gate for
       # that property is the local measurement on the development host, not this runner.
       # Windows PowerShell, not pwsh: the DACL test spawns `powershell`, which inherits the
@@ -171,4 +173,4 @@ jobs:
           icacls $f
           (Get-Acl -LiteralPath $f).Sddl
           Remove-Item $f
-          cargo nextest run --features claude-cli,test-utils -E 'test(/temp_file_dacl_on_windows_/)'
+          bash ci/run_windows_cli_tests.sh dacl
