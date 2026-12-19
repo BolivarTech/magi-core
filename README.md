@@ -57,7 +57,7 @@ consensus engine synthesizes their verdicts into a unified report.
 - **Prompt-injection hardening**: 3-layer sanitization pipeline (normalize newlines → strip invisibles → neutralize headers) + 128-bit per-request nonce with fail-closed collision detection. Retry-feedback envelope has a parallel 4-layer defense covering Unicode-confusable dash variants.
 - **Prompts owned by the crate**: the 3 mode-agnostic prompts are this crate's own, embedded at compile time and pinned in CI by a SHA-256 fixture that catches accidental edits
 - **Feature-gated providers**: `claude-api` (HTTP), `claude-cli` (subprocess), `openai-compat` (OpenAI Chat Completions: OpenAI cloud + LocalAI/vLLM/LM Studio/llama.cpp-server) and `ollama` (the native `/api/chat` path, since `4.0.0`) ship as optional features
-- **Optional test helpers**: the `test-utils` feature exposes `RoutingMockProvider` for downstream integration tests
+- **Optional test helpers**: the `test-utils` feature exposes `RoutingMockProvider` for downstream integration tests; they are outside SemVer and may change in any release
 - **No `unsafe` in production library code**: the only `unsafe` is in `#[cfg(test)]` env-var helpers and the `basic_analysis` example (edition-2024 `set_var` / Windows console APIs)
 
 ## Quick Start
@@ -813,7 +813,7 @@ is retried, and how far the condemnation reaches). A complete implementation is 
 | `claude-cli`     | off     | Subprocess provider via `tokio::process` |
 | `openai-compat`  | off     | OpenAI Chat Completions HTTP provider (`OpenAiCompatibleProvider`) — OpenAI cloud + LocalAI/vLLM/LM Studio/llama.cpp-server via a configurable `base_url`. For Ollama use the `ollama` feature below: since `4.0.0` it completes on the native `/api/chat` path, not through this one. |
 | `ollama`         | off     | `OllamaProvider` — **native** `/api/chat` completions **plus** the native `ProviderProbe`. Still enables `openai-compat` (for `reqwest` and the shared URL machinery, **not** for the completions path), so `OpenAiCompatibleProvider` is exported too. The probe endpoints belong to `OllamaProvider`, the only production `ProviderProbe`: context window via `/api/show`, weights digest via `/api/tags`, both used by rotation's window/digest verify. |
-| `test-utils`     | off     | Exposes `magi_core::test_support::RoutingMockProvider` for downstream integration tests. Its surface is covered by the crate's stability policy like any other public item, so it moves on a minor at the earliest. |
+| `test-utils`     | off     | Exposes `magi_core::test_support::RoutingMockProvider` for downstream integration tests. These are test helpers, outside SemVer: they may change in any release. |
 
 The core library (orchestrator, consensus, reporting, validation) compiles with
 no optional features enabled.

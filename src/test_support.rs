@@ -5,8 +5,8 @@
 //! Test-only support utilities. Gated `#[cfg(any(test, feature = "test-utils"))]`
 //! at the module declaration in `lib.rs`.
 //!
-//! **Stability:** the `test-utils` feature is stable only within the v0.4.x
-//! line. Future versions may rename, restructure, or remove this module.
+//! **Stability:** test helpers, outside SemVer. This module may change in any release,
+//! including a patch one.
 
 use std::collections::HashMap;
 use std::sync::Arc;

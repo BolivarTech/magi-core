@@ -121,9 +121,11 @@ pub mod providers;
 pub mod reporting;
 pub mod rotation;
 pub mod schema;
-/// Test-only support (RoutingMockProvider). Gated by `test-utils` feature
-/// for downstream integration tests; always available in-tree under `cfg(test)`.
+/// Test helpers (RoutingMockProvider). Gated by the `test-utils` feature for downstream
+/// integration tests; always available in-tree under `cfg(test)`. Hidden from the
+/// published docs because it is outside SemVer.
 #[cfg(any(test, feature = "test-utils"))]
+#[doc(hidden)]
 pub mod test_support;
 mod user_prompt;
 pub mod validate;
