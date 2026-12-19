@@ -357,6 +357,15 @@ println!("{}", report.banner);
 # }
 ```
 
+The provider needs Claude Code CLI 2.1.353 or later, because it hands the system prompt
+over with `--system-prompt-file`. That prompt never goes on the command line. It sits in a
+private temp file (owner-only on Unix; on Windows it inherits the permissions of your
+`%TEMP%`), and the file is deleted when the call ends. If the process dies abruptly, the
+file is still cleaned up. Windows deletes the file once its handle closes, and on any
+platform leftovers older than a day are swept before the next temp file is created. That
+sweep has two limits: a process does not sweep its own leftovers until it has been creating
+temp files for a day, and nothing is swept if no later CLI call happens.
+
 ## Architecture
 
 ```

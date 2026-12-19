@@ -25,8 +25,36 @@ use tokio::process::Command;
 ///
 /// `tokio::process::Command::new("claude")` calls the executable directly without
 /// invoking a shell, preventing shell injection even with user-controlled prompts.
-/// User prompts are sent via stdin, never as command-line arguments (which could
-/// be visible in process listings).
+///
+/// Neither prompt travels on the command line, where any local user could read it in a
+/// process listing. The user prompt goes through stdin. The system prompt goes into a
+/// private temp file whose path is passed with `--system-prompt-file`; the file name never
+/// contains any of the prompt. On Unix the file is readable and writable by its owner only
+/// (`0600`). On Windows it inherits the ACL of the user's `%TEMP%` directory, which on a
+/// standard profile was measured with `icacls` to grant only the owner, `SYSTEM` and the
+/// Administrators group.
+///
+/// The file lives for one call. It is removed when the call ends, whether it succeeded,
+/// failed, timed out or was cancelled. If the process dies before it can remove the file
+/// (a kill, a power cut, `process::exit`), two things clean up after it: on Windows the OS
+/// deletes the file as soon as its last handle closes, and on every platform the files of
+/// this kind older than 24 hours are swept before the next one is created. That sweep has
+/// limits. Leftovers of another process are always swept; this process's own are swept
+/// only once it has been creating temp files for 24 hours. Nothing is recovered if no
+/// process ever calls the CLI again. And a direct call to [`LlmProvider::complete`] outside
+/// the orchestrator, which is what applies the timeout, can lose its live file to the
+/// sweep if it runs for more than 24 hours.
+///
+/// # CLI version
+///
+/// `--system-prompt-file` was verified against Claude Code CLI **2.1.353**; that is the
+/// minimum this provider supports. The option is not listed as an option of its own in
+/// `claude --help`, so a CLI that does not know it fails the call with
+/// [`ProviderError::Process`] whose `stderr` names the option. When that happens, check the
+/// CLI version. Like every `Process` error it is not retried and it condemns the lineage for
+/// the whole run. In the rotation telemetry it appears as `kind: transport` with
+/// `is_connection == false`, so it is not a network failure, and its `detail` starts with
+/// `process error (exit_code=` followed by what the CLI printed.
 ///
 /// # Windows Limitation
 ///
@@ -370,7 +398,54 @@ fn sweep_orphans(
     }
 }
 
-/// The child process of one CLI call and the temp file that holds its system prompt.
+/// The child process of one CLI call and the temp file that holds its system prompt,
+/// released together.
+///
+/// **Invariant:** both fields are `Some` from [`CliInvocation::new`] until `Drop`. They are
+/// `Option`s only so that `Drop` can move both values into a task. The order in which the
+/// fields are declared plays no part: `Drop` takes both with `take()` and fixes the order of
+/// release in its body.
+///
+/// # Why the guard exists
+///
+/// `kill_on_drop` kills the child but does not wait for it to die, and on Windows a file
+/// that a still-running process opened without `FILE_SHARE_DELETE` cannot be deleted (the
+/// removal fails with a sharing violation, os error 32). A `TempFile` dropped next to a
+/// child that is being killed would therefore leave the system prompt on disk. Measured
+/// without this guard: the file was still there, three runs out of three. So the guard
+/// releases the file only once the child has exited.
+///
+/// # What `Drop` does, in order
+///
+/// 0. If `try_wait` says the child already exited (the normal path: the call waited for
+///    it), the file is released at once. An error from `try_wait` counts as a live child.
+/// 1. The child is sent a kill with `start_kill`; an error goes to `tracing::warn!`.
+/// 2. If a tokio runtime is current, a task is spawned that waits for the child (an error
+///    goes to `tracing::warn!`) and only then releases the file.
+/// 3. With no runtime, nothing can wait: the child and the file are released at once (a
+///    best-effort removal) and a `tracing::warn!` names the orphan sweep as the fallback.
+///    If the child still holds the file without delete sharing, the removal fails and
+///    the file waits for the sweep.
+///
+/// The same path runs whether or not the temp file keeps its own delete-on-close handle.
+/// On Windows with that handle, and on Unix, the wait is defence in depth: no test fails on
+/// an unmutated tree without it. It is indispensable on Windows when the handle cannot be
+/// kept. Two paths, with and without the wait, would duplicate `Drop` and its proof.
+///
+/// # Gaps, stated rather than hidden
+///
+/// - If the runtime is shutting down, the spawned task is discarded without running; the
+///   file is then left to `TempFile`'s own `Drop` and to the orphan sweep.
+/// - The task of step 2 has **no bound**: nobody awaits it and `wait()` has no deadline,
+///   so a child that will not be reaped (blocked in an uninterruptible wait, for instance)
+///   keeps one task and one temp file alive until it exits or the process ends. The only
+///   backstop is the 24-hour orphan sweep, and only from a later call. A deadline is not
+///   added on purpose: it would release the file in exactly the case the guard covers.
+///
+/// # Complexity
+///
+/// O(1) per call, plus one task per call dropped while its child is alive. What is retained
+/// is at most one task and one file per such call, never growth per finished call.
 struct CliInvocation {
     /// The running CLI. `Some` from `new` until `Drop`.
     child: Option<tokio::process::Child>,
@@ -389,10 +464,31 @@ impl CliInvocation {
 
     /// Waits for the child and collects its stdout and stderr, without consuming it.
     ///
+    /// It takes `&mut self` because the guard must still own the child while the wait is in
+    /// progress, which is exactly when a cancellation arrives.
+    ///
+    /// **Concurrency contract:** both pipe reads, each to EOF, and the `wait()` advance
+    /// together from the first poll; none waits for another. A child that writes more than
+    /// a pipe buffer holds (about 64 KiB) blocks until somebody reads that pipe, so awaiting
+    /// the exit before reading, or reading stdout to EOF before starting on stderr, would
+    /// hang the call until the orchestrator's timeout and deliver it as an opaque `Timeout`.
+    ///
+    /// Two simpler shapes were rejected:
+    ///
+    /// - (A) moving the `Child` out and calling tokio's `Child::wait_with_output`: it
+    ///   consumes the child, so during the wait the guard no longer has it and its `Drop`
+    ///   cannot wait for the child before releasing the file.
+    /// - (B) reading stdout and stderr in two `tokio::spawn` tasks next to `wait()`: the
+    ///   guard keeps the child, but the two tasks outlive a cancelled call unless their
+    ///   handles are kept and aborted in the same `Drop`, which adds state and paths.
+    ///
+    /// Three futures over `&mut self`, joined in the same poll with no task, die with the
+    /// call's future and add no state.
+    ///
     /// # Errors
     ///
-    /// Any I/O error from reading the pipes or waiting, or an error if the child was
-    /// already released.
+    /// Any I/O error from reading the pipes or waiting (the wait's error first), or an
+    /// error if the child was already released, which `complete` never does.
     async fn wait_with_output(&mut self) -> std::io::Result<std::process::Output> {
         let Some(child) = self.child.as_mut() else {
             return Err(std::io::Error::other("the CLI child was already released"));
@@ -408,6 +504,9 @@ impl CliInvocation {
     }
 }
 
+/// Releases the child and the temp file together, in the order described on
+/// [`CliInvocation`]: the file goes only once the child has exited, when that can be waited
+/// for. Never panics; every error is logged with `tracing::warn!`.
 impl Drop for CliInvocation {
     fn drop(&mut self) {
         let (Some(mut child), Some(prompt_file)) = (self.child.take(), self.prompt_file.take())
@@ -444,6 +543,10 @@ impl Drop for CliInvocation {
 }
 
 /// Reads `pipe` to its end; an absent pipe reads as empty.
+///
+/// # Errors
+///
+/// Any I/O error from the read.
 async fn read_pipe<R>(pipe: Option<R>) -> std::io::Result<Vec<u8>>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -458,6 +561,24 @@ where
 }
 
 /// Polls `a` and `b` in the same task until both are done, and returns both outputs.
+///
+/// Polled by hand rather than with `tokio::join!`: that macro lives behind tokio's `macros`
+/// feature, which this crate enables only as a dev-dependency (`cargo tree -e normal` shows
+/// no `tokio-macros` in the runtime graph), and turning it on would hand every consumer a
+/// new proc-macro crate.
+///
+/// The semantics are the ones the CLI call needs and the ones `try_join!` would not give:
+/// both futures run to completion and neither is cancelled when the other resolves. When
+/// the child dies mid-write there is a broken pipe AND an exit code waiting, and the
+/// caller's precedence needs both -- cancelling on the first error would deliver the pipe
+/// error and lose the exit code, which is the datum that wins. There is no `spawn` either,
+/// so nothing outlives the caller's future.
+///
+/// **Re-poll invariant:** the closure runs again on every wake, so a poll that returns
+/// `Pending` leaves the state as it found it. `take()` empties both slots, so the second
+/// arm puts back whichever output was already there; without that, a ready future's output
+/// would be lost and the join would wait forever. Destructured rather than unwrapped, so
+/// no scheduling order can turn it into a panic.
 async fn join_both<A, B>(a: A, b: B) -> (A::Output, B::Output)
 where
     A: std::future::Future,
@@ -574,18 +695,12 @@ impl ClaudeCliProvider {
 
     /// Builds the CLI arguments for launching the `claude` subprocess.
     ///
-    /// Returns a `Vec<String>` containing:
-    /// `["--print", "--output-format", "json", "--model", model_id, "--system-prompt", system_prompt]`
+    /// Returns
+    /// `["--print", "--output-format", "json", "--model", model_id, "--system-prompt-file", path]`.
     ///
-    /// **`system_prompt` travels on argv here**, so it is subject to the
-    /// operating system's command-line length limit — about 32,767
-    /// characters for the whole command line on Windows, versus roughly
-    /// 131,072 bytes per argument on Linux. Whoever edits this function
-    /// should keep that in mind: a caller that grows the system prompt
-    /// enough (for instance, a large custom prompt loaded through
-    /// `from_directory`) can exhaust that budget, and the failure would
-    /// surface as an opaque process-spawn error rather than a message about
-    /// prompt length.
+    /// Only the PATH of the system prompt file is on the command line, never its text. The
+    /// path stays an `OsString` all the way to the child: a temp directory whose name is not
+    /// valid Unicode must reach the CLI unchanged, which a lossy conversion would not do.
     fn build_args(&self, system_prompt_file: &std::path::Path) -> Vec<std::ffi::OsString> {
         vec![
             "--print".into(),
@@ -1074,24 +1189,23 @@ impl LlmProvider for ClaudeCliProvider {
     /// The subprocess is launched directly, without a shell, so there is no
     /// shell injection risk on either channel.
     ///
-    /// **The two prompts travel differently, and only one of them escapes the
-    /// command-line length limit.** The user prompt goes through stdin, so it
-    /// is not subject to it. The system prompt is passed on argv
-    /// (`--system-prompt`, built by this provider's private `build_args`), and argv *is* — the exact
-    /// limit the user prompt avoids. The three embedded prompts
-    /// measure 8344 / 8435 / 9342 bytes (LF line endings); the largest is
-    /// about 28.5% of the 32,767-character budget `CreateProcess` allows on
-    /// Windows, and well under the roughly 131,072-byte-per-argument limit
-    /// Linux enforces via `MAX_ARG_STRLEN`.
+    /// **Neither prompt is on the command line, so neither is bound by its
+    /// length limit.** The user prompt goes through stdin. The system prompt is
+    /// written, byte for byte and with no byte order mark, to a private temp
+    /// file whose path goes on argv as `--system-prompt-file`; a custom prompt
+    /// loaded through `from_directory` can therefore be larger than the
+    /// 32,767 characters `CreateProcess` allows for a whole Windows command
+    /// line. The CLI forwards the file's bytes unchanged (it does not even strip
+    /// a BOM), which is why the file holds exactly the bytes of the prompt and
+    /// nothing else. See the type-level `# Security` section for the file's
+    /// permissions and cleanup.
     ///
-    /// The crate does not impose its own cap on the system prompt, on
-    /// purpose: there is no single correct number, since the two platform
-    /// limits differ by a factor of about four — a cap sized for Linux would
-    /// not protect Windows, and one sized for Windows would reject
-    /// legitimate input on Linux. The case this matters for is a custom
-    /// prompt loaded through `from_directory`: if it is large enough to
-    /// exhaust the remaining argv budget, the failure surfaces as an opaque
-    /// process-spawn error, not as a message naming the prompt as too long.
+    /// The file is created before the child is spawned. If it cannot be
+    /// written, the call fails with [`ProviderError::Process`] (`exit_code:
+    /// None`, a message that starts with `failed to write the system prompt
+    /// file`) and no child is launched. That is the class the sibling spawn
+    /// failure already uses: a local failure that stops the CLI from running,
+    /// not a network one.
     ///
     /// The timeout is NOT applied here — the orchestrator wraps the
     /// entire agent task in `tokio::time::timeout`.
@@ -1135,14 +1249,15 @@ impl LlmProvider for ClaudeCliProvider {
                 stderr: cap_to_error_budget(format!("failed to spawn claude process: {e}")),
             })?;
 
-        // THE FIX. The write and the reap run CONCURRENTLY. `wait_with_output`
-        // already drains stdout and stderr -- the defect was never that it did not
-        // drain, it was that it ran AFTER the write had completed. With a large
-        // prompt and a child that fills its stderr pipe before reading stdin, both
-        // sides block and neither can move.
+        // THE FIX. The write and the reap run CONCURRENTLY, through `join_both`,
+        // which polls both to completion in this task. The reap drains stdout and
+        // stderr; the defect it closed was never that it did not drain, it was that
+        // it ran AFTER the write had completed. With a large prompt and a child that
+        // fills its stderr pipe before reading stdin, both sides block and neither
+        // can move.
         //
-        // Taken BEFORE the join: `wait_with_output()` consumes the child, so the
-        // write half cannot be holding a borrow of it.
+        // `stdin` is taken BEFORE the child moves into the guard, so the write half
+        // owns its pipe and holds no borrow of the guard the reap borrows.
         let stdin = child.stdin.take();
         let mut invocation = CliInvocation::new(child, prompt_file);
         let write = async move {
@@ -1160,57 +1275,7 @@ impl LlmProvider for ClaudeCliProvider {
             flush.map_err(WriteFailure::Flush)
         };
 
-        // POLLED BY HAND, and NOT with `tokio::join!`. That macro lives behind
-        // tokio's `macros` feature, which this crate enables only as a
-        // dev-dependency -- measured: `cargo tree -e normal` shows no `tokio-macros`
-        // in the runtime graph. Turning it on would hand every consumer a new
-        // proc-macro crate, and this release adds no dependencies.
-        //
-        // The semantics are the ones the fix needs and the ones `try_join!` would
-        // NOT give: both futures are polled to completion and NEITHER is cancelled
-        // when the other resolves. When the child dies mid-write there is a broken
-        // pipe AND an exit code waiting, and the precedence below needs both --
-        // cancelling on the first error would deliver the pipe error and lose the
-        // exit code, which is the datum that wins.
-        //
-        // No `spawn` either, so there is no detached task to leak and no guard to
-        // add: both halves live in this task and are dropped together.
-        let mut write = std::pin::pin!(write);
-        let mut wait = std::pin::pin!(invocation.wait_with_output());
-        let mut write_done = None;
-        let mut wait_done = None;
-        let (write_outcome, reaped) = std::future::poll_fn(|cx| {
-            use std::future::Future;
-            if write_done.is_none()
-                && let std::task::Poll::Ready(v) = write.as_mut().poll(cx)
-            {
-                write_done = Some(v);
-            }
-            if wait_done.is_none()
-                && let std::task::Poll::Ready(v) = wait.as_mut().poll(cx)
-            {
-                wait_done = Some(v);
-            }
-            // THE RE-POLL INVARIANT: this closure runs again on every wake, so a
-            // poll that returns `Pending` must leave the state exactly as it found
-            // it. `take()` empties both slots unconditionally, so the second arm
-            // PUTS BACK whichever half was already resolved -- without that, one
-            // ready future would be discarded and awaited forever.
-            //
-            // Destructured rather than unwrapped: `unwrap` is forbidden outside
-            // `cfg(test)`, and putting the halves back is what keeps this a plain
-            // re-poll instead of a panic waiting for a scheduling order nobody
-            // planned.
-            match (write_done.take(), wait_done.take()) {
-                (Some(w), Some(r)) => std::task::Poll::Ready((w, r)),
-                (w, r) => {
-                    write_done = w;
-                    wait_done = r;
-                    std::task::Poll::Pending
-                }
-            }
-        })
-        .await;
+        let (write_outcome, reaped) = join_both(write, invocation.wait_with_output()).await;
 
         // The reap can fail, and that branch exists. `wait_with_output()` returns
         // `io::Result<Output>`: an OS failure, not a model one, so the exit code is
