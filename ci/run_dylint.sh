@@ -230,6 +230,16 @@ run_script_self_test() {
   rc=0; with_retries fake_install 2>"$err" || rc=$?
   st_case "success at the first attempt" "0|1" "$rc|$(cat "$FAKE_COUNT")" "$err" ""
 
+  # The tools are built with the pinned nightly, never with the caller's default toolchain:
+  # CI jobs default to the MSRV, which is older than cargo-dylint's own minimum rustc.
+  ST_CARGO_ARGS="$ST_DIR/cargo-args"
+  cargo() { printf '%s\n' "$*" >"$ST_CARGO_ARGS"; }
+  rc=0; NIGHTLY="nightly-2000-01-01" DYLINT_VERSION="9.9.9" install_dylint_tools 2>"$err" || rc=$?
+  unset -f cargo
+  st_case "tools install on the pinned nightly" \
+    "0|+nightly-2000-01-01 install --locked --force cargo-dylint@9.9.9 dylint-link@9.9.9" \
+    "$rc|$(cat "$ST_CARGO_ARGS")" "$err" ""
+
   if [ -n "$ST_FAILED" ]; then
     printf 'run_dylint script self-test: FAIL in:%s\n' "$ST_FAILED"
     exit 1
