@@ -156,8 +156,11 @@ pub fn assert_that_with(
     held: bool,
     detail: impl FnOnce() -> String,
 ) -> Assertion {
-    let _ = detail;
-    assert_that(name, held)
+    let mut assertion = assert_that(name, held);
+    if !held {
+        assertion.detail = Some(detail());
+    }
+    assertion
 }
 
 /// Which of the two things a typed failure from `analyze()` can mean.

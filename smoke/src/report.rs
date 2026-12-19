@@ -817,15 +817,22 @@ impl AssertionRow {
     ) -> Vec<AssertionRow> {
         assertions
             .into_iter()
-            .map(|a| AssertionRow {
-                scenario_id,
-                scenario: a.name,
-                run_id,
-                budget_exceeded: match a.state {
-                    ScenarioState::Timeout => budget_exceeded,
-                    _ => None,
-                },
-                state: a.state,
+            .map(|a| {
+                // A failure's evidence has no slot in the table row, so it goes to stderr
+                // beside it rather than being lost.
+                if let (ScenarioState::Fail, Some(detail)) = (&a.state, &a.detail) {
+                    eprintln!("[FAIL detail] {scenario_id} — {}: {detail}", a.name);
+                }
+                AssertionRow {
+                    scenario_id,
+                    scenario: a.name,
+                    run_id,
+                    budget_exceeded: match a.state {
+                        ScenarioState::Timeout => budget_exceeded,
+                        _ => None,
+                    },
+                    state: a.state,
+                }
             })
             .collect()
     }

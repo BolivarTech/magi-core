@@ -13,7 +13,8 @@ use crate::alias::magi_core::prelude::{CompletionRecord, ReasoningState};
 use crate::config::RunId;
 use crate::proxy::RequestRecord;
 use crate::runner::{
-    assert_that, Assertion, BackendNeed, RunContext, Scenario, Source, COMPLETIONS_PATH,
+    assert_that, assert_that_with, Assertion, BackendNeed, RunContext, Scenario, Source,
+    COMPLETIONS_PATH,
 };
 
 /// The compatibility path the crate spoke until `4.0.0`. Named here rather than inlined so the
@@ -767,16 +768,52 @@ fn s8b_disabling_reasoning_makes_the_large_payload_converge(
     // And the budget survived it. Without this the scenario passes on a run where every seat
     // burned its whole allowance and happened to emit a verdict anyway — which is the outcome
     // the control exists to prevent, not the one it produces.
-    let budget_intact = assert_that(
+    let budget_intact = assert_that_with(
         NAME_BUDGET_INTACT,
         !records.is_empty()
             && records.iter().all(|r| {
                 r.completion_tokens
                     .is_none_or(|n| n < CONVERGED_TOKEN_CEILING)
             }),
+        || over_budget_detail(report),
     );
 
     vec![converges, not_reasoning, budget_intact]
+}
+
+/// Renders what `S8b`'s budget assertion saw when it failed: every completion at or over
+/// [`CONVERGED_TOKEN_CEILING`], by seat, and a note when there were no records at all.
+///
+/// The records carry no attempt index, so within a seat the position in the list is the
+/// attempt order and is printed as `attempt N` (from 1).
+fn over_budget_detail(report: &crate::alias::magi_core::prelude::MagiReport) -> String {
+    let offenders: Vec<String> = report
+        .completions
+        .iter()
+        .flat_map(|(seat, records)| {
+            records.iter().enumerate().filter_map(move |(i, r)| {
+                r.completion_tokens
+                    .filter(|n| *n >= CONVERGED_TOKEN_CEILING)
+                    .map(|n| {
+                        format!(
+                            "{seat:?} attempt {} model {} completion_tokens {n} finish {:?} cap {}",
+                            i + 1,
+                            r.model,
+                            r.finish,
+                            r.cap
+                        )
+                    })
+            })
+        })
+        .collect();
+    if offenders.is_empty() {
+        "the report carried no completion record to inspect".to_string()
+    } else {
+        format!(
+            "at or over {CONVERGED_TOKEN_CEILING} tokens: {}",
+            offenders.join("; ")
+        )
+    }
 }
 
 /// The E2 scenario table.
@@ -995,7 +1032,7 @@ mod tests {
             .detail
             .as_deref()
             .expect("a failure must carry its detail");
-        for needle in ["caspar", "glm-5.2", "9000"] {
+        for needle in ["Caspar", "glm-5.2", "9000"] {
             assert!(
                 detail.contains(needle),
                 "detail {detail:?} must mention {needle}"
