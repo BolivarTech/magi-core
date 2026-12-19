@@ -825,8 +825,10 @@ impl EnvVarRestore {
     /// Records the current value of `var`, then sets it to `value`.
     fn set(var: &'static str, value: &std::path::Path) -> Self {
         let saved = std::env::var_os(var);
-        // SAFETY: every test of this binary that reads or writes the environment is
-        // `#[serial]`, so no other thread observes the change; `Drop` restores it.
+        // SAFETY: no other thread touches the environment while it changes. Every test of
+        // this binary that reads or writes it is `#[serial]`, and the blocking-pool thread
+        // that later reads the temp dir starts after this call returns, so its read is
+        // ordered after the write. `Drop` restores the value.
         unsafe { std::env::set_var(var, value) };
         Self { var, saved }
     }
