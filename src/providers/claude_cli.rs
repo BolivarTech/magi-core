@@ -2449,10 +2449,25 @@ mod tests {
         }
     }
 
-    /// Quotes `text` as a PowerShell single-quoted string literal, in which a `'` is written
-    /// twice and nothing else is special.
+    /// Characters that open or close a PowerShell single-quoted string: the ASCII apostrophe
+    /// and the four typographic single quotes.
+    const POWERSHELL_SINGLE_QUOTES: [char; 5] =
+        ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'];
+
+    /// Quotes `text` as a PowerShell single-quoted string literal. Inside one, any of
+    /// [`POWERSHELL_SINGLE_QUOTES`] is written twice to stand for itself, and nothing else is
+    /// special.
     fn powershell_literal(text: &str) -> String {
-        format!("'{}'", text.replace('\'', "''"))
+        let mut quoted = String::with_capacity(text.len() + 2);
+        quoted.push('\'');
+        for c in text.chars() {
+            if POWERSHELL_SINGLE_QUOTES.contains(&c) {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
     }
 
     #[test]
