@@ -9,9 +9,11 @@
 # The rule was stated in the plan and enforced by nobody, and it HAD drifted:
 # `src/consensus.rs` and `src/verdict_markers.rs` both said `1.0.0` while both were
 # modified on 2026-07-30, in `3.0.2`. Those were false statements about the file
-# that contained them -- the same class this release corrects in rustdoc, one level
-# up in the header. Both read `4.1.0` since the repair in this milestone; the past
-# tense is deliberate, because a present-tense claim here would be the same defect.
+# that contained them -- the same class corrected in rustdoc, one level up in the
+# header. The repair shipped in `4.1.0`. A list that also checked those two files
+# while they were untouched was retired once that release was tagged: past the
+# tag, a file that did not change keeps the version of the release that last
+# touched it, which is correct, and the list flagged it anyway.
 #
 # RELEASE PATH, never the round gate. During a cycle the headers are legitimately
 # out of date: the rule syncs them WHEN A MILESTONE CLOSES, so in the round gate
@@ -151,7 +153,7 @@ def check(root_dir=Path("."), manifest=None):
         return 1, ["FAIL: no reachable vX.Y.Z tag -- cannot tell which release "
                    "the tree is at. A shallow checkout without tags is the "
                    "usual cause; fetch them."]
-    tag_version, tag_name = tag
+    _, tag_name = tag
 
     # An absent root is SAID, never silently treated as "no findings".
     for r in ROOTS:
