@@ -8,7 +8,7 @@
 # `Magi::warn_once` makes the cadence of a builder warning structural on the RENDER side: a
 # `WarnOnce` variant cannot exist without naming its bit and its message. It does nothing on
 # the EMIT side -- a bare `tracing::warn!` written beside the gate bypasses it entirely, and
-# that is literally what R-18 was: two warnings latched, a third written without a flag, and
+# that is literally what the original defect was: two warnings latched, a third written without a flag, and
 # nothing that could notice. This check is the only protection against a recurrence, because
 # the lint that would replace it (`clippy::disallowed_macros`) is deferred past 4.1.0.
 #
@@ -36,7 +36,7 @@
 #
 # ## Discipline inherited from the siblings
 #
-# An EMPTY scan set is a FAILURE (R-29): with no module calling `warn_once` there is nothing
+# An EMPTY scan set is a FAILURE: with no module calling `warn_once` there is nothing
 # to guard, and reporting OK over zero bytes is the vacuous success this file exists to
 # refuse one level down. `--self-test` runs entirely inside `mktemp -d`, writes fixtures for
 # each rule, and asserts WHICH rule fired by name -- exit status alone would also accept a
@@ -150,7 +150,7 @@ EOF
         fi
     }
 
-    # 1. A direct warn! in a module that uses the gate -- the R-18 shape.
+    # 1. A direct warn! in a module that uses the gate -- the shape of the original defect.
     mkdir -p "$tmp/direct"; skeleton "$tmp/direct/a.rs"
     cat >> "$tmp/direct/a.rs" <<'EOF'
 fn bypass() {
@@ -230,7 +230,7 @@ fn other_module() {
 EOF
     expect_accept "$tmp/scope" "warn in a module outside the gate"
 
-    # 7. An empty scan set is a failure, not a pass (R-29).
+    # 7. An empty scan set is a failure, not a pass.
     mkdir -p "$tmp/none"
     cat > "$tmp/none/a.rs" <<'EOF'
 fn nothing_here() {}

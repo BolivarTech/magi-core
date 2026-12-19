@@ -203,7 +203,7 @@ sh ci/run_dylint.sh --self-test
 
 # The emit-side half of the one-shot warning gate. `WarnOnce` makes forgetting a cadence
 # impossible on the render side; nothing there stops a bare `tracing::warn!` written beside
-# the gate, which is what R-18 was. This grep is the only guard against a recurrence until
+# the gate, which is the defect it was written for. This grep is the only guard against a recurrence until
 # `clippy::disallowed_macros` lands, and like its siblings it is self-tested first.
 step "warn-once gate (self-test)"
 sh ci/check_warn_once.sh --self-test
@@ -256,7 +256,7 @@ step "changelog disclosure floor (self-test)"
 "$PY" ci/check_changelog_disclosures.py --self-test
 
 # The ROUND-level backstop, not the trigger. The per-commit window belongs to
-# MS2's capture spike, which runs this over the working tree BEFORE `git add` --
+# the CLI capture spike, which runs this over the working tree BEFORE `git add` --
 # the only moment an identifying field can still be removed without a trace. This
 # run catches whatever escaped, in time to rewrite the branch rather than history.
 step "fixture redaction"

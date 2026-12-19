@@ -55,7 +55,7 @@ cd "$ROOT"
 # version of this file injected all three probes into a single file, and a review
 # proved by mutation that replacing this list with `ci` alone passed both modes
 # while a real artifact sat in `src/lib.rs`.
-# `tests/fixtures` is here because R-32 keeps it in the package: it holds
+# `tests/fixtures` is here because the package keeps it: it holds
 # `tests/fixtures/ec/README.md`, prose that a human wrote and that SHIPS. The third
 # review pass found it sitting outside the scan while a comment below claimed the
 # only unscanned packaged files were cargo-generated -- so the hole is closed rather
@@ -286,7 +286,7 @@ REQUIRED_SHAPE_COUNT=6
 # THE SCAN SET, and what it is NOT. As of this commit `cargo package --list` emits 59
 # files; this scans four directories and three root files, which is where prose
 # that a human wrote lives. The arithmetic that used to live here -- 175 packaged,
-# 41 unscanned, of which `tests/` and `.github/` were 34 -- is DEAD: R-32 excluded
+# 41 unscanned, of which `tests/` and `.github/` were 34 -- is DEAD: the package now excludes
 # `.github/`, `ci/` and the SUITE half of `tests/` -- `tests/*.rs`,
 # `tests/common/` and `tests/support/`. `tests/fixtures/` is deliberately NOT
 # excluded and still ships, which is the whole reason the paragraphs below care
@@ -375,7 +375,7 @@ REQUIRED_SHAPE_COUNT=6
 # not ship. Left that way on purpose -- being noisy about a file that does not
 # ship is the harmless direction, and carving an exception into the scan is how
 # the interesting direction gets carved next. *(This paragraph said "slightly
-# WIDER in one place" until R-32 excluded `ci/`; the number moved and the word did
+# WIDER in one place" until the package excluded `ci/`; the number moved and the word did
 # not.)*
 #
 # THIS FILE IS THE ONE EXEMPTION, and an exemption is the dangerous part of any

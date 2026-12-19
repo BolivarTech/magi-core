@@ -646,7 +646,7 @@ the scenarios that need none), `--json` (also emit the machine-readable report),
 `--print-payload-size` (generate the payload, print its size, exit), `--round <n>` (which round
 of this release cycle this is; it goes into the certificate, defaults to `1`).
 
-`--round` is declared rather than detected, for the same reason `--smoke-2` is: R37 wants the
+`--round` is declared rather than detected, for the same reason `--smoke-2` is: the certificate wants the
 number because *a release that needed three rounds is information about that release*, and
 nothing in a single invocation could tell which round it belongs to. A guessed number would make
 the certificate a guess.

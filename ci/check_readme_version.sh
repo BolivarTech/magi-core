@@ -25,7 +25,7 @@
 #
 # ZERO MATCHES IS A FAILURE. A README reflow would disarm this in silence, and
 # READMEs get reflowed. A guard that did not find what to look at is not a guard
-# that passed -- the same rule R-29 enforces for an empty scan set.
+# that passed -- the same rule the sibling guards enforce for an empty scan set.
 #
 # N MATCHES: all of them are compared and all must agree, naming the ones that do
 # not. Not "exactly one" -- that would break the day someone adds a second

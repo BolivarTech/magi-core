@@ -37,7 +37,7 @@
 #     reason written there, that an item behind a feature gate is the one a
 #     default-features consumer never sees compiled. Not added here because this is
 #     already the most expensive step in the gate; named so the gap is a decision.
-#   * `tests/`, which as of 4.1.0 is NOT packaged at all (R-32). The gap this line
+#   * `tests/`, which as of 4.1.0 is NOT packaged at all. The gap this line
 #     used to name -- packaged tests never being compiled -- is gone with them, and
 #     a different one takes its place: a fixture a test needs now has to live under
 #     `src/` to reach the tarball, and nothing here checks that it did. The
@@ -190,13 +190,13 @@ fi
 # The step below catches an exclusion that grows too far -- widening it to all of
 # `tests/` takes the packaged tests from compiling to eleven errors -- but nothing
 # caught it SHRINKING. Drop `ci/` from the list and every guard script ships to
-# crates.io again, with no consumer for them and no check saying so; R-32 exists to
+# crates.io again, with no consumer for them and no check saying so; the exclusion exists to
 # remove exactly that, and it was enforced by a decision written once in a manifest.
 #
 # Asserted against the LIST rather than a count. A count answers "did something
 # change" and then has to be re-derived by hand every time a file is legitimately
 # added; the prefixes answer "is the decision still in force", which is the thing
-# R-32 actually decided and the thing that must not silently revert.
+# the exclusion actually decided and the thing that must not silently revert.
 echo "=== asserting the packaged file list honours the exclusions ==="
 PKG_LIST="$(cd "$ROOT" && cargo package --list --allow-dirty 2>/dev/null)"
 if [ -z "$PKG_LIST" ]; then
@@ -250,7 +250,7 @@ if printf '%s\n' "$PKG_LIST" | grep -qE '^tests/[^/]+\.rs$'; then
 fi
 if [ -n "$LEAKED" ]; then
   echo "check_packaged_consumer: FAIL -- these are in the package again:$LEAKED" >&2
-  echo "R-32 excluded them because no consumer runs them. crates.io is immutable," >&2
+  echo "The package excludes them because no consumer runs them. crates.io is immutable," >&2
   echo "so a release that ships them is withdrawn by publishing another one." >&2
   exit 1
 fi
@@ -260,7 +260,7 @@ CARGO_TARGET_DIR="$TARGET/packaged-consumer" \
   cargo build --manifest-path "$PKG_DIR/Cargo.toml" --examples --all-features
 
 # AND THE PACKAGED CRATE'S OWN TESTS, which is a different property from the one
-# above and the one this release nearly shipped broken. R-32 excluded the `tests/`
+# above and the one this release nearly shipped broken. The package excludes the `tests/`
 # SUITE from the package and deliberately kept `tests/fixtures/`, because TEN
 # `include_str!` calls in FOUR shipped `src/` modules reach into it from inside
 # `#[cfg(test)]`. Excluding the directory wholesale left those pointing at files

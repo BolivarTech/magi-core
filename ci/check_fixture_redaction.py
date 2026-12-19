@@ -5,7 +5,7 @@
 #
 # Identifying field names must not reach a tracked fixture.
 #
-# MS2 captures real CLI envelopes and tracks them as fixtures. They carry
+# The CLI capture work records real envelopes and tracks them as fixtures. They carry
 # `session_id`, `uuid`, `total_cost_usd` and `inference_geo`: not credentials, so
 # ADR 009 does not reach them, but they identify a session and an account and they
 # stay in git history forever. The redaction rule is procedural; this is its guard,
@@ -33,11 +33,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-# The root MS2 actually writes to. It is `src/`, not `tests/`, and the reason is
+# The root the capture actually writes to. It is `src/`, not `tests/`, and the reason is
 # measured rather than stylistic: `src/test_support.rs` is gated on
 # `cfg(any(test, feature = "test-utils"))`, so it is a NORMAL compiled module under
 # that feature -- `cargo build --features test-utils` expands its `include_str!`
-# without `cfg(test)` ever being set. R-32 excludes `tests/` from the package, so
+# without `cfg(test)` ever being set. The package excludes `tests/`, so
 # fixtures living there would make that build fail against the published tarball.
 FIXTURE_ROOT = Path("src/providers/fixtures/envelopes")
 
@@ -159,7 +159,7 @@ def git_knows(root):
         # both, so the two are separated before anything is decided. Conflating
         # them costs one direction or the other: treat both as broken and the only
         # legitimate SKIP becomes unreachable -- a tree with no captures yet, which
-        # is this guard's expected state until MS2 lands; treat both as "no
+        # is this guard's expected state until the first capture lands; treat both as "no
         # commits" and a broken git reports nothing to find.
         #
         # MEASURED rather than reasoned, because the obvious probe does not work:
@@ -335,7 +335,7 @@ def self_test():
             failures.append("3b: code=%s rule=%s out=%r" % (code, rule, blob))
 
     # 4. Root registered in git and deleted from disk -> FAIL. This is the half
-    # that keeps an empty scan set from reading green (the R-29 lesson).
+    # that keeps an empty scan set from reading green (an empty scan set must never read as success).
     with tempfile.TemporaryDirectory() as tmp:
         cwd = os.getcwd()
         try:
