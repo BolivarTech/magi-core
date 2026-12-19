@@ -134,3 +134,39 @@ jobs:
       - run: cargo generate-lockfile
       - uses: taiki-e/install-action@cargo-audit
       - run: cargo audit
+
+  # The crate's Windows-only code paths (the prompt temp file's DACL and its cleanup, the
+  # orphan sweep's directory handle) only compile on Windows, and every other job runs on
+  # Linux. This job builds and runs the CLI provider's unit and integration tests there,
+  # nothing else.
+  windows-cli:
+    name: CLI provider tests (Windows)
+    runs-on: windows-latest
+    env:
+      MAGI_CI: "1"
+      # Short on purpose: long target paths break the link step on Windows (MAX_PATH).
+      CARGO_TARGET_DIR: C:/t
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # Same literal as every other job and as Cargo.toml's rust-version; an MSRV bump
+          # changes all of them together.
+          toolchain: "1.91"
+          components: clippy
+      - uses: taiki-e/install-action@nextest
+      # No other job compiles the Windows-only code, so it is linted here.
+      - run: cargo clippy --features claude-cli,test-utils --all-targets -- -D warnings
+      - run: cargo nextest run --features claude-cli,test-utils -E '(test(/claude_cli/) | binary(/claude_cli_integration/)) & !test(/temp_file_dacl_on_windows_/)'
+      # Informative only: records the hosted runner's inherited temp ACL. The closing gate for
+      # that property is the local measurement on the development host, not this runner.
+      - name: Temp file ACL on this runner (informative)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:TEMP "magi-acl-probe.txt"
+          [IO.File]::WriteAllText($f, "x")
+          icacls $f
+          (Get-Acl -LiteralPath $f).Sddl
+          Remove-Item $f
+          cargo nextest run --features claude-cli,test-utils -E 'test(/temp_file_dacl_on_windows_/)'
