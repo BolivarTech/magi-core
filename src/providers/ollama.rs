@@ -438,7 +438,10 @@ mod tests {
         let err = OllamaProvider::new("not a url", "m")
             .err()
             .expect("an unparseable base_url must be rejected");
-        assert!(!matches!(err, ProviderError::Network { .. }), "{err:?}");
+        assert!(
+            matches!(err, ProviderError::InvalidConfig { .. }),
+            "{err:?}"
+        );
         assert!(!crate::provider::is_retryable(&err), "{err:?}");
     }
 
