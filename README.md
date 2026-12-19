@@ -55,7 +55,7 @@ consensus engine synthesizes their verdicts into a unified report.
 > `DEFAULT_CLIENT_TIMEOUT` in the rustdoc for the current derivation).
 - **Cost control via complexity gate** *(v0.5)*: a caller-supplied predicate (`Fn(&str, &Mode) -> bool`) short-circuits `analyze` before any LLM dispatch. Composable patterns include length thresholds, rate limiters via atomic counters, and pre-flight cheap-model triage. See [Cost control](#cost-control-with-complexity-gate).
 - **Prompt-injection hardening**: 3-layer sanitization pipeline (normalize newlines → strip invisibles → neutralize headers) + 128-bit per-request nonce with fail-closed collision detection. Retry-feedback envelope has a parallel 4-layer defense covering Unicode-confusable dash variants.
-- **Byte-for-byte parity with MAGI Python reference**: 3 mode-agnostic prompts pinned to the reference implementation's verdict-sentinel release, applied verbatim with no local divergence, verified via SHA-256 fixture in CI
+- **Prompts owned by the crate**: the 3 mode-agnostic prompts are this crate's own, embedded at compile time and pinned in CI by a SHA-256 fixture that catches accidental edits
 - **Feature-gated providers**: `claude-api` (HTTP), `claude-cli` (subprocess), `openai-compat` (OpenAI Chat Completions: OpenAI cloud + LocalAI/vLLM/LM Studio/llama.cpp-server) and `ollama` (the native `/api/chat` path, since `4.0.0`) ship as optional features
 - **Optional test helpers**: the `test-utils` feature exposes `RoutingMockProvider` for downstream integration tests
 - **No `unsafe` in production library code**: the only `unsafe` is in `#[cfg(test)]` env-var helpers and the `basic_analysis` example (edition-2024 `set_var` / Windows console APIs)
@@ -404,7 +404,7 @@ backoff       (capped exponential backoff, full jitter, Retry-After parsing, Ret
 verdict_markers (the verdict sentinel: public extract + marker constants + causes)
 rotation      (per-agent lineage rotation, RotationKind, pool eligibility snapshot)
 prompts       (3 mode-agnostic prompts embedded via include_str!, lookup helper)
-prompts_md/   (byte-for-byte Python reference: melchior.md, balthasar.md, caspar.md)
+prompts_md/   (the crate's own prompts, hash-pinned: melchior.md, balthasar.md, caspar.md)
 user_prompt   (private) — sanitization pipeline + nonce-delimited payload construction
 agent         (Agent struct — no Mode parameter as of v0.3; AgentFactory still takes one)
 orchestrator  (Magi, MagiBuilder — composes everything)

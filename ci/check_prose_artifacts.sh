@@ -202,7 +202,8 @@ REQUIRED_EXTS='rs sh md toml py sha256 json'
 # argued: dropping `py` from this list AND `*.py` from the filter -- one more
 # word in the same diff as the half-mutation the paragraph above boasts about
 # catching -- took the probes from 15 to 13 and left a live `{EM}` sitting in
-# `tests/fixtures/_magi_ref.py`, a PACKAGED file, with both modes exiting 0.
+# `tests/fixtures/_magi_ref.py`, then a PACKAGED file (the three `.py` under
+# `tests/fixtures/` were retired in 5.0.0), with both modes exiting 0.
 # Same signature as all four root escapes, through the rung nobody had floored.
 #
 # LIMIT, in the same terms as the other two: this catches an extension DELETED,
@@ -294,13 +295,15 @@ REQUIRED_SHAPE_COUNT=6
 # remains unscanned of the 59 are the cargo-generated and legal files at the root
 # (`.cargo_vcs_info.json`, `.gitattributes`, `Cargo.lock`, `Cargo.toml.orig` and
 # the three licence files). EVERY tracked file under `tests/fixtures/` is now
-# scanned -- all sixteen -- and getting there took four review passes, each of
+# scanned -- sixteen when this was written; the count moves as fixtures come
+# and go -- and getting there took four review passes, each of
 # which refuted the exclusion argument the previous one had accepted.
 #
 # The sequence is the finding, not the individual files. Pass three: `ec/README.md`
 # was outside the scan while this comment said the only unscanned packaged files
 # were cargo-generated. Pass four: the three `.py` files, excused because `ci/`
-# does not ship -- true of `ci/`, false here. Pass six: `magi_ref_prompts.sha256`,
+# does not ship -- true of `ci/`, false here. Pass six: `magi_ref_prompts.sha256`
+# (now `prompts.sha256`),
 # excused as "checksum data carrying no prose by construction" while it opens
 # with seven lines of generated English. Pass seven: `magi_report_v0_3_1.json`,
 # excused as a backend response captured from a live provider -- it is neither
@@ -328,12 +331,14 @@ REQUIRED_SHAPE_COUNT=6
 # acceptable response is widening the category back out: that is the argument
 # shape this file's own history refuted four times running.
 #
-# What that leaves for the `.py` files is a note rather than a justification,
-# since they no longer need one: only `gen` assembles prose at all -- f-strings
+# What that left for the `.py` files was a note rather than a justification,
+# since they no longer needed one: only `gen` assembled prose at all -- f-strings
 # and `join`, never the `' + X + '` shape this guard hunts -- while `extract`
-# copies bytes out of `git show` and `_magi_ref` holds the constants and the
-# blob reader. The reason first written for them, that they build prose by
-# concatenation, was false for all three.
+# copied bytes out of `git show` and `_magi_ref` held the constants and the
+# blob reader. The reason first written for them, that they built prose by
+# concatenation, was false for all three. All three were retired in 5.0.0, when
+# the prompts stopped tracking an outside reference; `py` stays covered through
+# the scripts under `ci/`.
 #
 # The `reporting.rs` site named above and the `.sha256`'s at `prompts/mod.rs`
 # both sit inside `#[cfg(test)]`, so a
@@ -365,8 +370,8 @@ REQUIRED_SHAPE_COUNT=6
 # round, while the filter matched `.rs`, `.sh`, `.md` and `.toml` and this round's
 # three guards were `.py`; the gap was named and left open, on the argument that
 # `ci/` no longer ships so the cost was bounded. The fourth review pass showed the
-# argument does not transfer: `tests/fixtures` holds three `.py` files that DO
-# ship. `.py` joined the filter and both are covered. So most of what this reads does
+# argument does not transfer: `tests/fixtures` held three `.py` files that DID
+# ship (retired in 5.0.0). `.py` joined the filter and both were covered. So most of what this reads does
 # not ship. Left that way on purpose -- being noisy about a file that does not
 # ship is the harmless direction, and carving an exception into the scan is how
 # the interesting direction gets carved next. *(This paragraph said "slightly

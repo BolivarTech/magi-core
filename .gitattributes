@@ -1,6 +1,6 @@
-# Enforce LF line endings for prompt fixtures embedded via include_str!.
-# CRLF in these files would break the SHA-256 byte-for-byte parity test
-# against the upstream MAGI Python reference.
+# Enforce LF line endings for the prompts embedded via include_str!.
+# A CRLF checkout (core.autocrlf) would change their bytes and break the
+# SHA-256 guard that pins them against accidental edits.
 src/prompts_md/*.md text eol=lf
 
 # Same reason, and the same trap: `include_str!` PRESERVES CR while rustc

@@ -1,62 +1,45 @@
-# `src/prompts_md/` — Embedded prompt data
+# `src/prompts_md/`: the three system prompts
 
-The three `.md` files here (`melchior.md`, `balthasar.md`, `caspar.md`) are
-copies of the Python MAGI reference at
-`MAGI@v3.0.0/skills/magi/agents/*.md` (commit `62cf58019aeab822cd55cbb02e1b8f34a3fd5d81`)
-with **one documented local divergence** (see below). They are embedded into
-the crate at compile time via `include_str!` in `src/prompts.rs`.
+`melchior.md`, `balthasar.md` and `caspar.md` are the system prompts of the
+three mages. `src/prompts/mod.rs` compiles them into the crate with
+`include_str!`, so a change to any of them takes a rebuild.
 
-## Local divergence from the pinned reference (F0, 2026-07-16)
+This copy is the reference for the prompts. The MAGI Python plugin follows
+it, not the other way round: when a prompt changes, the change is decided
+here.
 
-The worked example inside each prompt carries `"verdict": "conditional"`
-instead of the reference's `"approve"` — fabrication-echo hardening: a model
-that echoes the example verbatim must not fabricate a clean `approve` in the
-adversarial seat (an echoed `conditional` surfaces as `GO WITH CAVEATS`,
-visible). This matches the Python MAGI plugin's own prompts from v5.1.0
-onward. The delta is declared once in `tests/fixtures/_magi_ref.py`
-(`DIVERGENCES`), applied automatically by both the extractor and the hash
-generator, and pinned by
-`prompts::tests::test_worked_examples_do_not_ship_an_approve_verdict`.
-Everything else remains byte-identical to the reference.
+## The hash guard
 
-## Exemption from CLAUDE.local.md §0.2 file-header rule
-
-CLAUDE.local.md §0.2 requires every new source file to begin with:
+`tests/fixtures/prompts.sha256` holds the SHA-256 of each file, and
+`prompts::tests_v0_3::test_prompts_match_pinned_sha256` fails as soon as one
+of them differs. The guard is there for accidents (a stray reformat, an
+editor that saves CRLF), not to block a deliberate edit. When you change a
+prompt on purpose, regenerate the fixture in the same commit. From the
+repository root:
 
 ```
-// Author: Julian Bolivar
-// Version: 1.0.0
-// Date: YYYY-MM-DD
+(cd src/prompts_md && sha256sum --text melchior.md balthasar.md caspar.md)
 ```
 
-The three prompt files in this directory are **exempt** from this rule.
-Rationale:
+Paste the three output lines over the old ones, under the comment header.
+`.gitattributes` checks these files out with LF line endings everywhere, so
+the hashes hold on a checkout with `core.autocrlf` set.
 
-1. They are **data**, not Rust source code.
-2. RNF-04 mandates byte-for-byte parity with
-   the Python reference; any project header would break parity and change
-   the embedded SHA-256 that `test_prompts_match_python_reference_sha256`
-   verifies in CI.
-3. Authorship of the prompt content belongs to the upstream Python MAGI
-   project.
+## The worked example
 
-## Regeneration
+Each prompt shows one example verdict, outside the verdict markers. It says
+`"verdict": "conditional"` on purpose. A model that echoes the example back
+must not hand in a clean `approve`, least of all from Caspar's adversarial
+seat, and `prompts::tests::test_worked_examples_do_not_ship_an_approve_verdict`
+keeps it that way. Its finding also carries `quote`, the field the prompts
+ask for when a finding points at a specific line of code.
 
-When the upstream Python MAGI prompts change:
+## No file header
 
-1. Bump `MAGI_REF_SHA` in `tests/fixtures/_magi_ref.py` (single source of
-   truth — both scripts import it). If the new reference already carries a
-   declared divergence (Python v5.1.0+ carries the `conditional` example),
-   remove the corresponding `DIVERGENCES` entry there.
-2. Run `python tests/fixtures/extract_magi_ref_prompts.py` to re-extract
-   the three files (writes raw bytes, normalizes CRLF→LF, **applies the
-   declared divergences automatically**).
-3. Run `python tests/fixtures/gen_magi_ref_prompts.py` to regenerate the
-   hash fixture (hashes reference-blobs-plus-divergences and emits the
-   divergence comment block automatically — no manual fixture editing).
-4. Both scripts fail loudly if a divergence's occurrence count no longer
-   matches the reference (re-audit `DIVERGENCES` in `_magi_ref.py`); the
-   property test `test_worked_examples_do_not_ship_an_approve_verdict`
-   independently fails the build if an `approve` example slips through.
-5. Commit the files together as a dedicated re-pin commit (RE-04):
-   `feat: re-pin agent prompts to MAGI v<version> (<summary>)`.
+Source files in this crate open with an author, version and date header.
+These three don't, for two reasons:
+
+1. They are data, not Rust source.
+2. A header would become part of the text every model reads, and since it
+   carries the version, the prompts and their hashes would change with
+   every release.
