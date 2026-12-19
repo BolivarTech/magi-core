@@ -47,8 +47,13 @@ struct KeyRename {
     occurrences: usize,
 }
 
-/// THE table. Empty until a release changes the serialized report on purpose.
-const REPORT_TRANSFORMS: &[KeyRename] = &[];
+/// THE table: every change the migration guide declares to the serialized report. Each golden holds
+/// one `ConsensusResult`, so the renamed summary key occurs once per golden.
+const REPORT_TRANSFORMS: &[KeyRename] = &[KeyRename {
+    from: "majority_summary",
+    to: "emitted_side_summary",
+    occurrences: 1,
+}];
 
 #[derive(Clone, Copy)]
 enum GoldenPath {

@@ -1616,7 +1616,7 @@ mod tests {
       ],
       "consensus": {
         "consensus":"STRONG GO","consensus_verdict":"approve","confidence":0.95,"score":1.0,
-        "agent_count":3,"votes":{},"majority_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{}
+        "agent_count":3,"votes":{},"emitted_side_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{}
       },
       "banner":"","report":"","degraded":false,"failed_agents":{}
     }"#;
@@ -1628,7 +1628,7 @@ mod tests {
       ],
       "consensus": {
         "consensus":"GO (2-0)","consensus_verdict":"approve","confidence":0.85,"score":0.85,
-        "agent_count":2,"votes":{},"majority_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{}
+        "agent_count":2,"votes":{},"emitted_side_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{}
       },
       "banner":"","report":"","degraded":true,"failed_agents":{"caspar":"transport: injected failure"}
     }"#;
@@ -1643,7 +1643,7 @@ mod tests {
       ],
       "consensus": {
         "consensus":"STRONG GO","consensus_verdict":"approve","confidence":0.85,"score":0.85,
-        "agent_count":2,"votes":{},"majority_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{}
+        "agent_count":2,"votes":{},"emitted_side_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{}
       },
       "banner":"","report":"","degraded":true,"failed_agents":{"caspar":"transport: injected failure"}
     }"#;
@@ -2047,7 +2047,7 @@ mod tests {
               "agents": [],
               "consensus": {{
                 "consensus":"GO","consensus_verdict":"approve","confidence":0.5,"score":0.5,
-                "agent_count":0,"votes":{{}},"majority_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{{}}
+                "agent_count":0,"votes":{{}},"emitted_side_summary":"","dissent":[],"findings":[],"conditions":[],"recommendations":{{}}
               }},
               "banner":"","report":"","degraded":false,"failed_agents":{{}},
               "rotations": {{

@@ -465,7 +465,7 @@ mod tests {
               "agents":[],
               "consensus":{{
                 "consensus":"","consensus_verdict":"approve","confidence":1.0,"score":1.0,
-                "agent_count":0,"votes":{{}},"majority_summary":"","dissent":[],
+                "agent_count":0,"votes":{{}},"emitted_side_summary":"","dissent":[],
                 "findings":[],"conditions":[],"recommendations":{{}}
               }},
               "banner":"","report":"","degraded":false,

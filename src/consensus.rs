@@ -641,6 +641,121 @@ mod tests {
         ConsensusEngine::new(config)
     }
 
+    #[test]
+    fn serialized_consensus_names_the_emitted_side_summary_and_not_the_old_key() {
+        let input = [
+            agent(AgentName::Melchior, Verdict::Conditional),
+            agent(AgentName::Balthasar, Verdict::Conditional),
+            agent(AgentName::Caspar, Verdict::Reject),
+        ];
+        let result = engine(ConsensusConfig::default())
+            .determine(&input)
+            .unwrap();
+        let v = serde_json::to_value(&result).unwrap();
+        let obj = v.as_object().unwrap();
+        assert!(!obj.contains_key("majority_summary"));
+        assert_eq!(
+            obj["emitted_side_summary"],
+            serde_json::json!(format!("Caspar: {}", input[2].summary))
+        );
+        assert_eq!(
+            result.emitted_side_summary,
+            format!("Caspar: {}", input[2].summary)
+        );
+    }
+
+    /// The consensus of the first test (two conditionals, one reject), serialized.
+    fn serialized_consensus() -> serde_json::Value {
+        let input = [
+            agent(AgentName::Melchior, Verdict::Conditional),
+            agent(AgentName::Balthasar, Verdict::Conditional),
+            agent(AgentName::Caspar, Verdict::Reject),
+        ];
+        let result = engine(ConsensusConfig::default())
+            .determine(&input)
+            .unwrap();
+        serde_json::to_value(&result).unwrap()
+    }
+
+    #[test]
+    fn both_keys_with_equal_content_deserialize() {
+        let mut v = serialized_consensus();
+        let text = v["emitted_side_summary"].clone();
+        v.as_object_mut()
+            .unwrap()
+            .insert("majority_summary".into(), text.clone());
+        let result: ConsensusResult = serde_json::from_value(v).unwrap();
+        assert_eq!(result.emitted_side_summary, text.as_str().unwrap());
+    }
+
+    #[test]
+    fn both_keys_with_different_content_are_rejected_naming_both() {
+        let mut v = serialized_consensus();
+        v.as_object_mut()
+            .unwrap()
+            .insert("majority_summary".into(), serde_json::json!("another text"));
+        let err = serde_json::from_value::<ConsensusResult>(v)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("emitted_side_summary") && err.contains("majority_summary"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn neither_key_is_rejected_as_a_missing_field() {
+        let mut v = serialized_consensus();
+        v.as_object_mut().unwrap().remove("emitted_side_summary");
+        let err = serde_json::from_value::<ConsensusResult>(v)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("emitted_side_summary"), "{err}");
+    }
+
+    /// Guards the field list that `ConsensusResultWire` duplicates: a fully populated result must
+    /// survive serialize -> deserialize unchanged, so a field added to one struct and forgotten in
+    /// the other turns this red.
+    #[test]
+    fn a_full_report_round_trips_through_the_wire_shape() {
+        let input = [
+            agent(AgentName::Melchior, Verdict::Conditional),
+            agent(AgentName::Balthasar, Verdict::Conditional),
+            agent(AgentName::Caspar, Verdict::Reject),
+        ];
+        let original = engine(ConsensusConfig::default())
+            .determine(&input)
+            .unwrap();
+        assert!(
+            !original.findings.is_empty() || !original.conditions.is_empty(),
+            "fixture must populate the lists"
+        );
+        let back: ConsensusResult =
+            serde_json::from_str(&serde_json::to_string(&original).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&back).unwrap(),
+            serde_json::to_value(&original).unwrap()
+        );
+    }
+
+    /// Container attributes are not carried over by `try_from` on their own: a key no field
+    /// names must keep the behaviour it had before the rename (ignored, today).
+    #[test]
+    fn an_unknown_key_is_handled_as_before_the_rename() {
+        let plain = serialized_consensus();
+        let mut extra = plain.clone();
+        extra
+            .as_object_mut()
+            .unwrap()
+            .insert("emited_side_summary".into(), serde_json::json!("typo"));
+        let a: ConsensusResult = serde_json::from_value(plain).unwrap();
+        let b: ConsensusResult = serde_json::from_value(extra).unwrap();
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::to_value(&b).unwrap()
+        );
+    }
+
     /// The first number of every `HOLD (a-b)` is the count of agents on the EMITTED
     /// verdict's side, on BOTH paths that build one.
     #[test]
@@ -726,7 +841,7 @@ mod tests {
         // him for another reason -- for example when listing dissenters.
         assert!(
             result
-                .majority_summary
+                .emitted_side_summary
                 .contains(SUMMARY_OF[&AgentName::Caspar])
         );
         // BOTH Conditionals must be absent, not just one: asserting only
@@ -734,12 +849,12 @@ mod tests {
         // kept Balthasar, which is half the defect.
         assert!(
             !result
-                .majority_summary
+                .emitted_side_summary
                 .contains(SUMMARY_OF[&AgentName::Melchior])
         );
         assert!(
             !result
-                .majority_summary
+                .emitted_side_summary
                 .contains(SUMMARY_OF[&AgentName::Balthasar])
         );
         // The confidence: the third consumer, and the one whose number changes
@@ -816,15 +931,15 @@ mod tests {
                 //
                 // And THERE IS NO FOURTH SITE, verified and not assumed: the
                 // `make_consensus` helper in `reporting.rs` computes its own
-                // `majority_summary` instead of receiving it, so it looked like
+                // `emitted_side_summary` instead of receiving it, so it looked like
                 // one more consumer to migrate. It is NOT -- it already
                 // filters by `a.effective_verdict() == verdict.effective()`,
                 // where `verdict` is the one it emits as `consensus_verdict`.
                 // Written here because the next reader will ask the same
                 // question, and "we looked and it was already right" is
                 // information.
-                assert!(result.majority_summary.contains(SUMMARY_OF[&rejecter]));
-                assert!(!result.majority_summary.contains(SUMMARY_OF[&dissenter]));
+                assert!(result.emitted_side_summary.contains(SUMMARY_OF[&rejecter]));
+                assert!(!result.emitted_side_summary.contains(SUMMARY_OF[&dissenter]));
                 // A LITERAL by lookup, for the same reason as its sibling
                 // above. The value depends on WHO rejects, so the table is
                 // keyed by the rejecter; it also depends on the OTHER agent's
@@ -1400,7 +1515,7 @@ mod tests {
     /// The summary joins the emitted side's agent summaries with " | ".
     #[allow(deprecated)]
     #[test]
-    fn test_majority_summary_joins_with_pipe() {
+    fn test_emitted_side_summary_joins_with_pipe() {
         let agents = vec![
             make_output(AgentName::Melchior, Verdict::Approve, 0.9),
             make_output(AgentName::Balthasar, Verdict::Approve, 0.8),
@@ -1410,16 +1525,16 @@ mod tests {
         let result = engine.determine(&agents).unwrap();
         assert!(
             result
-                .majority_summary
+                .emitted_side_summary
                 .contains("Melchior: Melchior summary")
         );
         assert!(
             result
-                .majority_summary
+                .emitted_side_summary
                 .contains("Balthasar: Balthasar summary")
         );
-        assert!(result.majority_summary.contains(" | "));
-        assert!(!result.majority_summary.contains("Caspar summary"));
+        assert!(result.emitted_side_summary.contains(" | "));
+        assert!(!result.emitted_side_summary.contains("Caspar summary"));
     }
 
     // `majority_summary` is deprecated in favour of the rename in the next
@@ -1427,18 +1542,18 @@ mod tests {
     /// The summary uses the agent display name capitalized (not lowercase).
     #[allow(deprecated)]
     #[test]
-    fn test_majority_summary_uses_display_name_capitalized() {
+    fn test_emitted_side_summary_uses_display_name_capitalized() {
         let agents = vec![
             make_output(AgentName::Melchior, Verdict::Approve, 0.9),
             make_output(AgentName::Balthasar, Verdict::Approve, 0.8),
         ];
         let engine = ConsensusEngine::new(ConsensusConfig::default());
         let result = engine.determine(&agents).unwrap();
-        assert!(result.majority_summary.contains("Melchior:"));
-        assert!(result.majority_summary.contains("Balthasar:"));
+        assert!(result.emitted_side_summary.contains("Melchior:"));
+        assert!(result.emitted_side_summary.contains("Balthasar:"));
         // Ensure NOT lowercase
-        assert!(!result.majority_summary.contains("melchior:"));
-        assert!(!result.majority_summary.contains("balthasar:"));
+        assert!(!result.emitted_side_summary.contains("melchior:"));
+        assert!(!result.emitted_side_summary.contains("balthasar:"));
     }
 
     /// Conditions extracted from agents with Conditional verdict.

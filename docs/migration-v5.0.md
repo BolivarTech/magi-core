@@ -160,6 +160,36 @@ let provider = OpenAiCompatibleProvider::with_dialect(
 # }
 ```
 
+## Renamed
+
+### `ConsensusResult::majority_summary` is now `emitted_side_summary`
+
+The field was never the count majority's summary: it joins the summaries of the agents on the side
+of the verdict that was emitted, and the old name hid that. It now says it. The content is the same
+byte for byte.
+
+```rust,compile_fail,E0609
+fn old(c: &magi_core::consensus::ConsensusResult) -> &str {
+    &c.majority_summary
+}
+```
+
+```rust
+fn new_way(c: &magi_core::consensus::ConsensusResult) -> &str {
+    &c.emitted_side_summary
+}
+```
+
+The key is renamed in the JSON too. 5.0 still reads the old key, and writes only the new one. If
+both keys are present they must agree. An explicit `null` in either key counts as an absent key:
+with `"emitted_side_summary": null` and no old key the report is rejected as missing the summary,
+and with the old key present the old value is used.
+
+Reading the old key only helps `magi-core`'s own `Deserialize`. If you read the JSON by key name
+(`serde_json::Value`, a list of keys, `jq`), you now receive `emitted_side_summary` and have to
+change the name you look for; the old one no longer appears. The field carries text the agents
+wrote, so a consumer that sanitizes free-text fields by a list of key names should add the new one.
+
 ## Behaviour changes
 
 ### New: serial dispatch

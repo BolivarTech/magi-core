@@ -284,7 +284,7 @@ mod tests {
     fn accepted_report() -> MagiReport {
         serde_json::from_str(
             r#"{"agents":[],"consensus":{"consensus":"GO","consensus_verdict":"approve",
-                "confidence":0.9,"score":1.0,"agent_count":0,"votes":{},"majority_summary":"",
+                "confidence":0.9,"score":1.0,"agent_count":0,"votes":{},"emitted_side_summary":"",
                 "dissent":[],"findings":[],"conditions":[],"recommendations":{}},
                 "banner":"","report":"","degraded":false,"failed_agents":{},"rotations":{}}"#,
         )

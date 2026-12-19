@@ -2811,6 +2811,31 @@ mod tests {
         );
     }
 
+    /// A report saved before 5.0.0 carries the summary under its old key; it still loads, into the
+    /// renamed field, with its content intact.
+    #[test]
+    fn a_report_carrying_the_pre_5_0_key_still_deserializes_into_the_new_field() {
+        let json = include_str!("../tests/fixtures/magi_report_v0_3_1.json");
+        assert!(json.contains("\"majority_summary\""));
+        let report: MagiReport = serde_json::from_str(json).unwrap();
+        let expected = serde_json::from_str::<serde_json::Value>(json).unwrap()["consensus"]
+            ["majority_summary"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(report.consensus.emitted_side_summary, expected);
+    }
+
+    /// Writing never uses the old key, even for a report that was read with it.
+    #[test]
+    fn serialization_never_emits_the_pre_5_0_key() {
+        let json = include_str!("../tests/fixtures/magi_report_v0_3_1.json");
+        let report: MagiReport = serde_json::from_str(json).unwrap();
+        let out = serde_json::to_string(&report).unwrap();
+        assert!(!out.contains("majority_summary"), "{out}");
+        assert!(out.contains("\"emitted_side_summary\""), "{out}");
+    }
+
     /// v0.3.1 JSON fixture (no retried_agents key) deserializes with the
     /// field defaulted to empty. Backward-compatibility contract.
     ///
@@ -2821,15 +2846,10 @@ mod tests {
     /// computed". What this test pins is the READING direction — an older
     /// document still deserializes — which is the contract that matters here.
     #[test]
-    fn test_magi_report_deserialize_v03_fixture_defaults_retried_agents_empty() {
+    fn v0_3_1_shape_still_defaults_retried_agents() {
         let json = include_str!("../tests/fixtures/magi_report_v0_3_1.json");
-        let report: MagiReport = serde_json::from_str(json)
-            .expect("v0.3.1 JSON must deserialize cleanly into v0.4 MagiReport");
-        assert!(
-            report.retried_agents.is_empty(),
-            "absent retried_agents must default to empty"
-        );
-        // Sanity: other fields populate correctly.
+        let report: MagiReport = serde_json::from_str(json).unwrap();
+        assert!(report.retried_agents.is_empty());
         assert!(report.degraded);
         assert!(!report.failed_agents.is_empty());
         assert_eq!(report.agents.len(), 2);
