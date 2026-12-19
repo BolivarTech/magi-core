@@ -2368,41 +2368,84 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
-    /// D9 on the real file : SDDL names SIDs, so the check does not
-    /// depend on the language of the Windows install the way `icacls` output does.
+    /// Well-known SID of `NT AUTHORITY\SYSTEM`.
+    const SYSTEM_SID: &str = "S-1-5-18";
+
+    /// Well-known SID of the `BUILTIN\Administrators` group.
+    const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
+
+    /// Returns the grantees of a file's allow-ACEs that are neither the user the process runs
+    /// as, nor `SYSTEM`, nor the Administrators group.
+    ///
+    /// The comparison is against the token user, never the file owner: under an elevated
+    /// token Windows makes the Administrators group the owner of new files, while the
+    /// inherited ACE still names the user. Full SIDs are compared, never SDDL aliases such as
+    /// `LA` or `BA`, whose spelling depends on which account happens to be the user.
+    fn unexpected_grantees<'a>(user_sid: &str, grantees: &[&'a str]) -> Vec<&'a str> {
+        grantees
+            .iter()
+            .copied()
+            .filter(|sid| ![user_sid, SYSTEM_SID, ADMINISTRATORS_SID].contains(sid))
+            .collect()
+    }
+
+    #[test]
+    fn dacl_check_accepts_the_user_system_and_administrators_whoever_owns_the_file() {
+        // An elevated hosted runner: the token user is the built-in administrator account
+        // (RID 500, SDDL alias `LA`) and the file owner is the Administrators group.
+        let user = "S-1-5-21-1326781838-1725453237-3268527573-500";
+        let grantees = [SYSTEM_SID, ADMINISTRATORS_SID, user];
+        assert!(unexpected_grantees(user, &grantees).is_empty());
+    }
+
+    #[test]
+    fn dacl_check_rejects_every_other_grantee() {
+        let user = "S-1-5-21-109643017-1657918577-1409245047-1001";
+        let others = [
+            "S-1-5-32-545", // BUILTIN\Users
+            "S-1-1-0",      // Everyone
+            "S-1-5-11",     // Authenticated Users
+            "S-1-5-21-109643017-1657918577-1409245047-1002",
+        ];
+        for other in others {
+            let grantees = [SYSTEM_SID, ADMINISTRATORS_SID, user, other];
+            assert_eq!(unexpected_grantees(user, &grantees), vec![other]);
+        }
+    }
+
+    /// The real file's DACL. PowerShell prints the SID of the user this process runs as,
+    /// then the SID of every allow-ACE, so the check does not depend on the language of the
+    /// Windows install the way `icacls` output does.
     #[cfg(windows)]
     #[test]
-    fn temp_file_dacl_on_windows_grants_only_the_owner_system_and_administrators() {
+    fn temp_file_dacl_on_windows_grants_only_the_user_system_and_administrators() {
         let file = TempFile::create("x").expect("creates");
+        let script = format!(
+            "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+             (Get-Acl -LiteralPath '{}').GetAccessRules($true, $true, \
+             [Security.Principal.SecurityIdentifier]) | \
+             Where-Object {{ $_.AccessControlType -eq 'Allow' }} | \
+             ForEach-Object {{ $_.IdentityReference.Value }}",
+            file.path().display()
+        );
         let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(format!(
-                "(Get-Acl -LiteralPath '{}').Sddl",
-                file.path().display()
-            ))
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .output()
             .expect("powershell runs");
         assert!(out.status.success(), "{out:?}");
-        let sddl = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        let owner = sddl
-            .strip_prefix("O:")
-            .and_then(|s| s.split("G:").next())
-            .expect("an owner in the SDDL");
-        let dacl = sddl
-            .split("D:")
-            .nth(1)
-            .and_then(|d| d.split("S:").next())
-            .expect("a DACL in the SDDL");
-        for ace in dacl.split('(').skip(1) {
-            let fields: Vec<&str> = ace.trim_end_matches(')').split(';').collect();
-            if fields.first() == Some(&"A") {
-                let sid = fields.get(5).copied().unwrap_or_default();
-                assert!(
-                    ["SY", "BA", "OW", owner].contains(&sid),
-                    "unexpected grantee {sid} in {sddl}"
-                );
-            }
-        }
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        let user = lines.next().expect("the token user SID");
+        let grantees: Vec<&str> = lines.collect();
+        assert!(
+            grantees.contains(&user),
+            "the user is not a grantee: {text}"
+        );
+        let unexpected = unexpected_grantees(user, &grantees);
+        assert!(
+            unexpected.is_empty(),
+            "unexpected grantees {unexpected:?} in {text}"
+        );
     }
 
     #[test]
