@@ -2449,6 +2449,21 @@ mod tests {
         }
     }
 
+    /// Quotes `text` as a PowerShell single-quoted string literal, in which a `'` is written
+    /// twice and nothing else is special.
+    fn powershell_literal(text: &str) -> String {
+        format!("'{text}'")
+    }
+
+    #[test]
+    fn powershell_literal_doubles_single_quotes() {
+        assert_eq!(powershell_literal(r"C:\Temp"), r"'C:\Temp'");
+        assert_eq!(
+            powershell_literal(r"C:\Users\O'Brien\Temp"),
+            r"'C:\Users\O''Brien\Temp'"
+        );
+    }
+
     /// The real file's DACL. PowerShell prints the SID of the user this process runs as,
     /// then the SID of every allow-ACE, so the check does not depend on the language of the
     /// Windows install the way `icacls` output does.
@@ -2458,11 +2473,11 @@ mod tests {
         let file = TempFile::create("x").expect("creates");
         let script = format!(
             "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
-             (Get-Acl -LiteralPath '{}').GetAccessRules($true, $true, \
+             (Get-Acl -LiteralPath {}).GetAccessRules($true, $true, \
              [Security.Principal.SecurityIdentifier]) | \
              Where-Object {{ $_.AccessControlType -eq 'Allow' }} | \
              ForEach-Object {{ $_.IdentityReference.Value }}",
-            file.path().display()
+            powershell_literal(&file.path().display().to_string())
         );
         let out = std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
