@@ -766,8 +766,9 @@ const MAX_HTTP_STATUS: i64 = 599;
 /// a `99999` would become `34463`, a perfectly valid `u16` and a status nobody sent.
 ///
 /// A real status outside the range, if one ever existed, falls to `Process`. That is
-/// the safe direction: `Process` is mage-local and condemns no lineage, so the error
-/// is paid in diagnosis rather than in reach.
+/// not retried and, like any `Process` error, it condemns the lineage for the whole run;
+/// what it costs is diagnosis, because the operator sees a process error where a status
+/// would have named the cause.
 ///
 /// # Complexity
 /// O(n) in the length of `result`, from the cap's single copy.
@@ -1465,8 +1466,8 @@ mod tests {
         // condemned.
         //
         // Declared consequence: a real status outside `100..=599`, if one ever
-        // existed, would fall to `Process`. That is the safe direction -- `Process` is
-        // mage-local and condemns no lineage, so the error is paid in diagnosis.
+        // existed, would fall to `Process`, which is not retried and condemns the
+        // lineage for the whole run like any `Process` error; the cost is diagnosis.
         //
         // Mutation: widening to `99..=600` must redden TWO rows and leave the rest
         // green. If only one falls, the test is not covering both ends.
