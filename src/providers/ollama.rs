@@ -84,7 +84,7 @@ impl OllamaProvider {
     /// - `model`: the model tag, passed through unchanged.
     ///
     /// # Errors
-    /// [`ProviderError::Network`] on an invalid `base_url`/scheme or client build.
+    /// [`ProviderError::InvalidConfig`] on an invalid `base_url`/scheme or client build.
     ///
     /// # Why both spellings are accepted
     ///

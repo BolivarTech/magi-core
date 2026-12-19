@@ -1979,6 +1979,8 @@ pub(crate) fn is_retryable(error: &ProviderError) -> bool {
         // chain the rotation needs.
         ProviderError::EmptyCompletion { .. } | ProviderError::NoGeneration { .. } => false,
         ProviderError::ContextLengthExceeded { .. } => false,
+        // The same configuration fails the same way: nothing a second attempt could change.
+        ProviderError::InvalidConfig { .. } => false,
         // The two contract causes split, and they split on whether asking again can return
         // something different. It can for a body that arrived unreadable — a cut connection, a
         // proxy that clipped the response — and it cannot for a body that parsed fine and
@@ -2084,6 +2086,9 @@ pub(crate) fn is_mage_local(err: &ProviderError) -> bool {
         ProviderError::ResponseContract { .. } => true,
         ProviderError::ResponseTooLarge { .. } => true,
         ProviderError::EmptyCompletion { .. } => true,
+        // No request was sent, so it says nothing about the lineage or the endpoint the other
+        // seats use.
+        ProviderError::InvalidConfig { .. } => true,
         ProviderError::Http { .. } => false,
         ProviderError::Network { .. } => false,
         ProviderError::Timeout { .. } => false,
@@ -2093,7 +2098,7 @@ pub(crate) fn is_mage_local(err: &ProviderError) -> bool {
         ProviderError::RetryAbandoned { .. } => false,
         ProviderError::NoGeneration { .. } => false,
         ProviderError::ContextLengthExceeded { .. } => false,
-        // The THIRTEEN variants, enumerated. No `_`.
+        // The FOURTEEN variants, enumerated. No `_`.
     }
 }
 
@@ -2153,7 +2158,8 @@ fn abandon(orig: Option<ProviderError>, reason: AbandonReason, attempts: u32) ->
             | ProviderError::ResponseContract { .. }
             | ProviderError::EmptyCompletion { .. }
             | ProviderError::NoGeneration { .. }
-            | ProviderError::ContextLengthExceeded { .. },
+            | ProviderError::ContextLengthExceeded { .. }
+            | ProviderError::InvalidConfig { .. },
         ) => ProviderError::RetryAbandoned { reason, attempts },
         None => {
             debug_assert!(
@@ -2200,6 +2206,7 @@ pub(crate) fn classify(err: &ProviderError) -> RetryClass {
         ProviderError::EmptyCompletion { .. } => RetryClass::EmptyCompletion,
         ProviderError::NoGeneration { .. } => RetryClass::NoGeneration,
         ProviderError::ContextLengthExceeded { .. } => RetryClass::ContextLengthExceeded,
+        ProviderError::InvalidConfig { .. } => RetryClass::InvalidConfig,
     }
 }
 
@@ -2340,7 +2347,8 @@ impl LlmProvider for RetryProvider {
                 | ProviderError::ResponseContract { .. }
                 | ProviderError::EmptyCompletion { .. }
                 | ProviderError::NoGeneration { .. }
-                | ProviderError::ContextLengthExceeded { .. } => None,
+                | ProviderError::ContextLengthExceeded { .. }
+                | ProviderError::InvalidConfig { .. } => None,
             };
 
             // The effective attempt cap depends on the class of the error that JUST happened,

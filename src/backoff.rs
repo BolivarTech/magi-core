@@ -150,6 +150,11 @@ pub enum RetryClass {
     NoGeneration,
     /// The server said the prompt does not fit the model's context window.
     ContextLengthExceeded,
+    /// [`ProviderError::InvalidConfig`](crate::error::ProviderError::InvalidConfig). Never retried:
+    /// the same configuration fails the same way, so listing this class in
+    /// `RetryConfig::flat_classes` or `RetryConfig::limited_retry_classes` changes nothing. It
+    /// exists because every `ProviderError` variant has a class of its own.
+    InvalidConfig,
     /// Failure reported by a provider implemented outside this crate.
     ///
     /// Adding this and `ResponseTooLarge` was additive rather than a break, because the enum is

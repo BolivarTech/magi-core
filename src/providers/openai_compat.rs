@@ -553,8 +553,8 @@ impl OpenAiCompatibleProvider {
     ///   [`DEFAULT_CLIENT_TIMEOUT`](crate::provider::DEFAULT_CLIENT_TIMEOUT) to keep the default.
     ///
     /// # Errors
-    /// [`ProviderError::Network`] on an invalid URL or scheme, or if the HTTP client cannot
-    /// be built.
+    /// [`ProviderError::InvalidConfig`] on an invalid URL or scheme, or if the HTTP client
+    /// cannot be built.
     ///
     /// # Examples
     ///
@@ -601,7 +601,7 @@ impl OpenAiCompatibleProvider {
     /// - `model`, `api_key`, `dialect`, `timeout`: as in [`with_dialect`](Self::with_dialect).
     ///
     /// # Errors
-    /// [`ProviderError::Network`] if the HTTP client cannot be built.
+    /// [`ProviderError::InvalidConfig`] if the HTTP client cannot be built.
     ///
     /// # Why an in-crate provider must use this and not the string constructors
     ///
@@ -813,7 +813,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
     /// - `Timeout` if the request exceeds the **total** client timeout (600 s by
     ///   default, or the value passed to [`Self::with_dialect`]) — it fires even
     ///   when the server returns headers and then hangs on the body.
-    /// - `Network` on connection failures (and on a malformed `base_url`/client).
+    /// - `Network` on connection failures.
     /// - [`ProviderError::ContextLengthExceeded`] on a 400 whose body carries the OpenAI
     ///   `error.code` `"context_length_exceeded"`: the prompt does not fit the model's window.
     /// - `Auth` on 401/403; `Http` on any other non-2xx — and `Http` now carries

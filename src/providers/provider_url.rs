@@ -96,7 +96,7 @@ impl std::error::Error for RedirectsNotFollowed {}
 ///   backend that hangs while generating then hangs forever.
 ///
 /// # Errors
-/// [`ProviderError::Network`] if the client cannot be constructed.
+/// [`ProviderError::InvalidConfig`] if the client cannot be constructed.
 ///
 /// # Example
 /// ```ignore
@@ -126,9 +126,9 @@ pub(crate) fn build_client(timeout: Duration) -> Result<HttpClient, ProviderErro
 /// Builds the error for a client that could not be constructed.
 ///
 /// Separate from [`to_provider_error`] because no request exists yet — there is no URL to redact
-/// and nothing to compose against.
+/// and nothing to compose against. A configuration error, not a connection one: nothing was sent.
 fn client_build_error(e: &reqwest::Error) -> ProviderError {
-    ProviderError::Network {
+    ProviderError::InvalidConfig {
         message: format!(
             "failed to build HTTP client: {}",
             crate::provider::cause_chain(e)
@@ -209,19 +209,19 @@ impl ProviderUrl {
     ///
     /// # Errors
     ///
-    /// [`ProviderError::Network`] on a malformed URL or an unsupported scheme.
+    /// [`ProviderError::InvalidConfig`] on a malformed URL or an unsupported scheme.
     ///
     /// The error message **never contains the raw input** — only the parser's payload-free
     /// description or the scheme name. This is the one path no automated check can guard: this
     /// module is the one place allowed to interpolate a parse error, and the redacting type does
     /// not exist yet at that point.
     pub(crate) fn parse(raw: &str) -> Result<Self, ProviderError> {
-        let parsed = reqwest::Url::parse(raw).map_err(|e| ProviderError::Network {
+        let parsed = reqwest::Url::parse(raw).map_err(|e| ProviderError::InvalidConfig {
             // `e` is a parse error whose variants carry no payload — it cannot echo `raw`.
             message: format!("invalid base_url: {e}"),
         })?;
         if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(ProviderError::Network {
+            return Err(ProviderError::InvalidConfig {
                 message: format!(
                     "invalid base_url scheme: {} (expected http/https)",
                     parsed.scheme()

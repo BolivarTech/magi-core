@@ -669,6 +669,26 @@ pub enum ProviderError {
         done_reason: Option<crate::provider::FinishReason>,
     },
 
+    /// The provider could not be built from the configuration it was given.
+    ///
+    /// Raised by the fallible constructors (`OllamaProvider::new`/`with_timeout`,
+    /// `OpenAiCompatibleProvider::with_dialect`, `ClaudeProvider::new`/`with_timeout`) when the base
+    /// URL does not parse, names a scheme other than `http`/`https`, or the HTTP client cannot be
+    /// built with the requested settings. **No request was sent**, so this says nothing about any
+    /// endpoint, lineage or model.
+    ///
+    /// Not retried: the same configuration fails the same way. Mage-local if it ever reaches the
+    /// orchestrator, and it never feeds the endpoint-down latch or an endpoint condemnation.
+    ///
+    /// `message` is written by this crate and never contains the raw base URL (see the URL
+    /// authority's parser), so it carries no credential.
+    #[error("invalid provider configuration: {message}")]
+    #[non_exhaustive]
+    InvalidConfig {
+        /// What was wrong with the configuration, without echoing the input.
+        message: String,
+    },
+
     /// The server said, in a field meant for machines, that the prompt does not fit the model's
     /// context window.
     ///
@@ -820,6 +840,12 @@ impl ProviderError {
             Self::NoGeneration { done_reason } => f
                 .debug_struct("NoGeneration")
                 .field("done_reason", done_reason)
+                .finish(),
+            // Crate-authored text that never repeats the base URL: shown in full, as a derived
+            // `Debug` would.
+            Self::InvalidConfig { message } => f
+                .debug_struct("InvalidConfig")
+                .field("message", message)
                 .finish(),
             Self::ContextLengthExceeded { status, body } => f
                 .debug_struct("ContextLengthExceeded")

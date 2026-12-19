@@ -1949,7 +1949,8 @@ fn record_attempt(
             | ProviderError::RetryAbandoned { .. }
             | ProviderError::External { .. }
             | ProviderError::ResponseContract { .. }
-            | ProviderError::ContextLengthExceeded { .. },
+            | ProviderError::ContextLengthExceeded { .. }
+            | ProviderError::InvalidConfig { .. },
         )) => records.push(CompletionRecord::new(model.to_string(), cap).with_control(control)),
         // A timeout: the attempt happened and nothing was measured.
         Err(_) => records.push(CompletionRecord::new(model.to_string(), cap).with_control(control)),
@@ -2914,6 +2915,9 @@ fn is_connection(err: &ProviderError) -> bool {
         | ProviderError::EmptyCompletion { .. }
         | ProviderError::NoGeneration { .. } => false,
         ProviderError::ContextLengthExceeded { .. } => false,
+        // Nothing was sent, so nothing was reached or missed: a configuration error says nothing
+        // about whether the endpoint is up.
+        ProviderError::InvalidConfig { .. } => false,
     }
 }
 
@@ -3408,6 +3412,12 @@ fn provider_err_outcome(err: ProviderError, endpoint: Option<&EndpointId>) -> Mo
         ProviderError::ContextLengthExceeded { .. } => ModelOutcome::ModelRejected {
             detail: MagiError::Provider(err).to_string(),
         },
+        // A provider that could not be built sent nothing, so it says nothing about the lineage
+        // or the endpoint: only this seat rotates.
+        ProviderError::InvalidConfig { .. } => ModelOutcome::MageLocal {
+            detail: MagiError::Provider(err).to_string(),
+            kind: RotationKind::InvalidConfig,
+        },
         // The observation and the hypothesis travel as SEPARATE fields, so the distinction
         // survives however someone later formats the message.
         ProviderError::NoGeneration { done_reason } => ModelOutcome::CrateDefect {
@@ -3464,7 +3474,8 @@ fn is_account_refusal(err: &ProviderError) -> bool {
         | ProviderError::ResponseContract { .. }
         | ProviderError::EmptyCompletion { .. }
         | ProviderError::NoGeneration { .. }
-        | ProviderError::ContextLengthExceeded { .. } => false,
+        | ProviderError::ContextLengthExceeded { .. }
+        | ProviderError::InvalidConfig { .. } => false,
     }
 }
 

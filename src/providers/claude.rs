@@ -177,7 +177,8 @@ impl ClaudeProvider {
     ///
     /// # Errors
     ///
-    /// Returns `ProviderError::Auth` if the model alias is unknown.
+    /// Returns `ProviderError::Auth` if the model alias is unknown, and
+    /// `ProviderError::InvalidConfig` if the HTTP client cannot be built.
     pub fn new(
         api_key: impl Into<String>,
         model: impl Into<String>,

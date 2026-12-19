@@ -1033,6 +1033,11 @@ pub enum RotationKind {
     /// condemnation without buying its protection. Where the scope of a fault
     /// is in doubt, this crate condemns mage-local.
     ResponseContract,
+    /// A provider could not be built from the configuration it was given (a base URL that does
+    /// not parse or names an unsupported scheme, or an HTTP client that cannot be built).
+    /// **Mage-local**: no request was sent, so it says nothing about the lineage, the endpoint or
+    /// the model the other seats use. Serialized as `"invalid_config"`.
+    InvalidConfig,
 }
 
 impl RotationKind {
@@ -1077,7 +1082,8 @@ impl RotationKind {
             | RotationKind::OversizedResponse
             | RotationKind::ExternalFailure
             | RotationKind::EmptyCompletion
-            | RotationKind::ResponseContract => CondemnationScope::Mage,
+            | RotationKind::ResponseContract
+            | RotationKind::InvalidConfig => CondemnationScope::Mage,
         }
     }
 }
@@ -1150,6 +1156,7 @@ impl fmt::Display for RotationKind {
             RotationKind::ExternalFailure => "external_failure",
             RotationKind::EmptyCompletion => "empty_completion",
             RotationKind::ResponseContract => "response_contract",
+            RotationKind::InvalidConfig => "invalid_config",
         })
     }
 }
