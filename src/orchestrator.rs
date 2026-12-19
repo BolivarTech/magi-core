@@ -1994,7 +1994,7 @@ fn record_attempt(
 fn reasoning_tracing_fields(state: &ReasoningState) -> (Option<usize>, Option<&'static str>) {
     match state {
         ReasoningState::Measured { chars, .. } => (Some(*chars), None),
-        ReasoningState::Unsupported { chars: Some(n), .. } => (Some(*n), None),
+        ReasoningState::Unsupported { chars: Some(n), .. } => (Some(*n), Some("unsupported")),
         ReasoningState::Unsupported { chars: None, .. } => (None, Some("unsupported")),
         ReasoningState::NotMeasured => (None, Some("not_measured")),
     }
