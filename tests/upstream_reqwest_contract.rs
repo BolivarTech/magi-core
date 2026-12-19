@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 1.0.0
-// Date: 2026-07-30
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! Anchors of UPSTREAM behaviour. These do not test this crate's logic.
 //!

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Author: Julian Bolivar
 # Version: 5.0.0
-# Date: 2027-03-30
+# Date: 2026-12-19
 #
 # Hardening gate: fuzzes the parsers that read text this crate did not write, then runs the
 # pure core under Miri.

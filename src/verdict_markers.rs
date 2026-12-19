@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-12
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! The verdict sentinel: delimits an agent's verdict inside its raw output.
 //!

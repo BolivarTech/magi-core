@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.2.0
-// Date: 2026-12-18
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! Reading what a failed run knew, from **outside** this crate.
 //!

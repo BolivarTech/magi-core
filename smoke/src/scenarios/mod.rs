@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.2.0
-// Date: 2026-09-21
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! The scenario registry, one submodule per milestone that contributed scenarios.
 //!

@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 //! A context-length rejection excludes that model (on that endpoint) for the rest of the run, without
 //! condemning its lineage or its endpoint, on both dispatch paths and in serial.

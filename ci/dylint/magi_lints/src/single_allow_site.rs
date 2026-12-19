@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 //! `magi_single_allow_site`: the clippy safety net is switched off in one place only.
 //!

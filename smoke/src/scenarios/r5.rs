@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-11
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! The two endpoint-down scenarios of R-5: `S-R5a` and `S-R5b`.
 //!

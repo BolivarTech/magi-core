@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
 # Version: 5.0.0
-# Date: 2027-03-30
+# Date: 2026-12-19
 
 # Dylint library with the redaction lints of magi-core. It is never published (`ci/` is in the
 # root crate's `exclude`) and it is its own workspace root: the empty `[workspace]` table keeps any

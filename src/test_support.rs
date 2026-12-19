@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-09
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! Test-only support utilities. Gated `#[cfg(any(test, feature = "test-utils"))]`
 //! at the module declaration in `lib.rs`.

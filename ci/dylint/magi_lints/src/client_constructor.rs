@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 //! `magi_client_constructor`: every HTTP client of magi-core comes from
 //! `provider_url::build_client`.

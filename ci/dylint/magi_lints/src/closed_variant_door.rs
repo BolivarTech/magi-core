@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 //! `magi_closed_variant_door`: the only `ProviderError` variant another crate can obtain from a
 //! public function of `error` is `External`.

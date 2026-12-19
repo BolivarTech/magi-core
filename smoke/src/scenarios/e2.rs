@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.2.0
-// Date: 2026-09-21
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! The E2 scenarios: the ones that verify what `4.0.0` changed.
 //!

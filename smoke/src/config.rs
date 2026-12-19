@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.2.0
-// Date: 2026-09-21
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! Harness configuration. Fail-closed by construction: an unknown field is an
 //! error and an unreadable file is fatal, because falling back to defaults would

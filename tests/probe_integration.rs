@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 1.0.0
-// Date: 2026-07-26
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! MS2 probe/verify integration tests (G2 trio diversity warning, R19 honesty).
 //!

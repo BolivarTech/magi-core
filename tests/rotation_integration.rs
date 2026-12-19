@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.0.0
-// Date: 2026-08-23
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! MS2 rotation integration tests (S2, S4, S6, S7, S10 + W17).
 //!

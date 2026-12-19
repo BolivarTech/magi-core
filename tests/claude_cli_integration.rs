@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-09
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! Integration tests for `ClaudeCliProvider`, driven against a real child process.
 //!

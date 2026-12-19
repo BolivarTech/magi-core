@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.0.0
-// Date: 2026-08-23
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! The axis-E scenarios: `S-E2` and `S-E3`.
 //!

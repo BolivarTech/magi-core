@@ -1,3 +1,7 @@
+// Author: Julian Bolivar
+// Version: 5.0.0
+// Date: 2026-12-19
+
 const MSRV: &str = "1.100.0";
 
 fn read(rel: &str) -> String {

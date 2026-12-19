@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 // A wildcard whose type is a watched enum, at any depth and in every pattern position.
 

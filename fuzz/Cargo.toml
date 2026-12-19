@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
 # Version: 5.0.0
-# Date: 2027-03-30
+# Date: 2026-12-19
 
 # Fuzz targets for the parsers that read text this crate did not write. Not part of the
 # published package and not part of the main build: it has its own workspace and lockfile.

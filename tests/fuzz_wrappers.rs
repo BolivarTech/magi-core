@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 //! The fuzz entry points must survive the inputs a fuzzer starts from: empty, non-UTF-8,
 //! and a truncated verdict block. A wrapper that panics on these turns every fuzz run red

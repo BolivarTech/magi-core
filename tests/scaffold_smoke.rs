@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-14
+// Version: 5.0.0
+// Date: 2026-12-19
 
 // These tests anchor reqwest's own behaviour, so they must build its default client.
 #![allow(clippy::disallowed_methods)]

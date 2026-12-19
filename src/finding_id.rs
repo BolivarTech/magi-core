@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 1.0.0
-// Date: 2026-05-24
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! Stable, structured identity for MAGI findings.
 //!

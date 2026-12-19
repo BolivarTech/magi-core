@@ -4,7 +4,7 @@ All notable changes to `magi-core` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.0.0] - 2027-03-30
+## [5.0.0] - 2026-12-19
 
 A major release. Every change a consumer can observe, with what to do about it, is in
 [`docs/migration-v5.0.md`](docs/migration-v5.0.md); this section names them.

@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-08
+// Version: 5.0.0
+// Date: 2026-12-19
 
 //! A stand-in for the `claude` CLI, driven entirely by a `stub.json` that sits
 //! next to this executable.

@@ -1,6 +1,6 @@
 # Author: Julian Bolivar
 # Version: 5.0.0
-# Date: 2027-03-30
+# Date: 2026-12-19
 
 # A Dylint library must be linked by dylint-link, which names the output after the toolchain.
 # Cargo reads this file only when it runs from this directory, which is how ci/run_dylint.sh

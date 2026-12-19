@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
-// Version: 4.1.0
-// Date: 2026-09-06
+// Version: 5.0.0
+// Date: 2026-12-19
 
 use crate::error::{MagiError, ProviderError};
 use crate::provider::{Completion, CompletionConfig, LlmProvider};

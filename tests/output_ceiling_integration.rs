@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 //! A provider that declares an output ceiling receives min(max_tokens, ceiling) on every attempt,
 //! on both dispatch paths and through `RetryProvider`, and the report records the value it asked for.

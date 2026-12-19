@@ -1,6 +1,6 @@
 ﻿// Author: Julian Bolivar
-// Version: 1.0.0
-// Date: 2026-04-05
+// Version: 5.0.0
+// Date: 2026-12-19
 
 use std::sync::LazyLock;
 

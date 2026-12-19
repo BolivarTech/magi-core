@@ -1,6 +1,6 @@
 // Author: Julian Bolivar
 // Version: 5.0.0
-// Date: 2027-03-30
+// Date: 2026-12-19
 
 //! `magi_url_authority_surface`: no `reqwest` value that can print a provider URL, and no bare
 //! text other than the redacted rendering and the diagnostic body, leaves `provider_url` through
