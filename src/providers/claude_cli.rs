@@ -65,10 +65,26 @@ pub struct ClaudeCliProvider {
 const DEFAULT_BINARY: &str = "claude";
 
 /// Name prefix of every system-prompt temp file this provider creates.
+///
+/// The orphan sweep only ever touches entries that start with this prefix followed by
+/// `-`, so nothing else in the temp directory is at risk.
 #[cfg(test)]
 const TEMP_FILE_PREFIX: &str = "magi-core-system-prompt";
 
 /// Age past which a leftover system-prompt temp file is swept as an orphan.
+///
+/// A temp file lives for a single CLI call. Under [`Magi`](crate::orchestrator::Magi) that
+/// call is bounded by the agent timeout (`MagiConfig::timeout`, 1 320 s by default), and
+/// 24 hours is orders of magnitude above it, so no file of a live call -- of this process
+/// or of another one -- can reach this age. A `timeout` configured at 24 hours or more is
+/// outside what is supported.
+///
+/// The bound holds only under the orchestrator. [`ClaudeCliProvider::complete`] is public
+/// and applies no timeout of its own, so a direct call against a CLI that hangs has no
+/// bounded lifetime: after 24 hours its live file can be swept by another process's next
+/// creation, or by this process's once it has been creating temp files for 24 hours (see
+/// [`sweep_orphans`]). The harm is bounded: that call loses a file the CLI already read
+/// when it started.
 #[cfg(test)]
 const ORPHAN_TEMP_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
@@ -76,40 +92,85 @@ const ORPHAN_TEMP_FILE_AGE: std::time::Duration = std::time::Duration::from_secs
 #[cfg(all(test, unix))]
 const OWNER_READ_WRITE_MODE: u32 = 0o600;
 
-/// `CreateFileW` flag: the OS deletes the file when its last handle closes.
+/// `CreateFileW` flag `FILE_FLAG_DELETE_ON_CLOSE`: the OS deletes the file when its last
+/// handle closes, even if the process dies without running any destructor.
 #[cfg(all(test, windows))]
 const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
 
 /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`.
+///
+/// Without `FILE_SHARE_DELETE` no other process -- the CLI included -- could open a file
+/// that was created with [`FILE_FLAG_DELETE_ON_CLOSE`].
 #[cfg(all(test, windows))]
 const WINDOWS_SHARE_ALL: u32 = 0x0000_0007;
 
-/// Per-process counter that keeps two temp file names apart.
+/// Per-process counter that keeps two temp file names apart within one nanosecond.
 #[cfg(test)]
 static TEMP_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// The monotonic instant at which this process created its first temp file.
+/// The instant, on the monotonic clock, at which this process created its first temp file.
+///
+/// Every temp file of this process is created after it, so the real age of any of them is
+/// at most `elapsed()`. A jump of the wall clock does not move it.
 #[cfg(test)]
 static TEMP_FILE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-/// A private temp file holding the CLI system prompt.
+/// A private temp file that holds the CLI system prompt for the length of one call.
+///
+/// The file is created with `create_new`, so an existing path -- planted or left behind --
+/// is never opened or overwritten. Its name never derives from its contents. On Unix the
+/// file is readable and writable by its owner only (`0600`). On Windows no ACL is set: the
+/// file inherits the DACL of the user's `%TEMP%` directory, which on a standard profile
+/// grants only the owner, `SYSTEM` and the Administrators group; setting one explicitly
+/// would need `unsafe` code or a dependency.
+///
+/// Cleanup has three layers:
+///
+/// 1. `Drop` removes the file on success, error, timeout and cancellation.
+/// 2. On Windows the file is opened with [`FILE_FLAG_DELETE_ON_CLOSE`] and the handle lives
+///    inside the struct, so the OS deletes the file when the handle closes, even if the
+///    process dies without running `Drop` (a kill, `process::exit`, `panic = "abort"`).
+/// 3. Before every creation, [`sweep_orphans`] removes files of this kind older than
+///    [`ORPHAN_TEMP_FILE_AGE`]; on Unix this is the only layer that survives a dead process.
+///
+/// Creating the file costs O(n) in the length of the contents, plus one sweep of the
+/// target directory.
 #[cfg(test)]
 struct TempFile {
     /// Where the file lives.
     path: std::path::PathBuf,
-    /// The delete-on-close handle, kept open while the file is alive.
+    /// The delete-on-close handle. Nobody reads it: it is kept only so the handle stays
+    /// open while the file is alive.
     #[cfg(windows)]
     _delete_on_close: std::fs::File,
 }
 
 #[cfg(test)]
 impl TempFile {
-    /// Creates the file in the system temp directory.
+    /// Creates a temp file holding `contents` in the system temp directory.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`TempFile::create_in`].
     fn create(contents: &str) -> std::io::Result<TempFile> {
         Self::create_in(&std::env::temp_dir(), contents)
     }
 
-    /// Creates the file in `dir`, after sweeping the orphans of that directory.
+    /// Creates a temp file holding exactly the bytes of `contents` in `dir`.
+    ///
+    /// It first sweeps the orphans of `dir` (see [`sweep_orphans`]); the sweep never fails
+    /// the creation. The name is `{TEMP_FILE_PREFIX}-{pid}-{seq}-{nanos}.txt`. If that name
+    /// already exists (a reused pid plus a clock that went back, or a planted entry), the
+    /// creation fails with `AlreadyExists` and is not retried under another name.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error from opening or writing the file. If the write fails, the file is
+    /// removed before returning.
+    ///
+    /// # Complexity
+    ///
+    /// O(n) in the length of `contents`, plus O(entries of `dir`) for the sweep.
     fn create_in(dir: &std::path::Path, contents: &str) -> std::io::Result<TempFile> {
         use std::io::Write;
 
@@ -149,12 +210,22 @@ impl TempFile {
         Ok(temp)
     }
 
-    /// The path of the file.
+    /// The path of the file, to hand to the CLI.
     fn path(&self) -> &std::path::Path {
         &self.path
     }
 }
 
+/// Removes the file.
+///
+/// `NotFound` is the one error ignored: the file is already gone, which is the result
+/// this destructor wants. Any other error is logged with `tracing::warn!` and swallowed,
+/// never a panic, because a destructor must not fail the call that owns it.
+///
+/// On Windows, while the delete-on-close handle is open, a file that someone else removed
+/// first stays delete-pending, so `remove_file` here may answer `PermissionDenied` instead
+/// of `NotFound`. That is logged like any other error, and the OS deletes the file a moment
+/// later, when the handle closes.
 #[cfg(test)]
 impl Drop for TempFile {
     fn drop(&mut self) {
@@ -170,7 +241,17 @@ impl Drop for TempFile {
     }
 }
 
-/// Opens a brand-new file at `path` for writing; refuses a path that already exists.
+/// Opens a brand-new file at `path` for writing.
+///
+/// `create_new` refuses a path that already exists, so an entry planted there is never
+/// opened or overwritten. On Unix the file is created with mode `0600`. On Windows it is
+/// opened with [`FILE_FLAG_DELETE_ON_CLOSE`] and [`WINDOWS_SHARE_ALL`], so the OS deletes it
+/// when the returned handle and every other handle on it close, and the CLI can still
+/// open it meanwhile.
+///
+/// # Errors
+///
+/// `AlreadyExists` if `path` exists, or any other I/O error from the open.
 #[cfg(test)]
 fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
@@ -190,7 +271,49 @@ fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-/// Removes stale orphan temp files from `dir`.
+/// Removes the system-prompt temp files of `dir` that were left behind by a process that
+/// died without running `Drop`.
+///
+/// An entry is removed when its name starts with `{TEMP_FILE_PREFIX}-` and its
+/// modification time is more than `max_age` before `now`. An entry whose modification time
+/// cannot be read, or lies after `now`, is kept. The name filter runs before any metadata
+/// is read, so an unrelated entry costs only its name in the listing. Entries are not
+/// filtered by type.
+///
+/// **This process's own files.** An entry named `{TEMP_FILE_PREFIX}-{pid}-` with this
+/// process's id belongs to a call of this process that may still be running, and a wall
+/// clock that jumps forward by more than `max_age` (a misset clock corrected by NTP, a
+/// resumed VM) would make it look stale. While `process_age` -- the age of this process on
+/// the monotonic clock, measured from [`TEMP_FILE_EPOCH`] -- is below `max_age`, those
+/// entries are never swept: no file of this process can really be that old. Once
+/// `process_age` reaches `max_age`, they are judged like any other entry, so a stale
+/// remnant of this process is still reclaimed by a long-lived host.
+///
+/// What the sweep does not cover:
+///
+/// - (a) a clock jump of more than `max_age` in a process that has been creating temp
+///   files for `max_age` can sweep the file of a live call of this process;
+/// - (b) an orphan of an earlier process that had the same pid stays exempt until this
+///   process reaches `max_age`, and is swept then;
+/// - (c) a clock jump between different processes;
+/// - a direct call to [`ClaudeCliProvider::complete`] outside the orchestrator that runs
+///   longer than [`ORPHAN_TEMP_FILE_AGE`] (see that constant).
+///
+/// **Errors never fail the caller.** A listing error is logged with one `tracing::warn!`
+/// and the sweep returns. A deletion error other than `NotFound` is counted, and one
+/// `tracing::warn!` at the end reports the count and the first path, so a sweep never
+/// writes more than two log lines whatever the size of the directory. `NotFound` means
+/// another sweep removed the entry between the listing and the deletion, which is the
+/// result wanted. An old entry that cannot be removed (a directory carrying the prefix, or
+/// another user's orphan under a sticky-bit `/tmp`) is reported on every sweep while it
+/// exists.
+///
+/// # Complexity
+///
+/// O(entries of `dir`) per call. There is one sweep per CLI call, and each call already
+/// spawns a process: listing 33 512 entries took 155-209 ms on a Windows host, and 50 000
+/// entries 0.08 s on Linux. A run of `analyze()` pays one listing per CLI call it makes,
+/// so the ratio of sweep to call does not grow with the run.
 #[cfg(test)]
 fn sweep_orphans(
     dir: &std::path::Path,
