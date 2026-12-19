@@ -2418,6 +2418,14 @@ mod tests {
     }
 
     #[test]
+    fn dacl_check_accepts_owner_rights() {
+        // `OWNER RIGHTS` only narrows what the owner may do; it gives no one else access.
+        let user = "S-1-5-21-109643017-1657918577-1409245047-1001";
+        let grantees = [SYSTEM_SID, ADMINISTRATORS_SID, user, "S-1-3-4"];
+        assert!(unexpected_grantees(user, &grantees).is_empty());
+    }
+
+    #[test]
     fn dacl_check_rejects_every_other_grantee() {
         let user = "S-1-5-21-109643017-1657918577-1409245047-1001";
         let others = [
