@@ -2452,7 +2452,7 @@ mod tests {
     /// Quotes `text` as a PowerShell single-quoted string literal, in which a `'` is written
     /// twice and nothing else is special.
     fn powershell_literal(text: &str) -> String {
-        format!("'{text}'")
+        format!("'{}'", text.replace('\'', "''"))
     }
 
     #[test]
