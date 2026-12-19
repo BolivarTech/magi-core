@@ -145,11 +145,12 @@ run_install() {
   fi
 }
 
-# One attempt at installing cargo-dylint and dylint-link at the pinned version. --force replaces
-# a binary that is present at another version, or one whose install record a cache did not
-# restore.
+# One attempt at installing cargo-dylint and dylint-link at the pinned version. They build with
+# the pinned nightly because a job's default toolchain may be the MSRV, older than the rustc that
+# cargo-dylint requires (measured: 6.4.0 refuses 1.91, it needs 1.98). --force replaces a binary
+# that is present at another version, or one whose install record a cache did not restore.
 install_dylint_tools() {
-  cargo install --locked --force \
+  cargo "+$NIGHTLY" install --locked --force \
     "cargo-dylint@$DYLINT_VERSION" "dylint-link@$DYLINT_VERSION"
 }
 
