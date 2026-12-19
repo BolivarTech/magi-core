@@ -366,6 +366,80 @@ let _state = ReasoningState::Unsupported {
 };
 ```
 
+## No longer public
+
+These items had no consumer outside the crate when 5.0 was audited, so they are now private to it.
+Each block below shows the old path that stops compiling (`E0603`) and, where there is something to
+do instead, what to write.
+
+### `reporting::estimate_tokens`
+
+`MagiReport.input_size` already carries the estimate for the input of a run.
+
+```rust,compile_fail,E0603
+let _ = magi_core::reporting::estimate_tokens("x");
+```
+
+### `provider::resolve_claude_alias`
+
+The Claude providers resolve model aliases themselves.
+
+```rust,compile_fail,E0603
+let _ = magi_core::provider::resolve_claude_alias("opus");
+```
+
+### `error::MAX_CONTRACT_DETAIL_CHARS`
+
+The cap is documented on `ResponseContract`.
+
+```rust,compile_fail,E0603
+let _ = magi_core::error::MAX_CONTRACT_DETAIL_CHARS;
+```
+
+### `finding_id::normalize_path` and `finding_id::normalize_category`
+
+Call `generate_finding_id`, which applies both.
+
+```rust,compile_fail,E0603
+let _ = magi_core::finding_id::normalize_path("a");
+```
+
+```rust,compile_fail,E0603
+let _ = magi_core::finding_id::normalize_category(None);
+```
+
+```rust
+let _id = magi_core::finding_id::generate_finding_id("a.rs", 1, magi_core::schema::Category::Other);
+```
+
+### `rotation::ModelCapability` and `rotation::run_preflight`
+
+The preflight is internal to a run. `CandidateEligibility` exposes its result.
+
+```rust,compile_fail,E0603
+fn f(_: &magi_core::rotation::ModelCapability) {}
+```
+
+```rust,compile_fail,E0603
+let _ = magi_core::rotation::run_preflight(Vec::new());
+```
+
+### `agent::Agent` and `agent::AgentFactory`
+
+Build a run with `MagiBuilder`; it creates its agents itself.
+
+```rust,compile_fail,E0603
+fn f(_: &magi_core::agent::AgentFactory) {}
+```
+
+```rust,compile_fail,E0603
+fn g(_: &magi_core::agent::Agent) {}
+```
+
+```rust
+let _builder = magi_core::orchestrator::MagiBuilder::new;
+```
+
 ## Behaviour changes
 
 ### New: serial dispatch
