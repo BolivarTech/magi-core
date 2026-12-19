@@ -2006,6 +2006,7 @@ mod tests {
             line: None,
             category: Category::Other,
             id: None,
+            quote: None,
         }];
 
         let formatter = ReportFormatter::new();
@@ -2112,6 +2113,7 @@ mod tests {
             line: None,
             category: Category::Other,
             id: None,
+            quote: None,
         }];
         consensus.dissent = vec![Dissent {
             agent: AgentName::Caspar,
@@ -2393,6 +2395,7 @@ mod tests {
             line: None,
             category: Category::Other,
             id: None,
+            quote: None,
         }];
 
         let formatter = ReportFormatter::new();
@@ -2960,6 +2963,7 @@ mod tests {
             line: None,
             category: Category::Other,
             id: None,
+            quote: None,
         }];
 
         let output = formatter.format_findings(&findings);
@@ -2987,6 +2991,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
             DedupFinding {
                 severity: Severity::Warning,
@@ -2997,6 +3002,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
             DedupFinding {
                 severity: Severity::Info,
@@ -3007,6 +3013,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
         ];
 
@@ -3052,6 +3059,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
             DedupFinding {
                 severity: Severity::Warning,
@@ -3062,6 +3070,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
             DedupFinding {
                 severity: Severity::Info,
@@ -3072,6 +3081,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
         ];
 
@@ -3121,6 +3131,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
             DedupFinding {
                 severity: Severity::Warning,
@@ -3131,6 +3142,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
             DedupFinding {
                 severity: Severity::Info,
@@ -3141,6 +3153,7 @@ mod tests {
                 line: None,
                 category: Category::Other,
                 id: None,
+                quote: None,
             },
         ];
 
@@ -3700,6 +3713,7 @@ mod tests {
             line: Some(42),
             category: Category::LogicError,
             id: Some("abc123def4567890".into()),
+            quote: None,
         };
         let md = ReportFormatter::new().format_findings(std::slice::from_ref(&f));
         assert!(
@@ -4319,5 +4333,43 @@ mod tests {
             cause_label(ExtractionFailureCause::MalformedObject),
             "malformed object"
         );
+    }
+
+    /// R-23 (S-MS4-15, K13): the markdown report does not show `quote` in 5.0.0 —
+    /// a run with quotes renders the same text as one without them. PASSES IN RED BY
+    /// DESIGN (declared): `format_findings` never read the field; its red is the
+    /// Step 6 mutation that prints it.
+    #[test]
+    fn the_markdown_report_is_the_same_with_and_without_quotes() {
+        let m = make_agent(
+            AgentName::Melchior,
+            Verdict::Approve,
+            0.9,
+            "Good",
+            "Solid",
+            "Merge",
+        );
+        let agents = vec![m.clone()];
+        let mut consensus = make_consensus("GO (1-0)", Verdict::Approve, 0.9, 1.0, &[&m]);
+        let finding = DedupFinding {
+            severity: Severity::Warning,
+            title: "Test finding".to_string(),
+            detail: "Detail here".to_string(),
+            sources: vec![AgentName::Melchior],
+            file: Some("src/x.rs".to_string()),
+            line: Some(42),
+            category: Category::Other,
+            id: Some("0123456789abcdef".to_string()),
+            quote: None,
+        };
+        consensus.findings = vec![finding.clone()];
+        let without = ReportFormatter::new().format_report(&agents, &consensus);
+        consensus.findings = vec![DedupFinding {
+            quote: Some("    let unique_quote_marker = 1;".to_string()),
+            ..finding
+        }];
+        let with = ReportFormatter::new().format_report(&agents, &consensus);
+        assert_eq!(with, without);
+        assert!(!with.contains("unique_quote_marker"));
     }
 }

@@ -111,6 +111,9 @@ pub struct DedupFinding {
     /// Stable id; `Some` only for located findings (file + line present).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The quoted line, taken from the same finding as `detail`.
+    #[serde(default, deserialize_with = "crate::finding_id::de_opt_quote")]
+    pub quote: Option<String>,
 }
 
 /// A dissenting agent's summary and reasoning.
@@ -475,6 +478,8 @@ impl ConsensusEngine {
             category: Category,
             /// Stable id (Some for located, None for title-keyed).
             id: Option<String>,
+            /// Quote of the finding that supplies `detail`.
+            quote: Option<String>,
         }
 
         // Intentional O(m²) — preserves insertion order without adding indexmap.
@@ -517,6 +522,7 @@ impl ConsensusEngine {
                             line: finding.line,
                             category: finding.category,
                             id,
+                            quote: None,
                         },
                     ));
                 }
@@ -534,6 +540,7 @@ impl ConsensusEngine {
                 line: state.line,
                 category: state.category,
                 id: state.id,
+                quote: state.quote,
             })
             .collect();
 
@@ -1919,5 +1926,154 @@ mod tests {
             }
             other => panic!("expected InsufficientAgents, got {other:?}"),
         }
+    }
+
+    /// A finding located at `src/x.rs:42` (so it dedups by id), with an optional quote.
+    fn located(severity: Severity, title: &str, detail: &str, quote: Option<&str>) -> Finding {
+        let mut f = Finding::new(severity, title, detail).with_location("src/x.rs", 42);
+        f.quote = quote.map(str::to_string);
+        f
+    }
+
+    /// Runs the engine over Melchior, Balthasar and Caspar carrying these findings.
+    fn dedup_of(m: Vec<Finding>, b: Vec<Finding>, c: Vec<Finding>) -> Vec<DedupFinding> {
+        let mut outs = [
+            make_output(AgentName::Melchior, Verdict::Approve, 0.9),
+            make_output(AgentName::Balthasar, Verdict::Approve, 0.9),
+            make_output(AgentName::Caspar, Verdict::Approve, 0.9),
+        ];
+        outs[0].findings = m;
+        outs[1].findings = b;
+        outs[2].findings = c;
+        engine(ConsensusConfig::default())
+            .determine(&outs)
+            .unwrap()
+            .findings
+    }
+
+    /// R-23 (S-MS4-10): findings that differ only in `quote` share their id and
+    /// consolidate exactly as in 4.2.0; the group's quote is the one of the finding
+    /// whose `detail` it carries.
+    #[test]
+    fn findings_that_differ_only_in_quote_consolidate_as_in_4_2_0() {
+        let quoted = dedup_of(
+            vec![located(
+                Severity::Warning,
+                "Issue",
+                "detail_m",
+                Some("    let a = 1;"),
+            )],
+            vec![located(
+                Severity::Warning,
+                "Issue",
+                "detail_b",
+                Some("    let b = 2;"),
+            )],
+            vec![],
+        );
+        let plain = dedup_of(
+            vec![located(Severity::Warning, "Issue", "detail_m", None)],
+            vec![located(Severity::Warning, "Issue", "detail_b", None)],
+            vec![],
+        );
+        assert_eq!(quoted.len(), 1, "{quoted:?}");
+        let mut without_quote = quoted[0].clone();
+        without_quote.quote = None;
+        assert_eq!(without_quote, plain[0]);
+        assert_eq!(quoted[0].detail, "detail_m");
+        assert_eq!(quoted[0].quote.as_deref(), Some("    let a = 1;"));
+        assert_eq!(plain[0].quote, None);
+    }
+
+    /// R-23 (S-MS4-14, K12): one agent, two findings in the same group with the
+    /// same severity — the group keeps the FIRST finding's quote, the same one whose
+    /// detail it keeps.
+    #[test]
+    fn one_agent_two_findings_in_one_group_keep_the_first_quote_with_the_first_detail() {
+        let groups = dedup_of(
+            vec![
+                located(Severity::Warning, "Issue", "first", Some("    first();")),
+                located(
+                    Severity::Warning,
+                    "Issue again",
+                    "second",
+                    Some("    second();"),
+                ),
+            ],
+            vec![],
+            vec![],
+        );
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].detail, "first");
+        assert_eq!(groups[0].quote.as_deref(), Some("    first();"));
+        assert_eq!(groups[0].sources, vec![AgentName::Melchior]);
+    }
+
+    /// R-23 (K12): a strictly higher severity brings its own detail AND its own
+    /// quote — even when it has none. The quote follows the detail, never "the
+    /// first one present".
+    #[test]
+    fn a_higher_severity_finding_brings_its_own_quote_even_when_it_has_none() {
+        let groups = dedup_of(
+            vec![located(
+                Severity::Warning,
+                "Issue",
+                "low",
+                Some("    low();"),
+            )],
+            vec![located(Severity::Critical, "Issue", "high", None)],
+            vec![],
+        );
+        assert_eq!(
+            (groups[0].detail.as_str(), groups[0].quote.as_deref()),
+            ("high", None)
+        );
+        let groups = dedup_of(
+            vec![located(Severity::Warning, "Issue", "low", None)],
+            vec![located(
+                Severity::Critical,
+                "Issue",
+                "high",
+                Some("    high();"),
+            )],
+            vec![],
+        );
+        assert_eq!(
+            (groups[0].detail.as_str(), groups[0].quote.as_deref()),
+            ("high", Some("    high();"))
+        );
+    }
+
+    /// R-23 (K18): an unlocated (title-keyed) finding keeps its quote too.
+    #[test]
+    fn an_unlocated_finding_keeps_its_quote() {
+        let mut f = Finding::new(Severity::Info, "Loose", "d");
+        f.quote = Some("let x = 1;".to_string());
+        let groups = dedup_of(vec![f], vec![], vec![]);
+        assert_eq!(groups[0].id, None);
+        assert_eq!(groups[0].quote.as_deref(), Some("let x = 1;"));
+    }
+
+    /// R-23 (S-MS4-11): a consolidated finding without a quote serializes without
+    /// the key; with one, the key carries it.
+    #[test]
+    fn a_dedup_finding_without_a_quote_serializes_without_the_key() {
+        let plain = dedup_of(
+            vec![located(Severity::Info, "I", "d", None)],
+            vec![],
+            vec![],
+        );
+        let j = serde_json::to_value(&plain[0]).unwrap();
+        assert!(j.as_object().unwrap().get("quote").is_none(), "{j}");
+        let quoted = dedup_of(
+            vec![located(Severity::Info, "I", "d", Some("let x = 1;"))],
+            vec![],
+            vec![],
+        );
+        let j = serde_json::to_value(&quoted[0]).unwrap();
+        assert_eq!(
+            j["quote"],
+            serde_json::Value::String("let x = 1;".to_string())
+        );
     }
 }

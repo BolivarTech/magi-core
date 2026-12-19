@@ -5145,6 +5145,60 @@ mod tests {
         assert_eq!(near.cause, far.cause, "distance must not change the cause");
     }
 
+    /// A delimited one-finding verdict whose finding carries `quote_json` (a JSON value).
+    fn verdict_block_with_quote(quote_json: &str) -> String {
+        format!(
+            "{open}\n{{\"agent\": \"caspar\", \"verdict\": \"conditional\", \"confidence\": 0.8, \
+             \"summary\": \"s\", \"reasoning\": \"r\", \"findings\": [{{\"severity\": \"warning\", \
+             \"title\": \"t\", \"detail\": \"d\", \"file\": \"src/x.rs\", \"line\": 3, \
+             \"category\": \"logic-error\", \"quote\": {quote_json}}}], \"recommendation\": \"x\"}}\n{close}",
+            open = crate::verdict_markers::VERDICT_OPEN,
+            close = crate::verdict_markers::VERDICT_CLOSE,
+        )
+    }
+
+    /// R-23 (S-MS4-13, K11): the validator cleans titles, never the quote — it
+    /// arrives byte for byte, tab, indentation and trailing spaces included.
+    #[test]
+    fn a_quote_survives_parse_and_validation_byte_for_byte() {
+        let out = parse_and_validate(
+            &verdict_block_with_quote(r#""\t  let x = 1;  ""#),
+            &Validator::new(),
+        )
+        .unwrap();
+        assert_eq!(out.findings[0].quote.as_deref(), Some("\t  let x = 1;  "));
+    }
+
+    /// R-23 (S-MS4-09): an unusable quote costs the quote, never the seat — no retry
+    /// cause, no rejected verdict.
+    #[test]
+    fn a_bad_quote_never_costs_the_seat() {
+        let over_cap = format!("\"{}\"", "x".repeat(501));
+        for bad in [r#""a\nb""#, "42", "null", r#""""#, over_cap.as_str()] {
+            let out = parse_and_validate(&verdict_block_with_quote(bad), &Validator::new())
+                .unwrap_or_else(|e| panic!("{bad}: {e:?}"));
+            assert_eq!(out.findings[0].quote, None, "{bad}");
+            assert_eq!(out.findings[0].line, Some(3), "{bad}");
+        }
+    }
+
+    /// R-23: quoting a marker string does not open or close a block — a JSON string
+    /// cannot hold a raw line break and a marker must be alone on its line.
+    #[test]
+    fn a_quote_that_spells_a_marker_neither_opens_nor_closes_a_block() {
+        for spelled in [
+            crate::verdict_markers::VERDICT_CLOSE,
+            crate::verdict_markers::VERDICT_OPEN,
+        ] {
+            let out = parse_and_validate(
+                &verdict_block_with_quote(&format!("\"{spelled}\"")),
+                &Validator::new(),
+            )
+            .unwrap_or_else(|e| panic!("{spelled}: {e:?}"));
+            assert_eq!(out.findings[0].quote.as_deref(), Some(spelled));
+        }
+    }
+
     /// CLOSED (was: a thinking model restating its schema getting DROPPED — variant 4 of
     /// 4, and the direct Ollama/Jetson win).
     ///

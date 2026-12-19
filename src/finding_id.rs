@@ -92,6 +92,18 @@ where
     })
 }
 
+/// Longest `Finding::quote` kept, in Unicode scalar values (`.chars().count()`).
+pub(crate) const MAX_QUOTE_CHARS: usize = 500;
+
+/// Fail-soft deserializer for `Finding::quote` and `DedupFinding::quote`.
+pub(crate) fn de_opt_quote<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let _ = (serde_json::Value::deserialize(d)?, MAX_QUOTE_CHARS);
+    Ok(None)
+}
+
 /// Fail-soft deserializer for `Finding::category`: JSON string → normalized; else `Other`.
 pub(crate) fn de_category<'de, D>(d: D) -> Result<Category, D::Error>
 where

@@ -263,6 +263,9 @@ pub struct Finding {
     /// Finding category; `Other` when absent/unknown. Fail-soft + normalized.
     #[serde(default, deserialize_with = "crate::finding_id::de_category")]
     pub category: Category,
+    /// The single line of code this finding objects to, as the agent reported it.
+    #[serde(default, deserialize_with = "crate::finding_id::de_opt_quote")]
+    pub quote: Option<String>,
 }
 
 impl Finding {
@@ -292,6 +295,7 @@ impl Finding {
             file: None,
             line: None,
             category: Category::Other,
+            quote: None,
         }
     }
 
@@ -412,6 +416,7 @@ impl AgentOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::collections::BTreeMap;
 
     /// The guard that decides whether a prompt is a "fabrication template" asks whether
@@ -999,5 +1004,97 @@ mod tests {
         assert_eq!(f.file, None);
         assert_eq!(f.line, None);
         assert_eq!(f.category, Category::Other);
+    }
+
+    /// R-23 (S-MS4-09, S-MS4-13): `quote` keeps a valid one-line string byte for
+    /// byte and drops anything else to `None`, never failing the finding.
+    #[test]
+    fn finding_quote_is_kept_verbatim_or_dropped_fail_soft() {
+        let at_cap = "x".repeat(500);
+        let over_cap = "x".repeat(501);
+        let wide_at_cap = "\u{e9}".repeat(500); // 1000 bytes, 500 chars: kept
+        let wide_over_cap = "\u{e9}".repeat(501);
+        let cases: Vec<(serde_json::Value, Option<&str>)> = vec![
+            (json!("    let x = 1;"), Some("    let x = 1;")),
+            (json!("\t  let x = 1;  "), Some("\t  let x = 1;  ")),
+            (json!("   "), Some("   ")),
+            (json!("\u{200b}let x = 1;"), Some("\u{200b}let x = 1;")),
+            (
+                json!("let s = \"</MAGI_VERDICT>\";"),
+                Some("let s = \"</MAGI_VERDICT>\";"),
+            ),
+            (json!(at_cap.as_str()), Some(at_cap.as_str())),
+            (json!(wide_at_cap.as_str()), Some(wide_at_cap.as_str())),
+            (json!(over_cap.as_str()), None),
+            (json!(wide_over_cap.as_str()), None),
+            (json!(""), None),
+            (json!("let a = 1;\nlet b = 2;"), None),
+            (json!("let a = 1;\r"), None),
+            (json!(null), None),
+            (json!(42), None),
+            (json!(true), None),
+            (json!(["let x = 1;"]), None),
+            (json!({"line": "let x = 1;"}), None),
+        ];
+        for (quote, expected) in cases {
+            let j = json!({
+                "severity": "info", "title": "t", "detail": "d",
+                "file": "src/x.rs", "line": 3, "quote": quote,
+            });
+            let f: Finding = serde_json::from_value(j.clone()).expect("never errors (fail-soft)");
+            assert_eq!(f.quote.as_deref(), expected, "input: {j}");
+            assert_eq!(
+                f.line,
+                Some(3),
+                "quote must not disturb the other fields: {j}"
+            );
+        }
+        assert_eq!(crate::finding_id::MAX_QUOTE_CHARS, 500);
+    }
+
+    /// R-23 (K18): the quote is fail-soft PER FIELD — kept without `file`/`line`,
+    /// and an absent key is `None`.
+    #[test]
+    fn finding_quote_is_independent_of_the_location_fields() {
+        let f: Finding = serde_json::from_value(json!({
+            "severity": "info", "title": "t", "detail": "d", "quote": "let x = 1;",
+        }))
+        .unwrap();
+        assert_eq!(f.quote.as_deref(), Some("let x = 1;"));
+        assert_eq!((f.file, f.line), (None, None));
+        let f: Finding =
+            serde_json::from_str(r#"{"severity":"warning","title":"t","detail":"d"}"#).unwrap();
+        assert_eq!(f.quote, None);
+    }
+
+    /// R-23 (S-MS4-11): without a quote a finding serializes byte for byte as in
+    /// 4.2.0 — the key is absent, not `null` — and a quote round-trips.
+    #[test]
+    fn a_finding_without_a_quote_serializes_exactly_as_in_4_2_0() {
+        assert_eq!(
+            serde_json::to_string(&Finding::new(Severity::Info, "t", "d")).unwrap(),
+            r#"{"severity":"info","title":"t","detail":"d","file":null,"line":null,"category":"other"}"#
+        );
+        let mut quoted = Finding::new(Severity::Info, "t", "d").with_location("src/x.rs", 3);
+        quoted.quote = Some("  let x = 1;".to_string());
+        let j = serde_json::to_value(&quoted).unwrap();
+        assert_eq!(j["quote"], json!("  let x = 1;"));
+        let back: Finding = serde_json::from_value(j).unwrap();
+        assert_eq!(back, quoted);
+    }
+
+    /// R-23, migration note: `quote` takes part in the derived `Eq`/`Hash`, so two
+    /// findings that differ only in it are different values (PM-S-22). PASSES IN RED
+    /// BY DESIGN (declared): the stub field already joins the derive; its red is the
+    /// Step 6 mutation that excludes it.
+    #[test]
+    fn two_findings_that_differ_only_in_quote_are_not_equal() {
+        use std::collections::HashSet;
+        let a = Finding::new(Severity::Info, "t", "d").with_location("src/x.rs", 3);
+        let mut b = a.clone();
+        b.quote = Some("let x = 1;".to_string());
+        assert_ne!(a, b);
+        let set: HashSet<Finding> = [a, b].into_iter().collect();
+        assert_eq!(set.len(), 2);
     }
 }
