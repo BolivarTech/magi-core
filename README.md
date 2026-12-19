@@ -152,10 +152,6 @@ let magi = Magi::builder(provider)
 # }
 ```
 
-> **Migrating from v0.2:** `with_custom_prompt(agent, mode, prompt)` is
-> deprecated. Use `with_custom_prompt_for_mode` (per-mode) or
-> `with_custom_prompt_all_modes` (mode-agnostic).
-
 ### The Output Contract
 
 *(3.0+)* An agent's verdict is read **only** from between two marker lines, each alone on

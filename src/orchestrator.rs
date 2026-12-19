@@ -844,21 +844,6 @@ impl MagiBuilder {
         self
     }
 
-    /// Sets a custom system prompt for a specific agent and mode.
-    ///
-    /// # Deprecated
-    ///
-    /// Use [`with_custom_prompt_for_mode`](Self::with_custom_prompt_for_mode) instead.
-    ///
-    /// # Parameters
-    /// - `agent`: Which agent to override.
-    /// - `mode`: The analysis mode.
-    /// - `prompt`: The custom system prompt.
-    #[deprecated(since = "0.3.0", note = "use `with_custom_prompt_for_mode`")]
-    pub fn with_custom_prompt(self, agent: AgentName, mode: Mode, prompt: String) -> Self {
-        self.with_custom_prompt_for_mode(agent, mode, prompt)
-    }
-
     /// Sets a directory from which to load custom prompt files.
     ///
     /// # Parameters

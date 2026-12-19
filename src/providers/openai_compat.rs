@@ -19,8 +19,8 @@ use crate::error::{
     ProviderError, ResponseContractCause, STATUS_BAD_REQUEST, STATUS_FORBIDDEN, STATUS_UNAUTHORIZED,
 };
 use crate::provider::{
-    Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, EndpointId,
-    FinishReason, ReasoningControl, ReasoningState,
+    Completion, CompletionConfig, CompletionTelemetry, EndpointId, FinishReason, ReasoningControl,
+    ReasoningState,
 };
 use crate::providers::provider_url::{HttpClient, ProviderUrl, build_client};
 use serde::{Deserialize, Serialize};
@@ -530,71 +530,14 @@ impl fmt::Debug for OpenAiCompatibleProvider {
 }
 
 impl OpenAiCompatibleProvider {
-    /// Creates a provider for any OpenAI-compatible endpoint. `base_url` is
-    /// validated eagerly (`reqwest::Url`, scheme restricted to http/https) and
-    /// normalized (trailing `/` stripped); an invalid URL or scheme returns
-    /// `ProviderError::Network`. `api_key = None` omits the `Authorization`
-    /// header (e.g., Ollama).
-    ///
-    /// Speaks [`Dialect::MaxTokens`], the default up to `4.2.0`. Deprecated in favour of
-    /// [`Self::with_dialect`], which states the dialect and the timeout explicitly;
-    /// it keeps working until the next major release removes it.
-    //
-    // `new` keeps delegating to `with_timeout` once both are deprecated, and the `allow` is
-    // a declaration rather than a silence: the two constructors are removed TOGETHER in the
-    // next major, so this deprecated call is not debt that outlives anything -- it is the
-    // shared lifetime of a pair already scheduled to go. Without it the crate would warn at
-    // itself, and the gate's `-D warnings` makes that an error.
-    #[allow(deprecated)]
-    #[deprecated(
-        since = "4.1.0",
-        note = "still works and speaks the `max_tokens` dialect, but is removed in the next \
-                major release; use `with_dialect(base_url, model, api_key, \
-                Dialect::MaxTokens, DEFAULT_CLIENT_TIMEOUT)` instead"
-    )]
-    pub fn new(
-        base_url: impl Into<String>,
-        model: impl Into<String>,
-        api_key: Option<String>,
-    ) -> Result<Self, ProviderError> {
-        Self::with_timeout(base_url, model, api_key, DEFAULT_CLIENT_TIMEOUT)
-    }
-
-    /// Same as [`Self::new`] with an explicit **total** request timeout.
-    ///
-    /// The timeout covers the entire request, from send to the last body byte
-    /// ([`reqwest::ClientBuilder::timeout`]) — this is what makes
-    /// `ProviderError::Timeout` reachable against a model that hangs while
-    /// generating. Pass `Duration::MAX` for "no timeout" (dangerous: a hung
-    /// model would hang forever).
-    ///
-    /// Speaks [`Dialect::MaxTokens`], like [`Self::new`]. Deprecated in
-    /// favour of [`Self::with_dialect`], which takes the same timeout plus the dialect; it
-    /// keeps working until the next major release removes it.
-    #[deprecated(
-        since = "4.1.0",
-        note = "still works and speaks the `max_tokens` dialect, but is removed in the next \
-                major release; use `with_dialect(base_url, model, api_key, \
-                Dialect::MaxTokens, timeout)` instead"
-    )]
-    pub fn with_timeout(
-        base_url: impl Into<String>,
-        model: impl Into<String>,
-        api_key: Option<String>,
-        timeout: Duration,
-    ) -> Result<Self, ProviderError> {
-        Self::with_dialect(base_url, model, api_key, Dialect::MaxTokens, timeout)
-    }
-
     /// Creates a provider that speaks the given request [`Dialect`], with an explicit
     /// **total** request timeout.
     ///
     /// This is the one constructor that states every choice: which field carries the
-    /// generation cap and how long a request may take. The deprecated [`Self::new`] and
-    /// [`Self::with_timeout`] are the same call with `Dialect::MaxTokens` passed explicitly —
-    /// not `Dialect::default()` — so their promise to keep speaking that dialect held by
-    /// construction when the type's default moved to `max_completion_tokens`; `new` also fills in
-    /// [`DEFAULT_CLIENT_TIMEOUT`].
+    /// generation cap and how long a request may take. Pass `Dialect::MaxTokens`, not
+    /// `Dialect::default()`, to keep speaking the classic field, and
+    /// [`DEFAULT_CLIENT_TIMEOUT`](crate::provider::DEFAULT_CLIENT_TIMEOUT) to keep the default
+    /// timeout.
     ///
     /// # Parameters
     /// - `base_url`: validated eagerly (scheme restricted to http/https) and normalized
@@ -607,7 +550,7 @@ impl OpenAiCompatibleProvider {
     ///   dated measurements and the servers that are not measured.
     /// - `timeout`: the **total** request timeout, covering the whole exchange from send
     ///   to the last body byte ([`reqwest::ClientBuilder::timeout`]); pass
-    ///   [`DEFAULT_CLIENT_TIMEOUT`] to keep the default.
+    ///   [`DEFAULT_CLIENT_TIMEOUT`](crate::provider::DEFAULT_CLIENT_TIMEOUT) to keep the default.
     ///
     /// # Errors
     /// [`ProviderError::Network`] on an invalid URL or scheme, or if the HTTP client cannot
@@ -973,6 +916,7 @@ impl LlmProvider for OpenAiCompatibleProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::DEFAULT_CLIENT_TIMEOUT;
 
     const OPENAI_CONTEXT_BODY: &str = r#"{"error":{"message":"This model's maximum context length is 128000 tokens.","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}"#;
 

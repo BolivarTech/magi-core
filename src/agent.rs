@@ -372,52 +372,6 @@ impl AgentFactory {
             .collect()
     }
 
-    /// Creates exactly three agents for the given mode.
-    ///
-    /// Returns agents in fixed order: `[Melchior, Balthasar, Caspar]`.
-    /// Each agent uses its specific provider override or the default provider,
-    /// and its custom prompt override or the compiled-in default prompt.
-    ///
-    /// # Parameters
-    /// - `mode`: The analysis mode for all three agents.
-    ///
-    /// # Deprecation
-    /// Use `AgentFactory::create_agents_with_prompts` or
-    /// [`crate::orchestrator::MagiBuilder::build`] instead. Those paths
-    /// respect the v0.3 overrides map set via
-    /// `with_custom_prompt_for_mode` / `with_custom_prompt_all_modes`.
-    /// This method falls back to embedded defaults only (ignores
-    /// orchestrator-level overrides). It was marked for removal in v0.4.0, which shipped in May
-    /// 2026 with this method still here; three majors later it is still here, so treat the
-    /// deprecation as the warning and not as a scheduled date. Removing it needs its own cycle.
-    #[deprecated(
-        since = "0.3.0",
-        note = "create_agents does NOT apply overrides set via \
-                MagiBuilder::with_custom_prompt_for_mode / with_custom_prompt_all_modes. \
-                If you need overrides, call create_agents_with_prompts(mode, &overrides) directly, \
-                or (preferred) use MagiBuilder::build() which wires overrides automatically."
-    )]
-    pub fn create_agents(&self, mode: Mode) -> Vec<Agent> {
-        let names = [AgentName::Melchior, AgentName::Balthasar, AgentName::Caspar];
-
-        names
-            .iter()
-            .map(|&name| {
-                let provider = self
-                    .agent_providers
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or_else(|| self.default_provider.clone());
-
-                if let Some(prompt) = self.custom_prompts.get(&(name, mode)) {
-                    Agent::with_custom_prompt(name, provider, prompt.clone())
-                } else {
-                    Agent::new(name, provider)
-                }
-            })
-            .collect()
-    }
-
     /// Returns a reference to the filesystem-loaded custom prompts map.
     ///
     /// Keys are `(AgentName, Mode)` pairs; values are prompt strings loaded

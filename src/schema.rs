@@ -2,37 +2,9 @@
 // Version: 4.1.0
 // Date: 2026-09-12
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
-use std::sync::LazyLock;
-
-/// Zero-width Unicode character pattern (category Cf) shared across modules.
-///
-/// Matches soft hyphens, Arabic markers, zero-width spaces, directional marks,
-/// byte order marks, and other invisible formatting characters. **Nothing in this crate uses
-/// it** — see the deprecation note below. Prefer [`crate::validate::clean_title`].
-///
-/// # Deprecation
-///
-/// This constant is retained for external consumers that depend on it. Internal
-/// code uses [`crate::validate::clean_title`] which applies a different (updated)
-/// character set aligned with the upstream Python implementation.
-#[deprecated(
-    since = "0.2.0",
-    note = "use `magi_core::validate::clean_title` for current behavior; \
-            `ZERO_WIDTH_PATTERN` covers a different character set and is retained \
-            for legacy callers only"
-)]
-pub static ZERO_WIDTH_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        "[\u{00AD}\u{0600}-\u{0605}\u{061C}\u{06DD}\u{070F}\u{08E2}\u{180E}\
-         \u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{206F}\
-         \u{FEFF}\u{FFF9}-\u{FFFB}]",
-    )
-    .expect("zero-width regex is valid")
-});
 
 /// An agent's judgment on the analyzed content.
 ///
@@ -347,24 +319,6 @@ impl Finding {
     pub fn with_category(mut self, category: Category) -> Self {
         self.category = category;
         self
-    }
-
-    /// Returns the title after applying the full [`crate::validate::clean_title`] pipeline.
-    ///
-    /// Replaces control whitespace with spaces, removes invisible characters and Unicode
-    /// separators, and trims leading/trailing whitespace.
-    ///
-    /// # Deprecation
-    ///
-    /// Prefer calling [`crate::validate::clean_title`] directly, which applies the same
-    /// pipeline and is the authoritative implementation.
-    #[deprecated(
-        since = "0.2.0",
-        note = "use `magi_core::validate::clean_title` (applies full cleanup pipeline, \
-                not just zero-width strip)"
-    )]
-    pub fn stripped_title(&self) -> String {
-        crate::validate::clean_title(&self.title)
     }
 }
 
