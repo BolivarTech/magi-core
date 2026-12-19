@@ -72,6 +72,26 @@ const TEMP_FILE_PREFIX: &str = "magi-core-system-prompt";
 #[cfg(test)]
 const ORPHAN_TEMP_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
+/// Unix permission bits of the temp file: read and write for its owner only.
+#[cfg(all(test, unix))]
+const OWNER_READ_WRITE_MODE: u32 = 0o600;
+
+/// `CreateFileW` flag: the OS deletes the file when its last handle closes.
+#[cfg(all(test, windows))]
+const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+/// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`.
+#[cfg(all(test, windows))]
+const WINDOWS_SHARE_ALL: u32 = 0x0000_0007;
+
+/// Per-process counter that keeps two temp file names apart.
+#[cfg(test)]
+static TEMP_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The monotonic instant at which this process created its first temp file.
+#[cfg(test)]
+static TEMP_FILE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 /// A private temp file holding the CLI system prompt.
 #[cfg(test)]
 struct TempFile {
@@ -89,9 +109,44 @@ impl TempFile {
         Self::create_in(&std::env::temp_dir(), contents)
     }
 
-    /// Creates the file in `dir`.
-    fn create_in(_dir: &std::path::Path, _contents: &str) -> std::io::Result<TempFile> {
-        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    /// Creates the file in `dir`, after sweeping the orphans of that directory.
+    fn create_in(dir: &std::path::Path, contents: &str) -> std::io::Result<TempFile> {
+        use std::io::Write;
+
+        let process_age = TEMP_FILE_EPOCH
+            .get_or_init(std::time::Instant::now)
+            .elapsed();
+        sweep_orphans(
+            dir,
+            std::time::SystemTime::now(),
+            ORPHAN_TEMP_FILE_AGE,
+            process_age,
+        );
+        let seq = TEMP_FILE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = dir.join(format!(
+            "{TEMP_FILE_PREFIX}-{}-{seq}-{nanos}.txt",
+            std::process::id()
+        ));
+        let file = open_new(&path)?;
+        // The struct exists before the write, so a failed write still removes the file.
+        #[cfg(windows)]
+        let temp = TempFile {
+            path,
+            _delete_on_close: file,
+        };
+        #[cfg(windows)]
+        let mut writer = &temp._delete_on_close;
+        #[cfg(not(windows))]
+        let temp = TempFile { path };
+        #[cfg(not(windows))]
+        let mut writer = file;
+        writer.write_all(contents.as_bytes())?;
+        writer.flush()?;
+        Ok(temp)
     }
 
     /// The path of the file.
@@ -100,20 +155,102 @@ impl TempFile {
     }
 }
 
-/// Opens a brand-new file at `path`.
 #[cfg(test)]
-fn open_new(_path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(
+                path = %self.path.display(),
+                error = %e,
+                "could not remove the system prompt temp file"
+            ),
+        }
+    }
+}
+
+/// Opens a brand-new file at `path` for writing; refuses a path that already exists.
+#[cfg(test)]
+fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(OWNER_READ_WRITE_MODE);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .share_mode(WINDOWS_SHARE_ALL)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+    }
+    options.open(path)
 }
 
 /// Removes stale orphan temp files from `dir`.
 #[cfg(test)]
 fn sweep_orphans(
-    _dir: &std::path::Path,
-    _now: std::time::SystemTime,
-    _max_age: std::time::Duration,
-    _process_age: std::time::Duration,
+    dir: &std::path::Path,
+    now: std::time::SystemTime,
+    max_age: std::time::Duration,
+    process_age: std::time::Duration,
 ) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(
+                dir = %dir.display(),
+                error = %e,
+                "could not list the temp directory to sweep orphan prompt files"
+            );
+            return;
+        }
+    };
+    let prefix = format!("{TEMP_FILE_PREFIX}-");
+    let own_prefix = format!("{TEMP_FILE_PREFIX}-{}-", std::process::id());
+    let exempt_own = process_age < max_age;
+    let mut failed = 0usize;
+    let mut first_failure: Option<(std::path::PathBuf, std::io::Error)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(&prefix) || (exempt_own && name.starts_with(&own_prefix)) {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age <= max_age {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                failed += 1;
+                if first_failure.is_none() {
+                    first_failure = Some((path, e));
+                }
+            }
+        }
+    }
+    if let Some((path, error)) = first_failure {
+        tracing::warn!(
+            count = failed,
+            first = %path.display(),
+            error = %error,
+            "could not remove orphan system prompt temp files"
+        );
+    }
 }
 
 impl ClaudeCliProvider {
