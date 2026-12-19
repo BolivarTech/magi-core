@@ -39,7 +39,10 @@ pub struct ConsensusConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ConsensusResult {
-    /// Classification label (e.g., "STRONG GO", "GO WITH CAVEATS").
+    /// Classification label (e.g. `STRONG GO`, `GO WITH CAVEATS (2-1)`, `HOLD (2-1)`). In every
+    /// `(a-b)` the first number is always the count of agents on the emitted verdict's side
+    /// ([`consensus_verdict`](Self::consensus_verdict)); for `HOLD` that side is `Reject`, and
+    /// it can be `0` at the epsilon boundary.
     pub consensus: String,
     /// Final verdict enum.
     pub consensus_verdict: Verdict,

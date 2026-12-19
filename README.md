@@ -464,6 +464,7 @@ before a header was an accepted limitation through 2.1.0; 2.2.0 closes it.)
 | > 0   | No conditionals       | **GO (N-M)**                 |
 | 0     | Tie                   | **HOLD -- TIE**              |
 | < 0   | Mixed                 | **HOLD (N-M)**               |
+| = ε   | Epsilon boundary      | **HOLD (N-M)**, e.g. **HOLD (0-2)** |
 | -1.0  | Unanimous reject      | **STRONG NO-GO**             |
 
 `(N-M)` is the effective split, and **the order flips with the verdict**: the `GO`
@@ -471,6 +472,13 @@ labels print (go side, no side) while `HOLD` prints (no side, go side), so `HOLD
 means two rejects. Approves and conditionals count on the "go" side, rejects on the
 "no" side. In degraded mode (2/3 agents), STRONG labels are
 capped to their regular counterparts.
+
+In every `(N-M)` the first number counts the agents on the emitted verdict's side; for `HOLD`
+that is the reject side. Only at the epsilon boundary can a `HOLD` carry a positive score. A score
+exactly equal to `epsilon` falls through to `HOLD (N-M)`, while a positive score below `epsilon` is a
+`HOLD -- TIE`. The default `epsilon` (1e-9) never gets there: with weights 1 / 0.5 / -1 over one to
+three agents, the smallest positive score is 1/6. It takes a configured `epsilon`, and `0.5` with two
+`Conditional` agents gives `HOLD (0-2)`.
 
 ## Implementing a Custom Provider
 

@@ -328,7 +328,8 @@ pub struct InputSize {
 pub struct MagiReport {
     /// The successful agent outputs used in analysis.
     pub agents: Vec<AgentOutput>,
-    /// The computed consensus result.
+    /// The computed consensus result. Read its label through
+    /// [`ConsensusResult::consensus`], which states the `(a-b)` order.
     pub consensus: ConsensusResult,
     /// The ASCII banner string.
     pub banner: String,
