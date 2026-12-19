@@ -3135,8 +3135,10 @@ mod tests {
 
     #[test]
     fn rotation_kind_serializes_to_snake_case_for_every_variant() {
-        // Pins the wire form of ALL EIGHT variants — including the three that
-        // predate the typed per-cause variants — as exact strings. This is what guarantees a
+        // Pins the wire form of EVERY variant — including the three that predate
+        // the typed per-cause variants — as exact strings. The array is local, so a new
+        // variant must be added here by hand; the length check below ties it to the
+        // exhaustive list in `each_cause_has_its_own_variant_instead_of_riding_a_detail_prefix`. This is what guarantees a
         // future `rename_all` change cannot silently alter an existing variant's
         // serialized form: `lowercase` and `snake_case` agree on
         // Transport/Schema/Timeout (single words) and diverge only on the
@@ -3154,7 +3156,9 @@ mod tests {
                 RotationKind::ContextLengthExceeded,
                 "\"context_length_exceeded\"",
             ),
+            (RotationKind::InvalidConfig, "\"invalid_config\""),
         ];
+        assert_eq!(cases.len(), 10, "one row per RotationKind variant");
         for (kind, expected) in cases {
             assert_eq!(serde_json::to_string(&kind).unwrap(), expected);
         }
@@ -3168,14 +3172,15 @@ mod tests {
         // a catch-all — and a catch-all is exactly where a future mage-local cause
         // gets silently counted as run-wide, which is the bug being fixed.
         //
-        // BOTH the five and the two, not just one direction: an accessor hardcoded
-        // to `true` (or `false`) for everything would pass a one-sided test.
+        // BOTH directions, not just one: an accessor hardcoded to `true` (or
+        // `false`) for everything would pass a one-sided test.
         for k in [
             RotationKind::OversizedResponse,
             RotationKind::ExternalFailure,
             RotationKind::EmptyCompletion,
             RotationKind::ResponseContract,
             RotationKind::Schema,
+            RotationKind::InvalidConfig,
         ] {
             assert!(k.is_mage_local());
         }
