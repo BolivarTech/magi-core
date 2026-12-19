@@ -407,11 +407,11 @@ rotation      (per-agent lineage rotation, RotationKind, pool eligibility snapsh
 prompts       (3 mode-agnostic prompts embedded via include_str!, lookup helper)
 prompts_md/   (the crate's own prompts, hash-pinned: melchior.md, balthasar.md, caspar.md)
 user_prompt   (private) — sanitization pipeline + nonce-delimited payload construction
-agent         (Agent struct — no Mode parameter as of v0.3; AgentFactory still takes one)
+agent         (private) — the per-seat Agent and AgentFactory that MagiBuilder drives
 orchestrator  (Magi, MagiBuilder — composes everything)
 prelude       (re-exports of the COMMON types — start here; a few, such as ExtractionFailure
                and DedupFinding, need their own module path)
-test_support  [feature: test-utils]        — RoutingMockProvider and friends, for downstream tests
+test_support  [feature: test-utils]        — RoutingMockProvider and friends, for downstream tests (outside SemVer, hidden from the docs)
 providers/
   claude          [feature: claude-api]      — HTTP via reqwest
   claude_cli      [feature: claude-cli]      — subprocess via tokio::process
