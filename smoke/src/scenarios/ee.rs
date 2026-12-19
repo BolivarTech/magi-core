@@ -582,14 +582,20 @@ mod tests {
             rows[0].state
         );
 
-        // Nothing reached the cap: nothing to read, said so.
+        // Nothing reached the cap: nothing to read, said so, and the skip carries the declared
+        // cause — no measured reasoner reaches the cap on this payload within the client
+        // timeout — so a reader of the receipt knows the skip is accepted, not a gap.
         let report = report_with(&BTreeMap::new(), &BTreeMap::new());
         let rows = s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(&RunContext {
             report: Some(&report),
             ..RunContext::blank(run)
         });
         assert!(
-            matches!(rows[0].state, ScenarioState::Skip(ref r) if r.contains("reached the cap")),
+            matches!(
+                rows[0].state,
+                ScenarioState::Skip(ref r) if r.contains("reached the cap")
+                    && r.contains("no measured reasoner reaches the cap within the client timeout")
+            ),
             "{:?}",
             rows[0].state
         );
