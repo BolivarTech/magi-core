@@ -185,6 +185,10 @@ both keys are present they must agree. An explicit `null` in either key counts a
 with `"emitted_side_summary": null` and no old key the report is rejected as missing the summary,
 and with the old key present the old value is used.
 
+The two cases the conversion decides itself, conflicting keys and neither key, fail with a
+message that names the field. `serde_json` adds a line and column to it, but they point at the end
+of the `consensus` object and not at a key.
+
 Reading the old key only helps `magi-core`'s own `Deserialize`. If you read the JSON by key name
 (`serde_json::Value`, a list of keys, `jq`), you now receive `emitted_side_summary` and have to
 change the name you look for; the old one no longer appears. The field carries text the agents

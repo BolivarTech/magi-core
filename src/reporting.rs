@@ -1857,31 +1857,26 @@ mod tests {
             recommendations.insert(a.agent, a.recommendation.clone());
         }
 
-        let majority_summary = agents
+        let emitted_side_summary = agents
             .iter()
             .filter(|a| a.effective_verdict() == verdict.effective())
             .map(|a| format!("{}: {}", a.agent.display_name(), a.summary))
             .collect::<Vec<_>>()
             .join(" | ");
 
-        // `majority_summary` is deprecated in favour of the rename in the next
-        // major; this helper builds the struct the formatter renders, so it
-        // keeps filling the field on purpose until then.
-        #[allow(deprecated)]
-        let result = ConsensusResult {
+        ConsensusResult {
             consensus: label.to_string(),
             consensus_verdict: verdict,
             confidence,
             score,
             agent_count: agents.len(),
             votes,
-            majority_summary,
+            emitted_side_summary,
             dissent: vec![],
             findings: vec![],
             conditions: vec![],
             recommendations,
-        };
-        result
+        }
     }
 
     // -- BDD Scenario 15: banner width --

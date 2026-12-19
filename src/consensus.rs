@@ -25,7 +25,7 @@ pub struct ConsensusConfig {
 ///
 /// The verdict comes from the weighted score, and every per-side field —
 /// [`confidence`](Self::confidence), [`dissent`](Self::dissent) and
-/// [`majority_summary`](Self::majority_summary) — is attributed against that
+/// [`emitted_side_summary`](Self::emitted_side_summary) — is attributed against that
 /// **emitted** verdict, never against the count of effective votes. The two can
 /// disagree: two `Conditional` votes and one `Reject` count 2-1 for approval
 /// yet score exactly zero, so the verdict is `Reject` and the two
@@ -36,7 +36,15 @@ pub struct ConsensusConfig {
 /// `#[non_exhaustive]`: an **output** type the crate may enrich with further
 /// telemetry. Reading fields still works; constructing it by struct-literal
 /// from another crate is no longer possible.
+///
+/// # Reading older reports
+///
+/// Reports written before 5.0.0 name the summary field `majority_summary`. Deserializing still
+/// accepts that key, and writing always uses `emitted_side_summary`. The reading goes through a
+/// private mirror of this struct, `ConsensusResultWire`, so a field added here has to be added
+/// there too; the test `a_full_report_round_trips_through_the_wire_shape` guards that.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "ConsensusResultWire")]
 #[non_exhaustive]
 pub struct ConsensusResult {
     /// Classification label (e.g. `STRONG GO`, `GO WITH CAVEATS (2-1)`, `HOLD (2-1)`). In every
@@ -58,19 +66,14 @@ pub struct ConsensusResult {
     /// ([`consensus_verdict`](Self::consensus_verdict)), one
     /// `Name: summary` entry per agent, separated by `" | "`.
     ///
-    /// Despite its name this is not the count majority's side. On a run of two
+    /// This is not the count majority's side. On a run of two
     /// `Conditional` votes and one `Reject` the emitted verdict is `Reject`, so
     /// this holds the one `Reject` summary and the two `Conditional` agents
-    /// appear in [`dissent`](Self::dissent) instead. The field is renamed to
-    /// `emitted_side_summary` in the next major; the deprecation is the
-    /// compile-time signal a minor release can give.
-    #[deprecated(
-        since = "4.1.0",
-        note = "holds the summaries of the EMITTED verdict's side \
-                (`consensus_verdict`), which is not always the count majority; it is \
-                renamed `emitted_side_summary` in the next major"
-    )]
-    pub majority_summary: String,
+    /// appear in [`dissent`](Self::dissent) instead.
+    ///
+    /// Reports written before 5.0.0 stored this under the key `majority_summary`; that key is
+    /// still read, and if both keys are present they must agree.
+    pub emitted_side_summary: String,
     /// Agents whose effective verdict differs from the **emitted** verdict
     /// ([`consensus_verdict`](Self::consensus_verdict)), in input order.
     ///
@@ -84,6 +87,92 @@ pub struct ConsensusResult {
     pub conditions: Vec<Condition>,
     /// Per-agent recommendations.
     pub recommendations: BTreeMap<AgentName, String>,
+}
+
+/// The shape `ConsensusResult` is read from.
+///
+/// Mirrors every field of [`ConsensusResult`] and carries the summary under both of its keys, so a
+/// report written before 5.0.0 (old key) and a current one (new key) load through the same path.
+/// Private and read-only: it derives `Deserialize` and nothing else, because writing always goes
+/// through `ConsensusResult` itself.
+///
+/// This is a transition path for 5.x. The release that opens the next major deletes, in one commit,
+/// this struct, the `try_from` attribute on `ConsensusResult`, the conversion below and the tests
+/// that feed it the old key.
+#[derive(Deserialize)]
+struct ConsensusResultWire {
+    consensus: String,
+    consensus_verdict: Verdict,
+    confidence: f64,
+    score: f64,
+    agent_count: usize,
+    votes: BTreeMap<AgentName, Verdict>,
+    emitted_side_summary: Option<String>,
+    majority_summary: Option<String>,
+    dissent: Vec<Dissent>,
+    findings: Vec<DedupFinding>,
+    conditions: Vec<Condition>,
+    recommendations: BTreeMap<AgentName, String>,
+}
+
+impl TryFrom<ConsensusResultWire> for ConsensusResult {
+    type Error = String;
+
+    /// Resolves the two summary keys and builds the result.
+    ///
+    /// Only the new key: used. Only the old key: copied into the new field. Both with equal
+    /// content: used. Both with different content, or neither: an error. An explicit `null` counts
+    /// as an absent key.
+    ///
+    /// The result is built with an exhaustive literal and the wire struct is taken apart with an
+    /// exhaustive pattern, so a field added to either struct without the other does not compile.
+    ///
+    /// # Errors
+    ///
+    /// A message naming `emitted_side_summary` (and `majority_summary` when both are present and
+    /// disagree). Complexity: O(1) over the fields already parsed.
+    fn try_from(wire: ConsensusResultWire) -> Result<Self, Self::Error> {
+        let ConsensusResultWire {
+            consensus,
+            consensus_verdict,
+            confidence,
+            score,
+            agent_count,
+            votes,
+            emitted_side_summary,
+            majority_summary,
+            dissent,
+            findings,
+            conditions,
+            recommendations,
+        } = wire;
+        let emitted_side_summary = match (emitted_side_summary, majority_summary) {
+            (Some(new), None) => new,
+            (None, Some(old)) => old,
+            (Some(new), Some(old)) if new == old => new,
+            (Some(_), Some(_)) => {
+                return Err(
+                    "`emitted_side_summary` and `majority_summary` are both present \
+                            with different content; they name the same field and must agree"
+                        .to_string(),
+                );
+            }
+            (None, None) => return Err("missing field `emitted_side_summary`".to_string()),
+        };
+        Ok(ConsensusResult {
+            consensus,
+            consensus_verdict,
+            confidence,
+            score,
+            agent_count,
+            votes,
+            emitted_side_summary,
+            dissent,
+            findings,
+            conditions,
+            recommendations,
+        })
+    }
 }
 
 /// A finding after cross-agent deduplication.
@@ -370,7 +459,7 @@ impl ConsensusEngine {
             agents.iter().map(|a| (a.agent, a.verdict)).collect();
 
         // 12. Join the summaries of the EMITTED verdict's side
-        let majority_summary = agents
+        let emitted_side_summary = agents
             .iter()
             .filter(|a| a.effective_verdict() == consensus_verdict)
             .map(|a| format!("{}: {}", a.agent.display_name(), a.summary))
@@ -383,25 +472,19 @@ impl ConsensusEngine {
             .map(|a| (a.agent, a.recommendation.clone()))
             .collect();
 
-        // `majority_summary` is deprecated in favour of the rename in the next
-        // major; until then this crate keeps filling it on purpose, so the
-        // deprecation must not fire on its own constructor. Scoped to this
-        // statement, not the function, so any other deprecated use still warns.
-        #[allow(deprecated)]
-        let result = ConsensusResult {
+        Ok(ConsensusResult {
             consensus: label,
             consensus_verdict,
             confidence,
             score,
             agent_count: agents.len(),
             votes,
-            majority_summary,
+            emitted_side_summary,
             dissent,
             findings,
             conditions,
             recommendations,
-        };
-        Ok(result)
+        })
     }
 
     /// Classifies a score into a consensus label and verdict.
@@ -808,9 +891,6 @@ mod tests {
     /// label is HOLD -- TIE (Reject) while the effective count is 2-1 Approve.
     /// No tie to break, so no agent name intervenes: count and score diverge
     /// every time.
-    // `majority_summary` is deprecated in favour of the rename in the next
-    // major; this test asserts its content on purpose until then.
-    #[allow(deprecated)]
     #[test]
     fn the_deterministic_case_two_conditionals_and_one_reject() {
         // `ConsensusConfig::default()` and not a loose `cfg`: this case does not
@@ -887,9 +967,6 @@ mod tests {
     /// only the first: `effective()` maps `Conditional` to `Approve` just as
     /// it does `Approve` itself, so the OTHER agent dissents in both shapes
     /// and the two share this loop instead of duplicating the body.
-    // `majority_summary` is deprecated in favour of the rename in the next
-    // major; this test asserts its content on purpose until then.
-    #[allow(deprecated)]
     #[test]
     fn tie_attribution_does_not_depend_on_the_names() {
         // MUTATION RULE: the LEAST favourable case is running BOTH name
@@ -1510,10 +1587,7 @@ mod tests {
         assert!((result.confidence - 0.38).abs() < 0.01);
     }
 
-    // `majority_summary` is deprecated in favour of the rename in the next
-    // major; this test asserts its content on purpose until then.
     /// The summary joins the emitted side's agent summaries with " | ".
-    #[allow(deprecated)]
     #[test]
     fn test_emitted_side_summary_joins_with_pipe() {
         let agents = vec![
@@ -1537,10 +1611,7 @@ mod tests {
         assert!(!result.emitted_side_summary.contains("Caspar summary"));
     }
 
-    // `majority_summary` is deprecated in favour of the rename in the next
-    // major; this test asserts its content on purpose until then.
     /// The summary uses the agent display name capitalized (not lowercase).
-    #[allow(deprecated)]
     #[test]
     fn test_emitted_side_summary_uses_display_name_capitalized() {
         let agents = vec![
