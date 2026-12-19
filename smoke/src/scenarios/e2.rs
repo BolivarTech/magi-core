@@ -975,6 +975,48 @@ mod tests {
     }"#;
 
     #[test]
+    fn s8b_budget_failure_names_the_seat_and_the_tokens_it_saw() {
+        // A red here used to say only that SOME completion neared the budget. The record that
+        // did it has to be in the row, or a rerun is the only way to find out which seat.
+        let json =
+            ONE_CLEAN_SEAT.replace(r#""completion_tokens":1280"#, r#""completion_tokens":9000"#);
+        let report = report_from(&json);
+        let ctx = RunContext {
+            report: Some(&report),
+            ..RunContext::blank(RunId::Large62kNoReasoning)
+        };
+        let rows = s8b_disabling_reasoning_makes_the_large_payload_converge(&ctx);
+        let budget = rows
+            .iter()
+            .find(|a| a.name == NAME_BUDGET_INTACT)
+            .expect("the budget assertion must still be emitted under its own name");
+        assert_eq!(budget.state, ScenarioState::Fail);
+        let detail = budget
+            .detail
+            .as_deref()
+            .expect("a failure must carry its detail");
+        for needle in ["caspar", "glm-5.2", "9000"] {
+            assert!(
+                detail.contains(needle),
+                "detail {detail:?} must mention {needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn s8b_budget_assertion_carries_no_detail_when_it_holds() {
+        let report = report_from(ONE_CLEAN_SEAT);
+        let ctx = RunContext {
+            report: Some(&report),
+            ..RunContext::blank(RunId::Large62kNoReasoning)
+        };
+        let rows = s8b_disabling_reasoning_makes_the_large_payload_converge(&ctx);
+        let budget = rows.iter().find(|a| a.name == NAME_BUDGET_INTACT).unwrap();
+        assert_eq!(budget.state, ScenarioState::Pass);
+        assert!(budget.detail.is_none());
+    }
+
+    #[test]
     fn s13_passes_when_every_seat_left_a_record() {
         let report = report_from(ONE_CLEAN_SEAT);
         let ctx = RunContext {

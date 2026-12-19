@@ -80,6 +80,7 @@ fn s_ee8_disabled_on_a_model_that_ignores_it(ctx: &RunContext<'_>) -> Vec<Assert
                  under `Disabled`, which is news about the backend"
                     .to_string(),
             ),
+            detail: None,
         },
         ReasoningState::Measured { .. } => assert_that(NAME_DISABLED_ON_IGNORING_MODEL, false),
         ReasoningState::NotMeasured => Assertion::skip(
@@ -119,7 +120,7 @@ fn s_ee10_enabled_on_a_model_that_reasons_when_asked(ctx: &RunContext<'_>) -> Ve
                     Some(n) => format!(" with {n} characters"),
                     None => String::new(),
                 }
-            )),
+            )), detail: None,
         },
         ReasoningState::Measured { chars: 0, .. } => {
             assert_that(NAME_ENABLED_ON_REASONING_MODEL, false)

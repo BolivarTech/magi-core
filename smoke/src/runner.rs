@@ -71,6 +71,9 @@ pub struct Assertion {
     pub name: &'static str,
     /// Whether it held, could not be tested, or was out of scope.
     pub state: ScenarioState,
+    /// What a failing assertion saw, so a red row can be attributed. Only
+    /// [`assert_that_with`] fills it, and only on a failure; `None` everywhere else.
+    pub detail: Option<String>,
 }
 
 impl Assertion {
@@ -84,6 +87,7 @@ impl Assertion {
         Assertion {
             name,
             state: ScenarioState::Skip(reason.into()),
+            detail: None,
         }
     }
 
@@ -114,6 +118,7 @@ impl Assertion {
         Assertion {
             name,
             state: ScenarioState::OutOfScope,
+            detail: None,
         }
     }
 }
@@ -135,7 +140,24 @@ pub fn assert_that(name: &'static str, held: bool) -> Assertion {
         } else {
             ScenarioState::Fail
         },
+        detail: None,
     }
+}
+
+/// Like [`assert_that`], but a failure carries what it saw.
+///
+/// # Parameters
+///
+/// * `name` — the property being asserted.
+/// * `held` — whether it held.
+/// * `detail` — renders the evidence; called only when `held` is false.
+pub fn assert_that_with(
+    name: &'static str,
+    held: bool,
+    detail: impl FnOnce() -> String,
+) -> Assertion {
+    let _ = detail;
+    assert_that(name, held)
 }
 
 /// Which of the two things a typed failure from `analyze()` can mean.

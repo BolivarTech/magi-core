@@ -103,6 +103,7 @@ fn s_f2b(_ctx: &RunContext<'_>) -> Vec<Assertion> {
     vec![Assertion {
         name: NAME_F2B,
         state: ScenarioState::OutOfScope,
+        detail: None,
     }]
 }
 
@@ -126,6 +127,7 @@ fn s_f3(_ctx: &RunContext<'_>) -> Vec<Assertion> {
     vec![Assertion {
         name: NAME_F3_COUNT,
         state: ScenarioState::OutOfScope,
+        detail: None,
     }]
 }
 
@@ -141,6 +143,7 @@ fn s_f4(_ctx: &RunContext<'_>) -> Vec<Assertion> {
     vec![Assertion {
         name: NAME_F4,
         state: ScenarioState::OutOfScope,
+        detail: None,
     }]
 }
 

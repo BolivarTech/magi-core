@@ -95,6 +95,7 @@ fn s_r7a_default_dialect_is_cut_at_the_cap(ctx: &RunContext<'_>) -> Vec<Assertio
             let reading_skip = Assertion {
                 name: NAME_DEFAULT_DIALECT_READING,
                 state: skip.state.clone(),
+                detail: None,
             };
             return vec![skip, reading_skip];
         }
@@ -102,6 +103,7 @@ fn s_r7a_default_dialect_is_cut_at_the_cap(ctx: &RunContext<'_>) -> Vec<Assertio
     let reading = Assertion {
         name: NAME_DEFAULT_DIALECT_READING,
         state: ScenarioState::Observed(render_reading(evidence)),
+        detail: None,
     };
     let verdict = if evidence.telemetry.finish.is_none() {
         // Neither a pass on the count alone nor a red on an absence: the backend did not
@@ -149,6 +151,7 @@ fn s_r7b_classic_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
                 "the backend honours the field — {}",
                 render_reading(evidence)
             )),
+            detail: None,
         }];
     }
     // Not cut, and a finish reason is present. Over the cap (or the backend never counted),
@@ -166,6 +169,7 @@ fn s_r7b_classic_dialect_is_recorded(ctx: &RunContext<'_>) -> Vec<Assertion> {
     vec![Assertion {
         name: NAME_CLASSIC_DIALECT_RECORDED,
         state: ScenarioState::Observed(format!("{prefix} — {}", render_reading(evidence))),
+        detail: None,
     }]
 }
 

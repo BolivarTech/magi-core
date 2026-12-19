@@ -104,6 +104,7 @@ fn verdict_row(ctx: &RunContext<'_>) -> Assertion {
         return Assertion {
             name,
             state: crate::outcome::ScenarioState::Fail,
+            detail: None,
         };
     }
     if reading.refused {
@@ -135,6 +136,7 @@ fn verdict_row(ctx: &RunContext<'_>) -> Assertion {
             state: crate::outcome::ScenarioState::Observed(format!(
                 "the vendor answered {status} to an invalid key: {cause}"
             )),
+            detail: None,
         },
         None => Assertion::skip(
             name,
@@ -158,6 +160,7 @@ fn observed_acceptance() -> Assertion {
         state: crate::outcome::ScenarioState::Observed(
             "the vendor accepted an obviously invalid key and answered".to_string(),
         ),
+        detail: None,
     }
 }
 
@@ -170,6 +173,7 @@ fn pass_or_fail(name: &'static str, held: bool) -> Assertion {
         } else {
             crate::outcome::ScenarioState::Fail
         },
+        detail: None,
     }
 }
 
