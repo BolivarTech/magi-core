@@ -116,7 +116,7 @@ pub(crate) fn normalize_line(line: &str) -> Cow<'_, str> {
         // allocate a second buffer for a string `replace_all` just allocated. Both offsets
         // are whitespace-boundary byte counts, so neither can split a codepoint.
         //
-        // NOT `replace_all(line.trim(), "")` — that inverts the step order R4 fixes, and
+        // NOT `replace_all(line.trim(), "")` — that inverts the normalization's step order, and
         // the inversion is observable: for `" \u{200b} <MAGI_VERDICT>"`, trimming first
         // leaves the inner space stranded after the strip (`" <MAGI_VERDICT>"`, no match),
         // while strip-then-trim collapses it correctly.
@@ -431,7 +431,7 @@ pub(crate) fn locate_block(
 fn strip_fence(block: &str) -> &str {
     let mut breaks = LINE_BREAK_RE.find_iter(block);
     let Some(first) = breaks.next() else {
-        return block; // single line: it cannot be both ends of a pair (E15b)
+        return block; // single line: it cannot be both ends of a pair
     };
     let last = breaks.last().unwrap_or(first);
 
@@ -441,7 +441,7 @@ fn strip_fence(block: &str) -> &str {
         return block;
     };
     if o.get(1).map(|m| m.as_str()) != c.get(1).map(|m| m.as_str()) {
-        return block; // mismatched pair is not a fence: it is text (E15)
+        return block; // mismatched pair is not a fence: it is text
     }
 
     let (start, end) = (first.end(), last.start());
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn test_is_marker_line_accepts_invisibles_and_case_drift() {
-        // E9/E10 — the model is untrusted and we do not control its output;
+        // The model is untrusted and we do not control its output;
         // killing a mage over a zero-width character is giving away a retry.
         assert!(is_marker_line("<MAGI_\u{200b}VERDICT>", VERDICT_OPEN));
         assert!(is_marker_line("<MAGI\u{00ad}_VERDICT>", VERDICT_OPEN));
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn test_is_marker_line_rejects_fullwidth_homoglyph() {
-        // E11 — a homoglyph is a DIFFERENT character, not an invisible one.
+        // A homoglyph is a DIFFERENT character, not an invisible one.
         // Accepting it would mean accepting something that is not the marker.
         assert!(!is_marker_line(
             "\u{ff1c}MAGI_VERDICT\u{ff1e}",
@@ -521,7 +521,7 @@ mod tests {
 
     #[test]
     fn test_is_marker_line_rejects_dotted_capital_i() {
-        // E11b — the witness for step ORDER. `İ` (U+0130) is category Lu, so it
+        // The witness for step ORDER. `İ` (U+0130) is category Lu, so it
         // survives the Cf/Mn strip, and the ASCII fold cannot touch it because it
         // is not ASCII. Under a Unicode case-fold applied FIRST it would
         // decompose to `i` + U+0307, the Mn strip would remove the mark, and this
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn test_case_insensitivity_is_a_property_of_the_predicate_not_of_normalize_line() {
-        // R4 step 3 lives in the COMPARISON (no allocation). This pins the split
+        // The case fold lives in the COMPARISON (no allocation). This pins the split
         // so a refactor that "helpfully" compares normalize_line output with ==
         // fails loudly instead of silently becoming case-sensitive.
         assert_eq!(normalize_line("  <MAGI_VERDICT>  "), "<MAGI_VERDICT>");
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn test_the_two_predicates_disagree_exactly_where_the_asymmetry_says() {
-        // E21 — the trust asymmetry, pinned in one place. Permissive over the
+        // The trust asymmetry, pinned in one place. Permissive over the
         // model's output; strict over files we ship, where an invisible is
         // corruption and has to be visible.
         let corrupted = "<MAGI_\u{200b}VERDICT>";
@@ -554,7 +554,7 @@ mod tests {
         assert!(is_exact_marker_line(VERDICT_CLOSE, VERDICT_CLOSE));
     }
 
-    // ---- Etapa B: locate_block ----
+    // ---- locate_block ----
 
     fn wrap(body: &str) -> String {
         format!("{VERDICT_OPEN}\n{body}\n{VERDICT_CLOSE}")
@@ -566,14 +566,14 @@ mod tests {
 
     #[test]
     fn test_locate_returns_only_the_delimited_block() {
-        // E1 — prose and <think> outside the markers are never read.
+        // Prose and <think> outside the markers are never read.
         let raw = format!("prosa\n<think>ruido</think>\n{}\ncola", wrap("{\"a\":1}"));
         assert_eq!(locate(&raw).unwrap(), "{\"a\":1}");
     }
 
     #[test]
     fn test_locate_missing_markers_when_none_present() {
-        // E2/E3 — a bare 7-key object is NOT a verdict. No fast path, no fallback.
+        // A bare 7-key object is NOT a verdict. No fast path, no fallback.
         assert_eq!(
             locate("{\"agent\":\"caspar\"}").unwrap_err().cause(),
             ExtractionFailureCause::MissingMarkers
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn test_locate_unterminated_when_only_open() {
-        // E5 — the signature of a truncated output. The retry must say "re-emit whole".
+        // The signature of a truncated output. The retry must say "re-emit whole".
         assert_eq!(
             locate(&format!("{VERDICT_OPEN}\n{{}}"))
                 .unwrap_err()
@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn test_locate_ambiguous_when_two_blocks() {
-        // E6 — no "first", no "last": choosing would be a tie-break, and tie-breaks are
+        // No "first", no "last": choosing would be a tie-break, and tie-breaks are
         // heuristics. Fail closed.
         let raw = format!("{}\n{}", wrap("{\"a\":1}"), wrap("{\"b\":2}"));
         assert_eq!(
@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn test_locate_reports_1_based_lines_when_close_precedes_open() {
-        // E7 — 1-based because the message speaks to someone who will open the file at
+        // 1-based because the message speaks to someone who will open the file at
         // line N, and every editor, grep and human counts from 1.
         let raw = format!("x\n{VERDICT_CLOSE}\nx\nx\nx\n{VERDICT_OPEN}\nx");
         let e = locate(&raw).unwrap_err();
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn test_check_order_missing_beats_ambiguous() {
-        // E8 — the [CRITICAL] regression. Telling a model that emitted NO marker "you
+        // A regression that once shipped. Telling a model that emitted NO marker "you
         // emitted more than one block" spends the retry on a FALSE instruction, and the
         // mage dies to a bug in the very algorithm meant to save it.
         assert_eq!(
@@ -637,7 +637,7 @@ mod tests {
 
     #[test]
     fn test_locate_supports_cr_only_line_breaks() {
-        // E13 — str::lines() does not split on a lone \r; this is why we do not use it.
+        // str::lines() does not split on a lone \r; this is why we do not use it.
         let raw = format!("{VERDICT_OPEN}\r{{\"a\":1}}\r{VERDICT_CLOSE}");
         assert_eq!(locate(&raw).unwrap(), "{\"a\":1}");
     }
@@ -652,7 +652,7 @@ mod tests {
 
     #[test]
     fn test_u2028_inside_a_json_string_does_not_split_the_block() {
-        // E12 — the case that killed a real mage. U+2028 is LEGAL raw inside a JSON
+        // The case that killed a real mage. U+2028 is LEGAL raw inside a JSON
         // string, so treating it as a line break turned a quoted marker into a real one.
         let body = format!("{{\"detail\":\"quoting\u{2028}{VERDICT_CLOSE} here\"}}");
         assert_eq!(locate(&wrap(&body)).unwrap(), body);
@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn test_same_line_markers_report_missing_not_a_block() {
-        // E13b — markers are LINE-anchored: a line containing anything else is not a
+        // Markers are LINE-anchored: a line containing anything else is not a
         // marker. Fail-closed but imprecise, and accepted: the MissingMarkers feedback
         // already instructs "each one alone on its own line", which is the fix.
         let raw = format!("{VERDICT_OPEN}{{\"a\":1}}{VERDICT_CLOSE}");
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn test_strict_predicate_rejects_what_permissive_accepts_same_input() {
-        // E19d — guard and parser see the SAME content; the only admissible difference
+        // Guard and parser see the SAME content; the only admissible difference
         // is that the strict predicate REJECTS invisibles.
         let raw = format!("<MAGI_\u{200b}VERDICT>\n{{\"a\":1}}\n{VERDICT_CLOSE}");
         assert_eq!(locate_block(&raw, is_marker_line).unwrap(), "{\"a\":1}");
@@ -716,11 +716,11 @@ mod tests {
         }
     }
 
-    // ---- Etapa C: strip_fence + extract ----
+    // ---- strip_fence + extract ----
 
     #[test]
     fn test_strip_fence_removes_a_complete_matching_pair() {
-        // E14
+        // The plain case: an opener, a closer, and the block between them.
         assert_eq!(
             extract(&wrap("```json\n{\"a\":1}\n```")).unwrap(),
             "{\"a\":1}"
@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn test_strip_fence_leaves_an_unbalanced_fence_intact() {
-        // E14 — trimming "whatever is in the way" until something decodes WOULD BE
+        // Trimming "whatever is in the way" until something decodes WOULD BE
         // searching again. Leave it and let serde_json decide.
         assert_eq!(
             extract(&wrap("```json\n{\"a\":1}")).unwrap(),
@@ -740,7 +740,7 @@ mod tests {
 
     #[test]
     fn test_strip_fence_leaves_a_mismatched_pair_intact() {
-        // E15 — a mismatched pair is not a fence: it is text.
+        // A mismatched pair is not a fence: it is text.
         assert_eq!(
             extract(&wrap("```\n{\"a\":1}\n~~~")).unwrap(),
             "```\n{\"a\":1}\n~~~"
@@ -749,7 +749,7 @@ mod tests {
 
     #[test]
     fn test_strip_fence_tolerates_info_strings_on_both_ends() {
-        // E16 — models echo the opener's info string when closing. Spending a retry on
+        // Models echo the opener's info string when closing. Spending a retry on
         // a verdict that was never wrong is the cost of being strict here.
         assert_eq!(
             extract(&wrap("```json title=\"x\"\n{\"a\":1}\n```json")).unwrap(),
@@ -782,12 +782,12 @@ mod tests {
 
     #[test]
     fn test_strip_fence_uses_the_same_line_splitter_as_the_delimitation() {
-        // The two axes are tested apart — CR-only anchoring, and fences over `\n` — but
-        // their CROSSING is what the rustdoc claims: `strip_fence` must find its first
-        // and last line with the R5 splitter, not `str::lines()`. With `str::lines()`
-        // the CR-only case below sees ONE line, so the fence is never recognized and the
-        // block comes back with its backticks — a stripping rule that silently stops
-        // applying for a model that emits CR-only.
+        // The two axes are tested apart — CR-only anchoring, and fences over `\n` — but their
+        // CROSSING is what the rustdoc claims: `strip_fence` must find its first and last line with
+        // the delimitation's line splitter, not `str::lines()`. With `str::lines()` the CR-only
+        // case below sees ONE line, so the fence is never recognized and the block comes back with
+        // its backticks — a stripping rule that silently stops applying for a model that emits
+        // CR-only.
         let cr = format!("{VERDICT_OPEN}\r```json\r{{\"a\":1}}\r```\r{VERDICT_CLOSE}");
         assert_eq!(extract(&cr).unwrap(), "{\"a\":1}");
 
@@ -797,7 +797,7 @@ mod tests {
 
     #[test]
     fn test_strip_fence_leaves_a_single_line_block_intact() {
-        // E15b — with one line, first and last are the SAME, and a line cannot be both
+        // With one line, first and last are the SAME, and a line cannot be both
         // ends of a pair. An implementation comparing first/last without a length check
         // would eat the only line and return empty.
         assert_eq!(extract(&wrap("```json")).unwrap(), "```json");

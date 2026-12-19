@@ -1933,8 +1933,9 @@ impl RetryProvider {
 ///   single-sourcing it is the point.
 /// - `External` whose `kind` its own arm admits, and `ResponseContract` whose cause its own arm
 ///   admits. These two are listed because they are the classes [`is_mage_local`] also answers
-///   true for, and R-1's guarantee bites only where both predicates do — the kinds and causes
-///   are deliberately not transcribed here, for the same reason the status list is not.
+///   true for, and the guarantee that an abandoned retry of a mage-local class returns its
+///   original error bites only where both predicates do — the kinds and causes are
+///   deliberately not transcribed here, for the same reason the status list is not.
 ///
 /// Non-retryable errors:
 /// - `Auth`: Invalid credentials won't become valid on retry.
@@ -2297,7 +2298,7 @@ impl LlmProvider for RetryProvider {
                 ) {
                     crate::backoff::RetryAfter::Absent => None,
                     crate::backoff::RetryAfter::Honor(asked) => {
-                        // C3.1: discount the time elapsed since the headers were
+                        // Discount the time elapsed since the headers were
                         // received, with SATURATING subtraction (never negative).
                         Some(match received_at {
                             Some(t) => asked.saturating_sub(t.elapsed()),
@@ -2519,7 +2520,7 @@ mod message_composition_tests {
         assert!(msg.len() <= MAX_TRANSPORT_MESSAGE_BYTES);
     }
 
-    // -- Task 1 (R-11): the call-site tests only observable at THIS call site --
+    // -- the call-site tests only observable at THIS call site --
 
     #[test]
     #[cfg(any(feature = "claude-api", feature = "openai-compat"))]
@@ -2745,7 +2746,7 @@ mod tests {
         );
     }
 
-    // ---- Task 3b: retryability of the three contract variants ----
+    // ---- retryability of the three contract variants ----
 
     #[test]
     fn three_of_the_four_contract_cases_are_not_retryable() {
@@ -2815,7 +2816,7 @@ mod tests {
         assert_eq!(wrapped.output_ceiling(), Some(16_384));
     }
 
-    // -- Test providers for the retry loop (Task 7) --
+    // -- Test providers for the retry loop --
 
     /// Always fails with the given error. Counts invocations.
     struct FailingProvider {
@@ -2952,7 +2953,7 @@ mod tests {
         }
     }
 
-    // ---- Task 2: R-2 (529 is transient) + R-19 (single-sourced table) ----
+    // ---- 529 is transient, and the transient table is single-sourced ----
     //
     // `test_is_retryable_covers_the_eight_transient_cases`, which used to live here, is
     // DELETED rather than extended to loop over `TRANSIENT_STATUSES`: for `Http`,
@@ -3057,9 +3058,9 @@ mod tests {
         }
     }
 
-    /// The system prompt used by Task 2's end-to-end retry test. Any non-empty text.
+    /// The system prompt used by the end-to-end 529 retry test. Any non-empty text.
     const SYS: &str = "system prompt";
-    /// The user prompt used by Task 2's end-to-end retry test. Any non-empty text.
+    /// The user prompt used by the end-to-end 529 retry test. Any non-empty text.
     const USER: &str = "user prompt";
 
     /// `CompletionConfig` is `#[non_exhaustive]`, so `default()` is the only stable
@@ -3068,7 +3069,7 @@ mod tests {
         CompletionConfig::default()
     }
 
-    /// The ONLY retry-config helper of Task 2 -- not to be confused with Task 3's
+    /// The ONLY retry-config helper of the 529 tests -- not to be confused with
     /// `exhausting_cfg()`, which pins `operation_budget` LOW so its test exhausts it.
     /// This one pins it HIGH: this test must REACH its successful second attempt, so a
     /// short budget would abandon first and the attempt count would read 1 for the
@@ -3091,7 +3092,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_529_is_retried_and_the_second_attempt_succeeds() {
-        // E-2, end-to-end through the loop -- not the table.
+        // End-to-end through the loop -- not the table.
         // The counter lives in the INTERNAL provider, which is the one receiving the calls;
         // `RetryProvider` does not expose it. Keep your own `Arc` BEFORE wrapping it
         // -- calling `attempts()` on the wrapper doesn't compile, and that was the defect of a
@@ -3188,7 +3189,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_base_zero_with_three_retries_emits_exactly_four_requests() {
-        // S2 / B7 end-to-end: `base_delay = 0` does not sleep, but the burst is
+        // End-to-end: `base_delay = 0` does not sleep, but the burst is
         // BOUNDED to `max_retries + 1`.
         //
         // The error class matters now and did not before: this asserts the count for a class
@@ -3339,7 +3340,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_operation_budget_zero_yields_single_attempt() {
-        // E3.1 exact edge: `operation_budget = ZERO` -> `elapsed >= 0` is met on
+        // Exact edge: `operation_budget = ZERO` -> `elapsed >= 0` is met on
         // the first check -> ZERO retries, behaves like `max_retries = 0`.
         let inner = Arc::new(FailingProvider::new(ProviderError::Network {
             message: "x".into(),
@@ -3398,7 +3399,7 @@ mod tests {
     async fn test_shared_provider_does_not_serialize_callers() {
         // Three concurrent tasks over ONE shared RetryProvider behind Arc. A peak
         // `>= 2` proves it did NOT serialize callers (an internal mutex would give
-        // peak 1). Not a formal proof of no interior mutability (R10 is structural,
+        // peak 1). Not a formal proof of no interior mutability (that property is structural,
         // held by type review); asserted `>= 2` (robust) not `== 3`.
         let inner_probe = Arc::new(SlowFailingProvider::new(Duration::from_millis(50)));
         let provider = Arc::new(RetryProvider::with_config(
@@ -3571,7 +3572,7 @@ mod tests {
         // before it can reach this test. This pins the mapping; the compiler pins the coverage.
     }
 
-    // -- default_model_for_mode tests (T02) --
+    // -- default_model_for_mode tests --
 
     /// Default model for code-review mode is opus per Python v2.2.8 MODE_DEFAULT_MODELS.
     #[test]
@@ -3684,7 +3685,7 @@ mod tests {
         assert!((config.temperature).abs() < f64::EPSILON);
     }
 
-    // ---- Task 5: ReasoningControl and reasoning_trace ----
+    // ---- ReasoningControl and reasoning_trace ----
 
     #[test]
     fn the_default_reasoning_control_leaves_the_wire_untouched() {
@@ -3713,7 +3714,7 @@ mod tests {
         );
     }
 
-    // ---- Task 1 (4.2.0): ReasoningControl::Enabled + its serde tags ----
+    // ---- ReasoningControl::Enabled + its serde tags ----
 
     /// The casing of a public enum freezes at tag time; `4.0.0` shipped a `rename_all` that no
     /// test looked at. These three literals are the contract a consumer of the report parses.
@@ -3747,7 +3748,7 @@ mod tests {
         assert!(err.to_string().contains("budgeted"), "{err}");
     }
 
-    // ---- Task 2 (4.2.0): the shared reasoning resolution table ----
+    // ---- the shared reasoning resolution table ----
     // Gated with the items under test (`ChannelAbsence`/`resolve_reasoning`, both behind
     // `openai-compat`): a default build has neither the type nor the helper to call.
 
@@ -4320,7 +4321,7 @@ mod tests {
         assert_eq!(CompletionConfig::default().max_tokens, 32_768);
     }
     // ---------------------------------------------------------------------
-    // Task 16 — `reasoning_trace`: the four things activating it accepts.
+    // `reasoning_trace`: the four things activating it accepts.
     // ---------------------------------------------------------------------
 
     /// The four warnings A-9 makes a REQUIREMENT of this flag, each keyed by a phrase that
@@ -4504,7 +4505,7 @@ mod tests {
         assert!(!out.reasoning.is_empty());
     }
     // ---------------------------------------------------------------------
-    // Task 19 — the synthetic HTTP status is gone from the tree.
+    // The synthetic HTTP status is gone from the tree.
     // ---------------------------------------------------------------------
 
     #[test]
@@ -5319,7 +5320,7 @@ mod tests {
         );
     }
 
-    // ---- Task 3: R-1 -- a retry abandoned does not condemn run-wide ----
+    // ---- a retry abandoned on a mage-local class does not condemn run-wide ----
 
     /// A provider that fails with the same error on every call, counting the calls.
     ///
@@ -5374,9 +5375,9 @@ mod tests {
         }
     }
 
-    /// Task 3's retry config: `operation_budget` pinned LOW so its tests EXHAUST it.
+    /// Retry config for the abandonment tests: `operation_budget` pinned LOW so they EXHAUST it.
     ///
-    /// The mirror of Task 2's `fast_retry_cfg`, and deliberately not sharing its name: this
+    /// The mirror of the 529 tests' `fast_retry_cfg`, and deliberately not sharing its name: this
     /// one must abandon on the budget exit, that one must reach a successful second attempt.
     /// `max_retries` is pinned so the attempt count discriminates between the budget exit and
     /// the attempt ceiling instead of depending on the default.
@@ -5392,7 +5393,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_external_network_failure_stays_mage_local() {
-        // E-1c. THE LEAST FAVORABLE CASE, and it is chosen on purpose: of the mage-local
+        // THE LEAST FAVORABLE CASE, and it is chosen on purpose: of the mage-local
         // classes, `Network` is the one that most resembles a transport failure, so it is the
         // one a narrowing of the predicate would move first.
         let err = ProviderError::external("connection reset", ExternalErrorKind::Network);
@@ -5406,7 +5407,7 @@ mod tests {
 
     #[test]
     fn abandon_returns_the_original_error_for_a_mage_local_class() {
-        // E-1. The R-1 property, isolated from the three exits and from any config.
+        // The mage-local property, isolated from the three exits and from any config.
         let err = ProviderError::external("upstream timed out", ExternalErrorKind::Timeout);
         let out = abandon(Some(err), budget_exhausted(), 3);
         assert!(
@@ -5418,7 +5419,7 @@ mod tests {
 
     #[test]
     fn abandon_returns_the_original_error_for_an_unreadable_response_contract() {
-        // E-1i. The SECOND of the two classes R-1 names. E-1 covers only the first, and a
+        // The SECOND of the two mage-local classes. The test above covers only the first, and a
         // guarantee verified on one of its two members is verified on half of itself.
         // Struct literal rather than the `response_contract` constructor: that one is gated on
         // the HTTP provider features, so under the default feature set it does not exist and
@@ -5438,7 +5439,7 @@ mod tests {
 
     #[test]
     fn abandon_keeps_the_typed_abandonment_for_run_wide_classes() {
-        // E-1b. The guard that stops "no wrapping" from widening until it swallows the typed
+        // The guard that stops "no wrapping" from widening until it swallows the typed
         // abandonment where that reason IS the diagnosis.
         let err = ProviderError::Http {
             status: 503,
@@ -5457,9 +5458,9 @@ mod tests {
         assert!(!is_mage_local(&out));
     }
 
-    // E-1g. The `None` branch, which no other test touches. It is unreachable by
+    // The `None` branch, which no other test touches. It is unreachable by
     // construction, and that is exactly why it is pinned: the fallback points in the
-    // dangerous direction -- a class R-1 promises is mage-local would exit wrapped.
+    // dangerous direction -- a class promised to be mage-local would exit wrapped.
     #[test]
     #[cfg(debug_assertions)]
     #[should_panic(expected = "abandon() without original error")]
@@ -5469,7 +5470,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_mage_local_class_survives_the_attempt_cap_exit_too() {
-        // E-1f. Forces exit 6 -- the per-class ceiling -- which is the only one no other test
+        // Forces exit 6 -- the per-class ceiling -- which is the only one no other test
         // reaches. The budget is GENEROUS on purpose so it cannot win instead.
         let cfg_retry = RetryConfig {
             base_delay: Duration::from_millis(1),
@@ -5503,7 +5504,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_mage_local_class_survives_the_retry_loop_unwrapped() {
-        // E-1d. THROUGH THE LOOP, not on `abandon()` directly: what is checked here is what a
+        // THROUGH THE LOOP, not on `abandon()` directly: what is checked here is what a
         // consumer of `RetryProvider` actually receives.
         assert!(
             is_retryable(&ProviderError::external("x", ExternalErrorKind::Timeout)),
@@ -5536,7 +5537,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_run_wide_class_still_comes_out_wrapped() {
-        // E-1e. The MIRROR of E-1d, and the reason "no wrapping" cannot widen quietly.
+        // The MIRROR of the test above, and the reason "no wrapping" cannot widen quietly.
         assert!(
             is_retryable(&ProviderError::Http {
                 status: 503,
@@ -5580,8 +5581,8 @@ mod tests {
 
     #[test]
     fn an_unwrapped_external_message_is_still_capped() {
-        // Task 3-cierre, Step 1. R-1 widens ONE channel of text this crate did not author:
-        // `External.message`, written by somebody else's provider implementation. Before R-1
+        // Returning the original error widens ONE channel of text this crate did not author:
+        // `External.message`, written by somebody else's provider implementation. Before that
         // that text left through `RetryAbandoned`, which does not carry it; now it comes back
         // unwrapped and reaches the report.
         //
@@ -5590,8 +5591,8 @@ mod tests {
         // a reading, because a reading does not survive the next refactor.
         //
         // `ResponseContract.detail` is NOT a second such channel, and that was measured rather
-        // than assumed: this crate authors it, it arrives already redacted by the ADR 009
-        // boundary, and it is capped by character count. One channel, not two.
+        // than assumed: this crate authors it, it arrives already redacted by the URL
+        // authority's boundary, and it is capped by character count. One channel, not two.
         let cap = crate::error::MAX_EXTERNAL_MESSAGE_BYTES;
         let over = "x".repeat(cap * 3);
         let err = ProviderError::external(over, ExternalErrorKind::Network);
@@ -5612,7 +5613,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_after_that_is_too_long_abandons_with_the_incremented_count() {
-        // E-1h. The ONLY coverage of exits 4 and 5, which share one `abandon` call shape and
+        // The ONLY coverage of exits 4 and 5, which share one `abandon` call shape and
         // one `attempt + 1` count. Without it, touching either is unobserved.
         let cfg_retry = RetryConfig {
             base_delay: Duration::from_millis(1),

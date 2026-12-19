@@ -781,10 +781,10 @@ mod tests {
         assert_eq!(output.verdict, Verdict::Reject);
     }
 
-    // -- T04 BDD-18: AgentName Ord is alphabetical-by-display-name --
+    // -- AgentName Ord is alphabetical-by-display-name --
 
     /// AgentName Ord is alphabetical by display_name (Balthasar < Caspar < Melchior).
-    /// This invariant is load-bearing for BDD-10 (retried_agents JSON ordering).
+    /// This invariant is load-bearing for the retried_agents JSON ordering.
     #[test]
     fn test_agent_name_ord_is_alphabetical_by_display_name() {
         use AgentName::*;

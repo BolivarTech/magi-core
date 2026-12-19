@@ -1411,7 +1411,7 @@ impl LineageRegistry {
             let mut digests = vec![policy.digest_of(&chosen.model)];
             for (other, entry) in g.active.iter() {
                 if *other == agent {
-                    continue; // W6: never compare the calling agent against itself
+                    continue; // never compare the calling agent against itself
                 }
                 digests.push(policy.digest_of(&entry.model));
             }
@@ -1657,8 +1657,7 @@ pub(crate) async fn run_preflight_within(
             };
             // ONE deadline, TWO independent expiries. The worst case for the pair stays
             // `budget` and does not double, while each half resolves on its own -- so the
-            // one that answered is kept even when its sibling never does. That is the
-            // whole of R-6.
+            // one that answered is kept even when its sibling never does.
             //
             // `timeout(join!(..))` does NOT work and is not a style preference: `timeout`
             // drops the future it wraps, `join!` is a single future, so expiry cancels
@@ -1913,7 +1912,7 @@ pub const DEFAULT_MAX_ROTATIONS: u32 = 2;
 
 /// Immutable, encapsulated fallback pool shared run-wide. Built via
 /// [`FallbackPool::builder`]; construction is infallible (an empty pool is valid,
-/// duplicate lineages only warn — G2).
+/// duplicate lineages only warn: diversity never blocks the run).
 pub struct FallbackPool {
     candidates: Vec<FallbackCandidate>,
     max_rotations: u32,
@@ -2052,7 +2051,7 @@ impl FallbackPoolBuilder {
         self
     }
     /// Builds the pool. Infallible: an empty pool is valid; duplicate lineages
-    /// only emit a `tracing::warn!` (diversity never blocks the run — G2).
+    /// only emit a `tracing::warn!` (diversity never blocks the run).
     pub fn build(self) -> FallbackPool {
         let mut seen = BTreeSet::new();
         for c in &self.candidates {
@@ -2173,7 +2172,7 @@ mod tests {
 
     #[test]
     fn test_lineage_new_trims_whitespace() {
-        // R3.2 — constructors normalize.
+        // Constructors normalize.
         assert_eq!(Lineage::new(" alibaba ").as_str(), "alibaba");
         assert_eq!(Lineage::from("  glm\t").as_str(), "glm");
         assert_eq!(
@@ -2185,11 +2184,11 @@ mod tests {
             Lineage::new(" alibaba ").0,
             std::borrow::Cow::Borrowed(_)
         ));
-        // Empty / all-whitespace trims to "" — a VALID Lineage value here; rejected at build (Task 7).
+        // Empty / all-whitespace trims to "" — a VALID Lineage value here; rejected at build.
         assert_eq!(Lineage::new("   ").as_str(), "");
     }
 
-    // ---- Task 2: RotationPolicy::next_model (4 pure conditions) ----
+    // ---- RotationPolicy::next_model (4 pure conditions) ----
 
     fn pool(pairs: &[(&'static str, &str)]) -> Vec<Candidate> {
         pairs
@@ -2397,7 +2396,7 @@ mod tests {
             .as_str(),
             "d"
         );
-        // 'md' in digest_collisions (cond #5) → d skipped → None (re-propose loop can terminate, W12)
+        // 'md' in digest_collisions (cond #5) → d skipped → None (the loop can terminate)
         let wr: BTreeMap<String, &'static str> = [("md".to_string(), "digest_collision")].into();
         assert!(
             p.next_model(
@@ -2567,7 +2566,7 @@ mod tests {
         assert!(!r.is_endpoint_refused(&a).await);
     }
 
-    // ---- Task 3: LineageRegistry (state, in_play, latch, release) ----
+    // ---- LineageRegistry (state, in_play, latch, release) ----
 
     use std::sync::Arc;
 
@@ -2650,7 +2649,7 @@ mod tests {
         );
     }
 
-    // ---- Task 4: claim_next + AgentSlotGuard ----
+    // ---- claim_next + AgentSlotGuard ----
 
     fn state(configured: &str) -> AgentRotationState {
         AgentRotationState::new(configured.into())
@@ -2695,7 +2694,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_two_mages_same_free_lineage_exactly_one_reserves() {
-        // S9
         let init: BTreeMap<_, _> = [(AgentName::Melchior, ae("x", "mx"))].into();
         let r = Arc::new(LineageRegistry::new(init));
         let mk = || RotationPolicy::for_tests_no_probe(pool(&[("d", "md")]), 3);
@@ -2725,7 +2723,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_concurrent_claims_never_double_reserve_stress() {
-        // W7 (loop6) — 200× two-mage concurrent claim over TWO free lineages; distinct, no deadlock.
+        // 200× two-mage concurrent claim over TWO free lineages; distinct, no deadlock.
         for _ in 0..200 {
             let init: BTreeMap<_, _> = [(AgentName::Melchior, ae("x", "mx"))].into();
             let r = Arc::new(LineageRegistry::new(init));
@@ -2757,7 +2755,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_slot_guard_releases_on_drop_unless_succeeded() {
-        // S12 / W5
         let r = reg();
         {
             let mut g = AgentSlotGuard::new(r.clone(), AgentName::Melchior);
@@ -2780,7 +2777,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_slot_guard_releases_on_cancellation() {
-        // W5 — cancellation cleanup, deterministic sync via oneshot READY.
+        // Cancellation cleanup, deterministic sync via oneshot READY.
         let r = reg();
         let r2 = r.clone();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<()>();
@@ -2804,7 +2801,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_slot_guard_contended_drop_releases_via_spawn() {
-        // W2 (loop7) — CONTENDED Drop: hold the lock while the guard drops → detached-spawn path.
+        // CONTENDED Drop: hold the lock while the guard drops → detached-spawn path.
         let r = reg();
         let held = r.lock.lock().await; // hold the mutex → guard.try_lock() fails
         {
@@ -2844,7 +2841,7 @@ mod tests {
         );
     }
 
-    // ---- Task 5: FallbackPool builder ----
+    // ---- FallbackPool builder ----
 
     use crate::error::ProviderError;
     use crate::provider::{CompletionConfig, LlmProvider};
@@ -3012,7 +3009,7 @@ mod tests {
 
     #[test]
     fn test_duplicate_lineage_warns_but_builds() {
-        // duplicate lineage → build still succeeds (WARNING only, G2). Assert len=2.
+        // duplicate lineage → build still succeeds (a WARNING only). Assert len=2.
         let pool = FallbackPool::builder()
             .push(
                 Arc::new(MockProvider::new("a", "m1", "r")),
@@ -3047,7 +3044,7 @@ mod tests {
         assert_eq!(cands[1].model, "mb");
     }
 
-    // ---- Task 6: telemetry types ----
+    // ---- telemetry types ----
 
     #[test]
     fn test_rotation_kind_display() {
@@ -3072,11 +3069,11 @@ mod tests {
         );
     }
 
-    // ---- Task 23: RotationKind gains its variants ----
+    // ---- RotationKind's per-cause variants ----
 
     #[test]
     fn the_enum_becomes_non_exhaustive_so_the_next_cause_needs_no_further_major() {
-        // The same move ADR 007 made for ProviderError in 2.0.0. Today RotationKind is
+        // The same move 2.0.0 made for ProviderError. Today RotationKind is
         // pub, in the prelude and NOT non_exhaustive, so a new variant breaks every
         // consumer's exhaustive match — which is precisely why 3.1.0 had to smuggle
         // the distinction into a `detail` string.
@@ -3099,10 +3096,9 @@ mod tests {
 
     #[test]
     fn each_cause_has_its_own_variant_instead_of_riding_a_detail_prefix() {
-        // THIS TASK CANNOT USE `is_mage_local()`: Task 24 adds it, so a test that
-        // called it here would never reach Green — the Red/Green cycle of this task
-        // would end up depending on the next one. What THIS task introduces is the
-        // VARIANTS, proved by an EXHAUSTIVE match with no `_ =>`: if someone collapsed
+        // This test deliberately does NOT use `is_mage_local()`, which has tests of its
+        // own below. What it pins is the VARIANTS, proved by an EXHAUSTIVE match with no
+        // `_ =>`: if someone collapsed
         // two causes into one, or added one without deciding its consequence, this
         // stops compiling. Same property `provider_err_outcome` keeps, same reason.
         let all = [
@@ -3164,7 +3160,7 @@ mod tests {
         }
     }
 
-    // ---- Task 24: is_mage_local() ----
+    // ---- is_mage_local() ----
 
     #[test]
     fn the_consumer_does_not_have_to_memorise_which_variant_is_which() {
@@ -3359,7 +3355,7 @@ mod tests {
         assert!(ev.detail().chars().count() <= MAX_ROTATION_DETAIL_CHARS);
     }
 
-    // ---- Task 11: run_preflight (concurrent, timeout, fail-open) ----
+    // ---- run_preflight (concurrent, timeout, fail-open) ----
 
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3411,7 +3407,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_probe_failure_yields_none_and_does_not_abort() {
-        // S24 — a probe error degrades to unmeasured (None/None); preflight returns.
+        // A probe error degrades to unmeasured (None/None); preflight returns.
         let probe: Arc<dyn ProviderProbe> = Arc::new(FailingProbe);
         let caps = run_preflight(vec![("bad".to_string(), probe)]).await;
         let c = caps
@@ -3488,11 +3484,11 @@ mod tests {
         );
     }
 
-    // ---- Task 12: window pre-filter + digest R5a (fail-open) ----
+    // ---- window pre-filter + fail-open digest check ----
 
     /// The window floor the filter compares against.
     ///
-    /// Module level, not inside a test: all three R-6 tests read it, and a `const` in a
+    /// Module level, not inside a test: all three half-kept-probe tests read it, and a `const` in a
     /// function body is visible only there. Any value the measured window clears will do —
     /// what these tests assert is whether the candidate gets filtered, not the threshold.
     const MIN: usize = 1;
@@ -3503,7 +3499,7 @@ mod tests {
     /// A probe whose two halves answer after a settable delay.
     ///
     /// `test_support::MockProbe` fixes window and digest by constructor and has **no
-    /// delay**, which is precisely the variable R-6 is about: the defect is that a slow
+    /// delay**, which is precisely the variable these tests are about: the defect is that a slow
     /// `digest()` used to discard an already-returned `window()`.
     struct InstrumentedProbe {
         window_after: Duration,
@@ -3604,7 +3600,7 @@ mod tests {
 
         // And HERE the candidate IS filtered out, which is the opposite of its sibling and
         // is correct: `window_ok(None, _, true)` is false by design. Asserted so nobody
-        // "fixes" that asymmetry believing it an oversight — R-6 keeps what was measured,
+        // "fixes" that asymmetry believing it an oversight — the probe keeps what was measured,
         // it does not promise that what survived is enough to pass the filter.
         assert!(
             !window_ok(cap.window, MIN, true),
@@ -3903,8 +3899,8 @@ mod tests {
     /// filter admits the candidate, not that rotation claims it. Between the predicate and
     /// the outcome sits the digest verify, the only fail-closed direction in this
     /// subsystem, and that is what this covers. An absent digest is an UNRESOLVABLE digest,
-    /// which fail-open R5a trusts by the declared lineage — the crate's existing decision,
-    /// said out loud here so the R-6 fix does not reinvent it.
+    /// which the fail-open digest check trusts by the declared lineage — the crate's existing
+    /// decision, said out loud here so the half-kept probe does not reinvent it.
     #[tokio::test]
     async fn a_candidate_with_a_measured_window_and_no_digest_still_rotates() {
         let caps: BTreeMap<String, ModelCapability> =
@@ -3924,8 +3920,8 @@ mod tests {
     /// A capability with BOTH halves settable.
     ///
     /// `cap` fixed `window: None` with no parameter, so "measured window" was impossible to
-    /// build and R-6's third test could not state its own precondition. It is a SIBLING
-    /// rather than a widened `cap`: `cap` has five positional callers in this module, and
+    /// build and the third half-kept-probe test could not state its own precondition. It is a
+    /// SIBLING rather than a widened `cap`: `cap` has five positional callers in this module, and
     /// adding a parameter breaks all five for nothing.
     fn cap_with_window(window: Option<usize>, digest: Option<&str>) -> ModelCapability {
         ModelCapability {
@@ -3981,7 +3977,7 @@ mod tests {
         (Arc::new(LineageRegistry::new(init)), policy, state("cas"))
     }
 
-    /// Registry with TWO active mages (Melchior, Balthasar) — for the dynamic-R5a
+    /// Registry with TWO active mages (Melchior, Balthasar) — for the dynamic digest
     /// re-evaluation test.
     fn digest_case_two_active(
         mel: &str,
@@ -4129,7 +4125,6 @@ mod tests {
 
     #[test]
     fn test_window_ok_rejects_too_small_and_unknown_eligible_unless_strict() {
-        // S20
         assert!(!window_ok(Some(100), 1000, false)); // too small
         assert!(window_ok(None, 1000, false)); // unknown → eligible (non-strict)
         assert!(!window_ok(None, 1000, true)); // unknown → rejected (strict)
@@ -4138,7 +4133,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_claim_next_rejects_proven_digest_collision_and_reproposes() {
-        // S18 — R5a proven collision is rejected; the next unique candidate reserved.
+        // A proven digest collision is rejected; the next unique candidate reserved.
         let (r, p, mut s) = digest_case(
             "mx",
             Some("sha:a"),
@@ -4654,7 +4649,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_candidate_without_digest_is_accepted_trusting_lineage() {
-        // S19 — an unverifiable candidate digest is trusted (fail-open), not rejected.
+        // An unverifiable candidate digest is trusted (fail-open), not rejected.
         let (r, p, mut s) = digest_case("mx", Some("sha:a"), &[("d", "md")], vec![("md", None)]);
         assert!(
             r.claim_next(AgentName::Caspar, &p, &mut s).await.is_some(),
@@ -4664,7 +4659,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_active_unverifiable_digest_does_not_block_rotation() {
-        // S19b (was R5c×G3) — an ACTIVE mage's None digest must not block rotation.
+        // An ACTIVE mage's None digest must not block rotation.
         let (r, p, mut s) = digest_case("mx", None, &[("d", "md")], vec![("md", Some("sha:b"))]);
         assert!(
             r.claim_next(AgentName::Caspar, &p, &mut s).await.is_some(),
@@ -4674,7 +4669,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_digest_collisions_cleared_so_dynamic_r5a_reevaluated() {
-        // W1 — d collides with Melchior (sha:x) in call 1 → e reserved. Melchior
+        // d collides with Melchior (sha:x) in call 1 → e reserved. Melchior
         // departs, e spent → call 2 must RE-EVALUATE d (no longer colliding).
         let (r, p, mut s) = digest_case_two_active(
             "mm",
@@ -4685,7 +4680,7 @@ mod tests {
             vec![("md", Some("sha:x")), ("me", Some("sha:e"))],
         );
         let first = r.claim_next(AgentName::Caspar, &p, &mut s).await.unwrap();
-        assert_eq!(first.model, "me"); // d rejected (R5a), e reserved
+        assert_eq!(first.model, "me"); // d rejected (proven collision), e reserved
         r.release(AgentName::Melchior).await; // colliding mage departs
         s.used.insert("me".into());
         s.rotations_done += 1; // e spent; next rotation
@@ -4699,7 +4694,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_calling_agent_excluded_from_digest_check() {
-        // W6 — Caspar's OWN active digest equals its candidate's → must NOT self-collide.
+        // Caspar's OWN active digest equals its candidate's → must NOT self-collide.
         let (r, p, mut s) =
             digest_case_self("sha:self", &[("d", "md")], vec![("md", Some("sha:self"))]);
         assert!(
@@ -4708,7 +4703,7 @@ mod tests {
         );
     }
 
-    // ---- R-15: a degenerate digest pool is named, not silently degraded ----
+    // ---- a degenerate digest pool is named, not silently degraded ----
 
     /// Every candidate collides with the active mage's digest: the pool is exhausted and
     /// a proven collision is the ONLY thing that rejected anyone. That is a backend

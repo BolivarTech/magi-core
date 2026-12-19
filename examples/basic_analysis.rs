@@ -50,7 +50,7 @@ use std::time::Duration;
 /// On non-Windows platforms this is a no-op — terminals are already UTF-8
 /// by default on Linux/macOS.
 ///
-/// **MAGI R1 W15:** the SetConsoleOutputCP return value is checked; a failed
+/// The SetConsoleOutputCP return value is checked; a failed
 /// call (e.g., stdout redirected to a file with no console attached) emits
 /// a stderr warning instead of being silently ignored. Downstream consumers
 /// that pipe the example's output may still see codepage-related corruption
@@ -83,7 +83,7 @@ fn setup_console_encoding() {}
 mod tests {
     use super::*;
 
-    /// MAGI R1 W11 regression guard: ensures `setup_console_encoding`
+    /// Regression guard: ensures `setup_console_encoding`
     /// compiles and runs without panicking on both Windows and non-Windows.
     /// Does NOT verify the side effect (codepage change) — that requires a
     /// manual smoke test on a Windows console.

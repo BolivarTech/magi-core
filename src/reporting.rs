@@ -1166,7 +1166,7 @@ impl ReportFormatter {
     /// Optional sections are omitted entirely when their data is absent.
     pub fn format_report(&self, agents: &[AgentOutput], consensus: &ConsensusResult) -> String {
         // Delegates to the rotation-aware assembler with NO rotation data, so the
-        // output is byte-identical to the pre-MS2 format (empty rotations →
+        // output is byte-identical to the format before rotation existed (empty rotations →
         // `## Model Rotations` omitted; `estimated == false` → no note).
         self.format_report_with_rotations(agents, consensus, &BTreeMap::new(), false)
     }
@@ -1184,9 +1184,9 @@ impl ReportFormatter {
         rotations: &BTreeMap<AgentName, AgentRotation>,
         estimated: bool,
     ) -> String {
-        // Delegates with no extraction telemetry, so its own signature stays untouched.
-        // MS2 established this shape when `format_report` began delegating here; adding a
-        // parameter instead would be a second public break in a release whose only
+        // Delegates with no extraction telemetry, so its own signature stays untouched. The
+        // rotation release established this shape when `format_report` began delegating here;
+        // adding a parameter instead would be a second public break in a release whose only
         // intended one is the prompt guard.
         self.format_report_with_telemetry(agents, consensus, rotations, estimated, &BTreeMap::new())
     }
@@ -1299,7 +1299,7 @@ impl ReportFormatter {
         out.push_str(&self.format_banner(agents, consensus));
         out.push('\n');
 
-        // 1b. MS2 rotation sections (after the banner, before Key Findings). Each is
+        // 1b. Rotation sections (after the banner, before Key Findings). Each is
         //     empty when there was no rotation / no estimated model, preserving the
         //     byte-identical 2.0.x output on a plain run.
         out.push_str(&self.format_model_rotations(rotations));
@@ -1764,7 +1764,6 @@ mod tests {
 
     #[test]
     fn test_no_rotation_report_section_is_empty() {
-        // S16
         let f = ReportFormatter::new();
         let mut rots = std::collections::BTreeMap::new();
         rots.insert(
@@ -1783,7 +1782,6 @@ mod tests {
 
     #[test]
     fn test_single_hop_rotation_line_format() {
-        // S15
         let f = ReportFormatter::new();
         let mut rots = std::collections::BTreeMap::new();
         rots.insert(
@@ -1811,7 +1809,6 @@ mod tests {
 
     #[test]
     fn test_multi_hop_two_lines_in_order() {
-        // S17
         let f = ReportFormatter::new();
         let mut rots = std::collections::BTreeMap::new();
         rots.insert(
@@ -1881,7 +1878,7 @@ mod tests {
         }
     }
 
-    // -- BDD Scenario 15: banner width --
+    // -- banner width --
 
     /// All banner lines are exactly 52 bytes wide — `len()` counts bytes, and bytes are
     /// what the banner guarantees; the two coincide only because the content is ASCII.
@@ -1949,7 +1946,7 @@ mod tests {
         }
     }
 
-    // -- BDD Scenario 16: report sections --
+    // -- report sections --
 
     /// Report with mixed consensus contains 4 markdown headers (no Consensus Summary).
     #[test]
@@ -2640,7 +2637,7 @@ mod tests {
         assert!(report.failed_agents.is_empty());
     }
 
-    // -- T04: retried_agents tests --
+    // -- retried_agents tests --
 
     /// Default-constructed MagiReport has empty retried_agents BTreeSet.
     #[test]
@@ -2723,7 +2720,7 @@ mod tests {
         );
     }
 
-    /// BDD-12: `retried_agents` MUST NOT appear in the markdown report
+    /// `retried_agents` MUST NOT appear in the markdown report
     /// rendered by `format_report` (Python parity: telemetry stays JSON-only).
     /// The current architecture makes this structurally true — `format_report`
     /// only receives `(&[AgentOutput], &ConsensusResult)` and has no
@@ -2887,7 +2884,7 @@ mod tests {
         assert!(report.failed_agents.contains_key(&AgentName::Caspar));
     }
 
-    // -- S07: Dissent rendered as single line (summary-only) --
+    // -- Dissent rendered as single line (summary-only) --
 
     /// Two dissenters produce exactly two `**Name (Title)**:` header lines.
     #[test]
@@ -2964,7 +2961,7 @@ mod tests {
         );
     }
 
-    // -- S08: Finding line layout (single line, fixed-width columns, no detail) --
+    // -- Finding line layout (single line, fixed-width columns, no detail) --
 
     /// Finding detail text must not appear in the rendered findings section.
     ///
@@ -3203,7 +3200,7 @@ mod tests {
         );
     }
 
-    // -- S10: fit_content helper --
+    // -- fit_content helper --
 
     /// fit_content returns input unchanged when input length <= width.
     #[test]
@@ -3334,7 +3331,7 @@ mod tests {
         assert_eq!(tail_cut("abc", 1, "..."), "a...");
     }
 
-    // -- S10: Banner column alignment --
+    // -- Banner column alignment --
 
     /// All agent labels are left-aligned to the same column width (max_label_len).
     #[test]
@@ -3435,7 +3432,7 @@ mod tests {
         let b = make_agent(AgentName::Balthasar, Verdict::Approve, 0.8, "S", "R", "Rec");
         let c = make_agent(AgentName::Caspar, Verdict::Reject, 0.75, "S", "R", "Rec");
         let agents = vec![m.clone(), b.clone(), c.clone()];
-        // The consensus label must include the split — this is produced by the consensus engine (S05)
+        // The consensus label must include the split — this is produced by the consensus engine
         let consensus = make_consensus(
             "GO WITH CAVEATS (2-1)",
             Verdict::Approve,
@@ -3714,7 +3711,7 @@ mod tests {
         }
     }
 
-    // -- T6: MagiReport non_exhaustive + structured-field guard tests --
+    // -- MagiReport non_exhaustive + structured-field guard tests --
 
     /// Regression guard: format_findings must NOT render file, category, or id
     /// in the markdown output. These are JSON-only telemetry fields.
@@ -3885,7 +3882,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // Task 6 — `## Completions` in the human report (R-3).
+    // `## Completions` in the human report.
     // ---------------------------------------------------------------------
 
     fn rec(
@@ -3951,7 +3948,7 @@ mod tests {
             },
             C::Default
         )));
-        // 4. a control was asked — even when the answer is a measured zero (E-3c)
+        // 4. a control was asked — even when the answer is a measured zero
         assert!(is_noteworthy(&rec(
             Some(FinishReason::Stop),
             zero(),
@@ -3985,7 +3982,7 @@ mod tests {
         )
     }
 
-    /// E-3: three cut attempts for Caspar and one clean one for Melchior — all four rows
+    /// Three cut attempts for Caspar and one clean one for Melchior — all four rows
     /// render, in seat order then attempt order, once anything is noteworthy.
     #[test]
     fn the_completions_section_lists_every_attempt_when_one_is_noteworthy() {
@@ -4031,7 +4028,7 @@ mod tests {
         );
     }
 
-    /// E-3b: a clean run is byte-identical to a report that carries no completions at all.
+    /// A clean run is byte-identical to a report that carries no completions at all.
     #[test]
     fn a_clean_run_renders_no_completions_section_and_is_byte_identical() {
         let clean = CompletionRecord::new("m".to_string(), 16_384)
@@ -4052,7 +4049,7 @@ mod tests {
         );
     }
 
-    /// E-3c: a switch that WORKED is news — a measured zero under `Disabled` renders.
+    /// A switch that WORKED is news — a measured zero under `Disabled` renders.
     #[test]
     fn a_disabled_control_with_a_measured_zero_is_reported() {
         let r = CompletionRecord::new("glm".to_string(), 16_384)
@@ -4168,9 +4165,9 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // Task 13 — `CompletionRecord` and the `completions` field.
+    // `CompletionRecord` and the `completions` field.
     //
-    // The type and the field only. What POPULATES them is Task 13b, so the
+    // The type and the field only. What POPULATES them is tested with the dispatch, so the
     // assertions here are about honesty of construction and about the shape of
     // the serialized document, never about a run.
     // ---------------------------------------------------------------------
@@ -4233,7 +4230,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // Task 1 (4.2.0) — `CompletionRecord.control` and the forward-compat cliff
+    // `CompletionRecord.control` and the forward-compat cliff
     // seen from the RECORD, not just from the enum.
     // ---------------------------------------------------------------------
 
@@ -4268,10 +4265,10 @@ mod tests {
 
     #[test]
     fn the_unsupported_declaration_survives_the_conversion() {
-        // C-8's declaration is only worth anything if it reaches the report. A
-        // conversion that flattened it to `NotMeasured` would turn "this backend
-        // cannot do it" back into "nobody looked" — the exact ambiguity the typed
-        // state exists to remove.
+        // A provider's declaration that it cannot honour a control is only worth anything
+        // if it reaches the report. A conversion that flattened it to `NotMeasured` would
+        // turn "this backend cannot do it" back into "nobody looked" — the exact ambiguity
+        // the typed state exists to remove.
         let t = CompletionTelemetry::unmeasured().with_reasoning(ReasoningState::Unsupported {
             backend: "openai-compatible".to_string(),
             chars: Some(0),

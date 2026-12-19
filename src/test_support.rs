@@ -42,10 +42,10 @@ pub fn big_prompt(bytes: usize) -> String {
 
 /// The byte budget every diagnosis on `ProviderError::Process.stderr` fits within.
 ///
-/// Re-exported so a test in another crate asserts against the SAME constant the code
-/// applies, instead of a literal of its own. That is R-19's rule reaching a second
-/// table before it can go wrong: a test carrying its own copy of a bound compares the
-/// copy against itself and stays green when the bound moves.
+/// Re-exported so a test in another crate asserts against the SAME constant the code applies,
+/// instead of a literal of its own. That is the single-source rule for bounds reaching a second
+/// table before it can go wrong: a test carrying its own copy of a bound compares the copy against
+/// itself and stays green when the bound moves.
 ///
 /// Gated on `claude-cli` and NOT on a copy of the source constant's own three-feature
 /// list, which would be a second list to keep in step -- the defect one file over. The
@@ -210,7 +210,7 @@ pub(crate) fn with_claudecode<F: FnOnce()>(f: F) {
 //
 // The fixtures are CAPTURED from the real `claude --print --output-format json`
 // and then redacted, never hand-written. A hand-written envelope reproduces the
-// view the crate already has, which is exactly how R-26 survived: two rustdoc
+// view the crate already has, which is exactly how a false claim once survived: two rustdoc
 // blocks said "verified" while what they had been checked against was
 // `CliOutput` -- the crate's own view -- instead of the wire.
 //
@@ -233,10 +233,10 @@ pub(crate) fn with_claudecode<F: FnOnce()>(f: F) {
 // used.
 
 /// The captured failure envelope: `--model no-such-model-xyz`, redacted to the
-/// three fields a REQ consumes.
+/// three fields the crate consumes.
 pub const CAPTURED_404: &str = include_str!("providers/fixtures/envelopes/failure_404.json");
 
-/// The captured success envelope, redacted to the four fields a REQ consumes.
+/// The captured success envelope, redacted to the four fields the crate consumes.
 const CAPTURED_SUCCESS: &str = include_str!("providers/fixtures/envelopes/success_end_turn.json");
 
 /// Every key the redacted SUCCESS fixture is expected to carry, and no other.
@@ -251,7 +251,7 @@ pub(crate) const SUCCESS_KEEP_LIST: [&str; 4] = ["is_error", "result", "stop_rea
 ///
 /// Three and not four, although the raw capture DOES carry `stop_reason`
 /// (measured value: `"stop_sequence"`): a field consumed by the other envelope
-/// type is removed anyway, because no REQ consumes `stop_reason` on a failure.
+/// type is removed anyway, because the crate never consumes `stop_reason` on a failure.
 #[cfg(all(test, feature = "claude-cli"))]
 pub(crate) const FAILURE_KEEP_LIST: [&str; 3] = ["api_error_status", "is_error", "result"];
 
@@ -1002,7 +1002,8 @@ pub fn build_two_failing_with_single_free_fallback() -> Magi {
 }
 
 /// Melchior + Caspar both transport-fail with `Http 5xx` (NON-connection, so the
-/// endpoint-down latch never fires — that is S13's job). Only ONE free fallback
+/// endpoint-down latch never fires — that is
+/// [`build_two_network_failing_no_fallback_in`]'s job). Only ONE free fallback
 /// lineage (`zhipu`) exists → exactly one of them reserves it, the other gets
 /// `no_fitting_candidate`. Diversity is preserved (never a duplicated lineage).
 ///
@@ -1041,7 +1042,7 @@ pub fn build_two_network_failing_no_fallback() -> Magi {
 }
 
 /// Melchior + Caspar Network-fail (connection) with an EMPTY pool → the
-/// endpoint-down latch fires at the 2nd distinct connection lineage (S13).
+/// endpoint-down latch fires at the 2nd distinct connection lineage.
 ///
 /// `mode` selects how the three seats are dispatched.
 pub fn build_two_network_failing_no_fallback_in(mode: DispatchMode) -> Magi {
@@ -1131,7 +1132,7 @@ pub fn build_two_5xx_with_local_fallbacks() -> Magi {
 }
 
 /// Melchior + Caspar `Http 5xx` (NON-connection) with TWO free local fallbacks →
-/// both rotate successfully, no endpoint-down (S14).
+/// both rotate successfully, no endpoint-down.
 ///
 /// `mode` selects how the three seats are dispatched.
 pub fn build_two_5xx_with_local_fallbacks_in(mode: DispatchMode) -> Magi {

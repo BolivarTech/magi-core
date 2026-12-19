@@ -47,7 +47,7 @@ pub use crate::orchestrator::{
     SerialOrder,
 };
 
-// Rotation (MS2): declare fallbacks/lineages and read rotation telemetry.
+// Rotation: declare fallbacks/lineages and read rotation telemetry.
 pub use crate::rotation::{
     AgentRotation, CandidateEligibility, CondemnationScope, FallbackPool, IneligibilityCause,
     Lineage, ProviderProbe, RotationEvent, RotationKind,

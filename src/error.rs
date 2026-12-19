@@ -1659,7 +1659,7 @@ impl From<serde_json::Error> for MagiError {
 #[cfg(test)]
 mod tests {
 
-    // ---- Task 3b: the three response-contract variants ----
+    // ---- the three response-contract variants ----
 
     #[test]
     fn the_unit_of_separation_is_the_consequence_not_the_case() {
@@ -2008,7 +2008,7 @@ mod tests {
     use crate::provider::FinishReason;
     use crate::provider::ReasoningState;
 
-    // -- MS2: EndpointDown variant --
+    // -- EndpointDown variant --
 
     #[test]
     fn test_endpoint_down_variant_carries_lineages() {
@@ -2726,7 +2726,7 @@ mod tests {
         assert!(err.to_string().contains("Auth"), "{err}");
     }
     // ---------------------------------------------------------------------
-    // Task 14 — the empty-completion error names the budget that cut it.
+    // The empty-completion error names the budget that cut it.
     // ---------------------------------------------------------------------
 
     #[test]
@@ -2877,7 +2877,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // Task 1 (R-11) — a single implementation of marker truncation.
+    // A single implementation of marker truncation.
     // ---------------------------------------------------------------------
 
     #[test]
@@ -2963,14 +2963,14 @@ mod tests {
 
     #[test]
     fn mark_within_cap_marks_an_empty_input_too() {
-        // THERE IS NO EMPTY-INPUT CARVE-OUT, and this is the correction of a defect that
-        // a previous round of this plan introduced. It said that "" should come out "" without
-        // marker -- "nothing to truncate" -- and that CHANGES THE OUTPUT of `mark_truncated`:
+        // THERE IS NO EMPTY-INPUT CARVE-OUT. Letting "" come out "" without a marker --
+        // "nothing to truncate" -- would CHANGE THE OUTPUT of `mark_truncated`:
         // today, with budget 8176 and a cut of 0, it returns the marker. VERIFIED against
         // the tree, not reasoned.
         //
-        // And Task 1 is a REFACTOR whose verification is "the suite stays green", which CANNOT
-        // see that change unless there is a test for empty partial body. A
+        // And the refactor that unified the truncation sites is verified only by "the suite
+        // stays green", which CANNOT see that change unless there is a test for empty partial
+        // body. A
         // output change invisible to its own verification bucket is the worst
         // form of this defect.
         //

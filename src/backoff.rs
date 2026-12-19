@@ -341,12 +341,12 @@ mod tests {
             },
             "first valid wins even above cap"
         );
-        // Benign proxy merge, concordant segments -> honored (C1.2).
+        // Benign proxy merge, concordant segments -> honored.
         assert_eq!(
             parse_retry_after(&v(&["12, 12"]), CAP),
             RetryAfter::Honor(Duration::from_secs(12))
         );
-        // Discordant merged segments -> we do not guess (C1.1).
+        // Discordant merged segments -> we do not guess.
         assert!(matches!(
             parse_retry_after(&v(&["12, 30"]), CAP),
             RetryAfter::Unintelligible { .. }
@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn test_two_clients_desynchronize_on_exponential_path() {
-        // S3: the point of the jitter is NOT the range, it is that two clients
+        // The point of the jitter is NOT the range, it is that two clients
         // failing at once do NOT retry together.
         let (base, cap) = (Duration::from_secs(8), Duration::from_secs(60));
         let mut a = fixed(0.2);
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn test_two_clients_desynchronize_on_flat_path() {
-        // S4: the flat path needs it MORE than the exponential — without growth
+        // The flat path needs it MORE than the exponential — without growth
         // to separate them, they would retry in lockstep indefinitely.
         let flat = [RetryClass::Network];
         let (base, cap) = (Duration::from_secs(8), Duration::from_secs(60));
@@ -481,8 +481,8 @@ mod tests {
 
     #[test]
     fn test_retry_after_zero_path_desynchronizes_deterministically() {
-        // S14 (intersection C2 + B3 + formula path): a `Retry-After: 0` parses as
-        // absent (C2) and `next_backoff` receives `retry_after = None`, falling to
+        // Where a zero header meets the formula path: a `Retry-After: 0` parses as
+        // absent and `next_backoff` receives `retry_after = None`, falling to
         // the formula WITH full jitter. Two clients with distinct sources diverge.
         let (base, cap) = (Duration::from_secs(1), Duration::from_secs(60));
         let mut a = fixed(0.25);
@@ -591,7 +591,7 @@ mod tests {
             f64::NAN,
             f64::INFINITY,
             f64::NEG_INFINITY, // out: non-finite
-            -0.1,              // out: finite below (spec §9)
+            -0.1,              // out: finite below
             1.5,               // out: finite above
         ];
         for &rv in &RANDS {

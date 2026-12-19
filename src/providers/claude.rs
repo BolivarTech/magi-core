@@ -1121,9 +1121,9 @@ mod tests {
         ));
     }
 
-    // -- Task 11: telemetry the HTTP provider CAN report --
+    // -- telemetry the HTTP provider CAN report --
 
-    /// Step 3b: `stop_reason` and `usage` are read into the completion's
+    /// `stop_reason` and `usage` are read into the completion's
     /// telemetry. `"max_tokens"` maps to `FinishReason::Length` — the output
     /// budget cut, which is the signal the diagnosis axis exists to surface.
     /// An extended-thinking response that exhausts `max_tokens` comes back with a thinking
@@ -1605,7 +1605,8 @@ mod tests {
         );
     }
 
-    /// The other half of C-8: with nothing asked, nothing is declared. What pins
+    /// The other half of the unsupported-control declaration: with nothing asked, nothing is
+    /// declared. What pins
     /// that here is the FIXTURE, which carries no `thinking` block — so nothing
     /// was seen, and nothing-seen must be `NotMeasured`, never
     /// `Measured {{ chars: 0 }}`. Widen the fixture to include one and the

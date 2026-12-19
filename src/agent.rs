@@ -409,7 +409,7 @@ mod tests {
         }
     }
 
-    // -- BDD Scenario 26: agents with different providers --
+    // -- agents with different providers --
 
     /// Each agent uses its own provider (verify mock receives exactly 1 call).
     #[tokio::test]
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(p3.calls(), 1, "p3 should receive exactly 1 call");
     }
 
-    // -- BDD Scenario 27: factory with default and override --
+    // -- factory with default and override --
 
     /// Factory uses default provider for unoverridden agents, override for Caspar.
     #[tokio::test]
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(caspar.provider_name(), "caspar-special");
     }
 
-    // -- BDD Scenario 30: each agent identity produces a distinct prompt --
+    // -- each agent identity produces a distinct prompt --
 
     /// Melchior, Balthasar, and Caspar produce distinct mode-agnostic system prompts.
     #[test]
@@ -484,7 +484,7 @@ mod tests {
         assert_ne!(balthasar.system_prompt(), caspar.system_prompt());
     }
 
-    // -- BDD Scenario 31: with_prompts_from_directory with nonexistent path --
+    // -- with_prompts_from_directory with nonexistent path --
 
     /// with_prompts_from_directory returns MagiError::Io for nonexistent directory.
     #[test]
@@ -631,7 +631,7 @@ mod tests {
         let _agent = Agent::new(AgentName::Melchior, provider);
     }
 
-    // -- R-17: single-source (agent, mode) -> filename lookup --
+    // -- single-source (agent, mode) -> filename lookup --
 
     /// `lookup` resolves a covered pair and rejects an uncovered one, against a
     /// synthetic table the test owns (never `AGENT_FILES`).

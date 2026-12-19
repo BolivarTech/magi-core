@@ -499,7 +499,7 @@ mod tests {
         .to_string()
     }
 
-    // -- Task 3c: is_crate_defect -------------------------------------------
+    // -- is_crate_defect ---------------------------------------------------
 
     #[test]
     fn the_trigger_is_the_full_footprint_not_a_single_symptom() {
@@ -585,7 +585,7 @@ mod tests {
         assert!(!is_crate_defect(None, None, None, ""));
     }
 
-    // -- Task 6: the request types -------------------------------------------
+    // -- the request types --------------------------------------------------
 
     #[test]
     fn the_native_request_serialises_the_four_fields_the_endpoint_needs() {
@@ -616,7 +616,7 @@ mod tests {
         );
     }
 
-    /// E-10 (request half): `Enabled` puts `think: true`; the other two stay byte-identical.
+    /// Request half: `Enabled` puts `think: true`; the other two stay byte-identical.
     #[test]
     fn the_three_controls_serialise_to_true_absent_and_false() {
         let body = |c: ReasoningControl| {
@@ -636,7 +636,7 @@ mod tests {
         );
     }
 
-    // -- Task 7: the success response ----------------------------------------
+    // -- the success response -----------------------------------------------
 
     #[test]
     fn thinking_is_absent_in_n1_and_present_in_n2_and_both_parse() {
@@ -779,7 +779,7 @@ mod tests {
         }
     }
 
-    /// E-8: `gpt-oss:120b` ignores `think: false` — the capture carries `message.thinking`
+    /// `gpt-oss:120b` ignores `think: false` — the capture carries `message.thinking`
     /// anyway. Under `Disabled` that is `Unsupported`, and the length that came back is the
     /// proof. Under `Default` the same body is a plain measurement.
     #[test]
@@ -814,7 +814,7 @@ mod tests {
         );
     }
 
-    /// E-1b: the capture of `gpt-oss:120b` ignoring `think:false`, turned into the error a
+    /// The capture of `gpt-oss:120b` ignoring `think:false`, turned into the error a
     /// seat would report, names the control that was not honoured — with the number.
     #[test]
     fn an_ignored_control_reaches_the_empty_completion_message() {
@@ -839,8 +839,8 @@ mod tests {
         );
     }
 
-    /// The other half of E-8: a body WITHOUT thinking under `Disabled` is the control working,
-    /// a real zero.
+    /// The other half of the ignored `think: false` case: a body WITHOUT thinking under `Disabled`
+    /// is the control working, a real zero.
     #[test]
     fn disabled_with_no_thinking_is_a_measured_zero() {
         let r: NativeResponse = serde_json::from_str(FIX_THINK_CLOUD).unwrap(); // `ollama_wire.rs:452`
@@ -856,7 +856,8 @@ mod tests {
         );
     }
 
-    /// E-10b: a model with no channel asked to reason says so — the symmetric case of E-8.
+    /// A model with no channel asked to reason says so — the symmetric case of an ignored
+    /// `think: false`.
     #[test]
     fn a_backend_without_a_channel_declares_it_when_asked_to_reason() {
         let r: NativeResponse = serde_json::from_str(FIX_MISTRAL_THINK_TRUE).unwrap();
@@ -873,8 +874,8 @@ mod tests {
         );
     }
 
-    /// The sixth cell of the resolution table: `Enabled` with `thinking` present is the
-    /// control working, a real measurement -- the mirror of E-10b's silence.
+    /// The sixth cell of the resolution table: `Enabled` with `thinking` present is the control
+    /// working, a real measurement -- the mirror of a model without a channel staying silent.
     #[test]
     fn enabled_with_thinking_present_is_a_real_measurement() {
         let body = serde_json::json!({
@@ -1003,7 +1004,7 @@ mod tests {
         assert!(r.prompt_eval_count.is_none());
     }
 
-    // -- Task 8: the two native error forms ----------------------------------
+    // -- the two native error forms ------------------------------------------
 
     #[test]
     fn a_missing_model_is_a_404_with_a_single_error_key() {

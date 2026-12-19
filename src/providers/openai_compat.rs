@@ -855,8 +855,8 @@ impl LlmProvider for OpenAiCompatibleProvider {
         }
         // `send` returns an already-composed, redacted error: this file never builds one.
         let response = req.send().await?;
-        // C3.1 epoch: capture the receipt instant when the HEADERS arrive (the
-        // `send` future resolves on headers; the body is read below), and the raw
+        // Epoch of the `Retry-After` delay: capture the receipt instant when the HEADERS arrive
+        // (the `send` future resolves on headers; the body is read below), and the raw
         // `Retry-After`, in the same place the status is read.
         let received_at = Instant::now();
         let status = response.status();
@@ -1124,10 +1124,10 @@ mod tests {
         }
     }
 
-    /// C-9. This provider must never acquire the native routing that
+    /// This provider must never acquire the native routing that
     /// `OllamaProvider` uses — it stays the documented path for OpenAI cloud,
-    /// LocalAI, vLLM, LM Studio and llama.cpp-server (ADR 006). The only thing
-    /// Task 11 adds here is C-8's declaration.
+    /// LocalAI, vLLM, LM Studio and llama.cpp-server. The only thing
+    /// added here is the declaration of a control the provider cannot honour.
     ///
     /// Scans only the PRODUCTION half of this file, split at the `#[cfg(test)]`
     /// marker that opens this very module: `include_str!` embeds the whole
@@ -1434,7 +1434,7 @@ mod tests {
         assert_eq!(p.model(), "phi4-mini");
     }
     // ---------------------------------------------------------------------
-    // Task 12 — the compat wire read COMPLETE: `finish_reason`, the reasoning
+    // The compat wire read COMPLETE: `finish_reason`, the reasoning
     // channel and `usage`, plus the conversion that puts them in the telemetry.
     // ---------------------------------------------------------------------
 
@@ -1615,7 +1615,7 @@ mod tests {
         }
     }
 
-    // E-10c, the half that does not need `ReasoningSpelling` yet.
+    // The half of the undeclared-spelling case that does not need `ReasoningSpelling`.
     /// Without a declared spelling `Enabled` is exactly `Disabled`: nothing on the wire, and
     /// `Unsupported` declared — the provider never asked, so it cannot claim the control took.
     #[test]
@@ -1741,7 +1741,8 @@ mod tests {
         // `Disabled` that cannot honour it declares `Unsupported` even though the
         // body carries `message.reasoning` — in fact ESPECIALLY then, because the
         // reasoning being present is the proof the control had no effect.
-        // Resolving it the other way round overwrote C-8's declaration in silence.
+        // Resolving it the other way round overwrote the unsupported-control declaration in
+        // silence.
         let r: OpenAiResponse = serde_json::from_str(FIX_H).expect("fixture parses");
         let c = r
             .into_completion(16_384, false, ReasoningControl::Disabled, false)
@@ -1899,7 +1900,7 @@ mod tests {
         );
     }
 
-    // ---- Task 3 (4.2.0): a declared reasoning spelling, and the wire it puts it on ----------
+    // ---- a declared reasoning spelling, and the wire it puts it on ----------
 
     fn provider_with(spelling: Option<ReasoningSpelling>) -> OpenAiCompatibleProvider {
         let p = OpenAiCompatibleProvider::with_dialect(
@@ -1936,7 +1937,7 @@ mod tests {
         use ReasoningSpelling::*;
         const BASE_KEYS: usize = 4; // model, messages, the cap field, temperature
 
-        // E-9: Disabled under each spelling.
+        // Disabled under each spelling.
         let b = body_with(Some(EffortNone), Disabled);
         assert_eq!(b["reasoning_effort"], "none");
         assert_eq!(b.as_object().unwrap().len(), BASE_KEYS + 1);
@@ -1949,12 +1950,12 @@ mod tests {
         assert_eq!(b["reasoning"]["enabled"], false);
         assert_eq!(b.as_object().unwrap().len(), BASE_KEYS + 1);
 
-        // R-10 (c): Enabled under the one spelling that has an "on".
+        // Enabled under the one spelling that has an "on".
         let b = body_with(Some(ReasoningEnabledObject), Enabled);
         assert_eq!(b["reasoning"]["enabled"], true);
         assert_eq!(b.as_object().unwrap().len(), BASE_KEYS + 1);
 
-        // E-10d: the effort spellings have NO "on" — Enabled puts nothing on the wire.
+        // The effort spellings have NO "on" — Enabled puts nothing on the wire.
         for s in [EffortNone, EffortMinimal] {
             let b = body_with(Some(s), Enabled);
             assert!(
@@ -1973,7 +1974,7 @@ mod tests {
         }
     }
 
-    /// E-9c / E-10c: without a declaration the three controls produce the SAME bytes as the
+    /// Without a declaration the three controls produce the SAME bytes as the
     /// unadorned default.
     #[test]
     fn without_a_declared_spelling_no_control_changes_the_wire() {
@@ -1995,7 +1996,7 @@ mod tests {
         }
     }
 
-    /// E-9b: with a spelling on the wire the answer decides — absent or empty means the
+    /// With a spelling on the wire the answer decides — absent or empty means the
     /// control worked, text means it did not.
     #[test]
     fn with_a_declared_spelling_the_response_decides_whether_the_control_took() {
@@ -2039,7 +2040,7 @@ mod tests {
         }
     }
 
-    /// E-10, compat half: with a declared spelling and `Enabled` attempted, the response
+    /// Compat half: with a declared spelling and `Enabled` attempted, the response
     /// decides the opposite way from `Disabled` — text means the control worked, absent or
     /// empty means it was asked for and nothing came.
     #[test]
@@ -2084,7 +2085,7 @@ mod tests {
         }
     }
 
-    /// E-9c / E-10c / E-10d, telemetry half: nothing attempted ⇒ `Unsupported`, both controls,
+    /// Telemetry half: nothing attempted ⇒ `Unsupported`, both controls,
     /// with the length of whatever came back — byte-identical to 4.1.0's declaration.
     #[test]
     fn a_control_that_was_never_put_on_the_wire_is_declared_unsupported() {

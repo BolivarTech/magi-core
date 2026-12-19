@@ -965,7 +965,7 @@ pub(crate) enum ApiErrorStatus {
 ///
 /// The field comes from JSON this crate did not write, so a shape it cannot read must
 /// not kill the envelope: `result` is the only diagnosis the CLI gives, and losing it
-/// to a wire-format surprise is the same damage the whole REQ exists to avoid, entering
+/// to a wire-format surprise is the same damage this status field exists to avoid, entering
 /// through the type instead of through the range.
 ///
 /// Anything that is not a JSON integer becomes [`ApiErrorStatus::Unreadable`] -- a
@@ -1140,12 +1140,12 @@ pub(crate) fn label_reap_diagnosis(err: &dyn std::fmt::Display) -> String {
 /// * `raw` — the subprocess's raw stdout.
 /// * `reasoning` — the caller's [`ReasoningControl`], read only to decide
 ///   whether to DECLARE that this provider cannot honour
-///   [`ReasoningControl::Disabled`] (C-8) — `claude --print` exposes no flag
+///   [`ReasoningControl::Disabled`] — `claude --print` exposes no flag
 ///   for its reasoning channel at all, and `ClaudeCliProvider` does **not**
 ///   delegate to [`crate::providers::claude::ClaudeProvider`]: it is an
 ///   independent struct with its own `model_id`, so omitting this call would
-///   leave a provider declaring nothing — the exact silent no-op C-8 exists to
-///   stop.
+///   leave a provider declaring nothing — the exact silent no-op the declaration
+///   exists to stop.
 ///
 /// # Returns
 /// A [`Completion`] whose text has its code fences stripped, and whose telemetry
@@ -1229,7 +1229,7 @@ impl LlmProvider for ClaudeCliProvider {
     /// the `claude --print` CLI does not expose those flags — it uses its own
     /// server-side defaults. `config.reasoning` IS read, only to declare
     /// [`crate::provider::ReasoningState::Unsupported`] when the caller asked
-    /// to disable it (C-8): the CLI exposes no such flag either, and the
+    /// to disable it: the CLI exposes no such flag either, and the
     /// forbidden thing was never carrying on, it was carrying on in silence.
     /// Users who need fine-grained control should use
     /// [`ClaudeProvider`](crate::providers::claude::ClaudeProvider) (HTTP API)
@@ -1381,7 +1381,7 @@ mod tests {
 
     #[test]
     fn the_cli_status_is_classified_like_the_http_path() {
-        // E-3. Synthetic is ONLY the field the scenario varies; the shape stays
+        // Synthetic is ONLY the field the scenario varies; the shape stays
         // measured.
         let out = captured_failure_with_api_error_status(429);
         match parse_envelope(&out) {
@@ -1866,9 +1866,9 @@ mod tests {
 
     #[test]
     fn the_failure_envelope_deserializes_its_api_status() {
-        // The field is ADDED in this task -- R-3 consumes it in the next one -- so its
-        // deserialization is asserted HERE. Without this, the task ships a struct field
-        // whose only verification lives in another commit.
+        // The status-classification path consumes this field, but its deserialization is
+        // asserted HERE, on its own: otherwise the struct field's only verification would
+        // live in a test about something else.
         let raw = include_str!("fixtures/envelopes/failure_404.json");
         let out: CliOutput = serde_json::from_str(raw).expect("the captured envelope parses");
         assert_eq!(out.api_error_status, ApiErrorStatus::Value(404));
@@ -1877,7 +1877,7 @@ mod tests {
     #[test]
     fn an_absent_api_status_is_distinguishable_from_an_unreadable_one() {
         // THE WHOLE POINT OF THE THREE-STATE TYPE. With `Option<i64>` both cases were
-        // `None`, so the `warn!` R-3 adds promised a distinction the type could not
+        // `None`, so the status `warn!` promised a distinction the type could not
         // make: "there was no status" and "there was something I could not read" are a
         // local CLI failure and a wire-format regression, and they must not share a
         // value.
@@ -1956,7 +1956,7 @@ mod tests {
 
             // FOUR and THREE are different numbers and both are right: the raw failure
             // capture carries four fields exclusive to a failure and only ONE of them
-            // is consumed by a REQ, so after redaction its expected list has three.
+            // is consumed by the crate, so after redaction its expected list has three.
             //
             // EXACT count: one key too many is as much a defect as one too few.
             assert_eq!(obj.len(), expected.len(), "fixture keys: {:?}", obj.keys());
@@ -1965,7 +1965,7 @@ mod tests {
             }
 
             // NESTED, not just the root: a forbidden field under `usage` survives a
-            // root-level check -- which is exactly what R-35 is for.
+            // root-level check -- which is exactly what the nested redaction rule is for.
             if let Some(usage) = obj.get("usage").and_then(|u| u.as_object()) {
                 assert_eq!(usage.len(), 1, "usage keeps only output_tokens");
                 assert!(usage.contains_key("output_tokens"));
@@ -1980,7 +1980,7 @@ mod tests {
     // process-global state. The #[serial] attribute ensures they never run in
     // parallel, making them safe under both `cargo nextest` and `cargo test`.
 
-    // -- BDD Scenario 23: detects nested session --
+    // -- detects nested session --
 
     /// CLAUDECODE env var present returns Err(ProviderError::NestedSession) in constructor.
     #[test]
@@ -2103,7 +2103,7 @@ mod tests {
         });
     }
 
-    // -- BDD Scenario 18: command arguments --
+    // -- command arguments --
 
     #[test]
     #[serial]
@@ -2156,7 +2156,7 @@ mod tests {
         });
     }
 
-    // -- BDD Scenario 19: parses double-nested JSON --
+    // -- parses double-nested JSON --
 
     /// The envelope parser extracts the inner result from `{"is_error": false, "result": ...}`.
     #[test]
@@ -2166,7 +2166,7 @@ mod tests {
         assert_eq!(result, r#"{"agent":"melchior","verdict":"approve"}"#);
     }
 
-    // -- BDD Scenario 20: detects error in CLI response --
+    // -- detects error in CLI response --
 
     /// A failing envelope with no usable status is a `Process` failure.
     ///
@@ -2202,7 +2202,7 @@ mod tests {
         );
     }
 
-    // -- Task 11: telemetry the CLI provider CAN report --
+    // -- telemetry the CLI provider CAN report --
 
     /// The envelope in this test carries `usage.input_tokens` and no `stop_reason`,
     /// so `finish` stays `None` — which says "this envelope did not report it",
@@ -2231,9 +2231,9 @@ mod tests {
         );
     }
 
-    /// Task 11 / C-8: `ClaudeCliProvider` is an INDEPENDENT struct — it does not
-    /// delegate to `ClaudeProvider` — so omitting it would leave a provider
-    /// declaring nothing, exactly the silent no-op this task exists to stop.
+    /// `ClaudeCliProvider` is an INDEPENDENT struct — it does not delegate to
+    /// `ClaudeProvider` — so omitting the unsupported-control declaration would leave a
+    /// provider declaring nothing, exactly the silent no-op the declaration exists to stop.
     /// The `claude --print` CLI exposes no flag for its reasoning channel at
     /// all, so `Disabled` is DECLARED here too.
     #[test]
@@ -2273,7 +2273,7 @@ mod tests {
         );
     }
 
-    /// The other half of C-8: nothing asked, nothing declared.
+    /// The other half of the unsupported-control declaration: nothing asked, nothing declared.
     #[test]
     fn the_cli_provider_declares_nothing_when_reasoning_control_is_default() {
         use crate::provider::ReasoningState;
@@ -2284,7 +2284,7 @@ mod tests {
         assert_eq!(out.telemetry.reasoning, ReasoningState::NotMeasured);
     }
 
-    // -- BDD Scenario 21: strips code fences --
+    // -- strips code fences --
 
     /// extract_json removes ```json ... ``` wrapping.
     #[test]

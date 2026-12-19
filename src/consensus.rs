@@ -1028,7 +1028,7 @@ mod tests {
         }
     }
 
-    // -- BDD Scenario 1: unanimous approve --
+    // -- unanimous approve --
 
     /// Three approve agents produce STRONG GO with score=1.0.
     #[test]
@@ -1065,7 +1065,7 @@ mod tests {
         let _ = &result.conditions;
     }
 
-    // -- BDD Scenario 2: mixed 2 approve + 1 reject --
+    // -- mixed 2 approve + 1 reject --
 
     /// Two approve + one reject produces GO (2-1) with positive score.
     #[test]
@@ -1084,7 +1084,7 @@ mod tests {
         assert_eq!(result.dissent[0].agent, AgentName::Caspar);
     }
 
-    // -- BDD Scenario 3: approve + conditional + reject --
+    // -- approve + conditional + reject --
 
     /// Approve + conditional + reject produces GO WITH CAVEATS (2-1).
     #[test]
@@ -1102,7 +1102,7 @@ mod tests {
         assert_eq!(result.conditions[0].agent, AgentName::Balthasar);
     }
 
-    // -- S05: GO WITH CAVEATS includes split count --
+    // -- GO WITH CAVEATS includes split count --
 
     /// Three conditional agents produce GO WITH CAVEATS (3-0) (unanimous go side).
     #[test]
@@ -1315,7 +1315,7 @@ mod tests {
         );
     }
 
-    // -- BDD Scenario 4: unanimous reject --
+    // -- unanimous reject --
 
     /// Three reject agents produce STRONG NO-GO with score=-1.0.
     #[test]
@@ -1332,7 +1332,7 @@ mod tests {
         assert!((result.score - (-1.0)).abs() < 1e-9);
     }
 
-    // -- BDD Scenario 5: tie with 2 agents --
+    // -- tie with 2 agents --
 
     /// One approve + one reject (2 agents) produces HOLD -- TIE.
     #[test]
@@ -1347,7 +1347,7 @@ mod tests {
         assert_eq!(result.consensus_verdict, Verdict::Reject);
     }
 
-    // -- BDD Scenario 13: finding deduplication --
+    // -- finding deduplication --
 
     /// Same title different case merges into single finding with severity promoted.
     #[test]
@@ -1471,7 +1471,7 @@ mod tests {
         assert_eq!(result.findings[0].detail, "detail_b");
     }
 
-    // -- BDD Scenario 33: degraded mode caps STRONG labels --
+    // -- degraded mode caps STRONG labels --
 
     /// Two approve agents (degraded) produce GO (2-0) not STRONG GO.
     #[test]
@@ -1833,7 +1833,7 @@ mod tests {
         assert_eq!(result.agent_count, 3);
     }
 
-    // -- S03: dedup_key NFKC + casefold tests --
+    // -- dedup_key NFKC + casefold tests --
 
     /// dedup_key applies NFKC normalization: fullwidth Latin chars collapse to ASCII.
     /// "ＡＢＣ" (fullwidth) and "abc" must produce the same key after NFKC + casefold.
@@ -1873,7 +1873,7 @@ mod tests {
 
     /// dedup_key casefolding: all Greek sigma variants (Σ, σ, ς) fold to the same key.
     ///
-    /// Empirically verified (S03 Step 1):
+    /// Empirically verified:
     ///   Python: "ς".casefold() == "σ" (U+03C3)
     ///   caseless::default_case_fold_str("ς") == "σ" (U+03C3)
     /// Both agree, so all three variants are included in this test.
@@ -1942,7 +1942,7 @@ mod tests {
         assert_eq!(result.findings[0].severity, Severity::Critical);
     }
 
-    // -- S03: ordering regression tests --
+    // -- ordering regression tests --
 
     /// When Melchior reports first in the agent slice, the deduplicated finding's
     /// title comes from Melchior's form and sources list is [Melchior, Balthasar].
@@ -2018,7 +2018,7 @@ mod tests {
         assert_eq!(result.findings[1].title, "Beta Issue");
     }
 
-    // -- T5: stable id deduplication --
+    // -- stable id deduplication --
 
     /// Two colocated findings (same file+line+category, different title/agent) merge by
     /// stable id; severity is promoted; golden id matches Python cross-language vector.

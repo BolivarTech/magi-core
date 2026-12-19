@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(v.limits.max_findings, 5);
     }
 
-    // -- BDD-10: confidence out of range --
+    // -- confidence out of range --
 
     #[test]
     fn test_validate_rejects_confidence_above_one() {
@@ -406,7 +406,7 @@ mod tests {
         );
     }
 
-    // -- BDD-11: empty title after strip zero-width --
+    // -- empty title after strip zero-width --
 
     #[test]
     fn test_validate_rejects_finding_with_only_zero_width_title() {
@@ -432,7 +432,7 @@ mod tests {
         assert!(v.validate(&output).is_ok());
     }
 
-    // -- BDD-12: text field exceeds max_text_len --
+    // -- text field exceeds max_text_len --
 
     #[test]
     fn test_validate_rejects_reasoning_exceeding_max_text_len() {

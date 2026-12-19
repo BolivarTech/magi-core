@@ -1147,7 +1147,7 @@ mod tests {
         assert!(marked.ends_with(crate::error::TRUNCATION_MARKER));
     }
 
-    // -- Task 1 (R-11): the call-site tests only observable HERE --
+    // -- the call-site tests only observable HERE --
 
     #[test]
     fn mark_truncated_of_empty_text_returns_just_the_marker() {

@@ -318,7 +318,7 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_validate_prompt_tolerates_a_leading_bom() {
-        // R3 — the BOM is resolved in the encoding layer, not in the comparator.
+        // The BOM is resolved in the encoding layer, not in the comparator.
         let p = format!("\u{feff}intro\n{VERDICT_OPEN}\n{{ ...slot... }}\n{VERDICT_CLOSE}");
         validate_prompt(&p).expect("a leading BOM must not fail the contract");
     }
@@ -332,7 +332,7 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_validate_prompt_rejects_a_fabricable_block() {
-        // E19
+        // A block holding a complete, plausible verdict could be echoed as one.
         let p = format!("{VERDICT_OPEN}\n{}\n{VERDICT_CLOSE}", fabricable_object());
         assert!(matches!(
             validate_prompt(&p),
@@ -342,7 +342,7 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_validate_prompt_rejects_a_fabricable_block_inside_a_fence() {
-        // E19b — THE EVASION VECTOR the gate found. The guard applies the SAME
+        // THE EVASION VECTOR a review found. The guard applies the SAME
         // `strip_fence` as the parser, so a fence cannot hide a fabricable object. With
         // two separate implementations this prompt PASSED the guard (serde choked on the
         // fence) while the parser, which strips fences, would have accepted it.
@@ -358,7 +358,7 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_validate_prompt_counts_markers_in_a_cr_only_prompt() {
-        // E19c — inherits the R5 splitter via `locate_block`; `str::lines()` would count
+        // Inherits the line splitter via `locate_block`; `str::lines()` would count
         // zero markers here and wave the prompt through.
         let p = format!("intro\r{VERDICT_OPEN}\r{{ ...slot... }}\r{VERDICT_CLOSE}\rfin");
         validate_prompt(&p).expect("a CR-only prompt must validate");
@@ -366,10 +366,10 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_unassigned_validation_does_not_name_a_mage() {
-        // The debt T1 left behind, killed. `validate_prompt(&str)` cannot know the seat,
+        // `validate_prompt(&str)` cannot know the seat,
         // so its error must not claim one: a consumer checking their Caspar prompt used
         // to read "Melchior". An actively misleading error is worse than an honest
-        // "unassigned" (E20b).
+        // "unassigned".
         let err = validate_prompt("no markers here").unwrap_err();
         let msg = err.to_string();
         assert!(matches!(err, MagiError::PromptContract { agent: None, .. }));
@@ -385,7 +385,7 @@ mod tests_verdict_contract {
     #[test]
     fn test_seat_aware_validation_names_the_agent_and_mode() {
         // The path `build()` uses: the seat IS known, so the message says which of the
-        // three files to open (E20b).
+        // three files to open.
         let err =
             validate_prompt_for(Some(AgentName::Caspar), Some(Mode::Design), "nope").unwrap_err();
         let msg = err.to_string();
@@ -395,7 +395,7 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_the_error_is_actionable_on_its_own() {
-        // E20b — a consumer must be able to fix it without opening documentation: which
+        // A consumer must be able to fix it without opening documentation: which
         // rule broke, and how to check before deploying.
         let msg = validate_prompt("legacy prompt").unwrap_err().to_string();
         assert!(msg.contains("no verdict markers found"), "the rule: {msg}");
@@ -405,7 +405,7 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_guard_and_parser_agree_on_the_same_block() {
-        // E19d — the guard is a FAITHFUL simulation of the parser. Whatever the strict
+        // The guard is a FAITHFUL simulation of the parser. Whatever the strict
         // path accepts, the permissive path must see the SAME content; the only
         // admissible difference is that strict REJECTS invisibles.
         let fenced = format!("{VERDICT_OPEN}\n```json\n{{\"a\":1}}\n```\n{VERDICT_CLOSE}");
@@ -420,8 +420,8 @@ mod tests_verdict_contract {
 
     #[test]
     fn test_validate_prompt_uses_the_strict_predicate_on_our_own_files() {
-        // E21 — a zero-width inside a marker line is CORRUPTION in a file we ship, even
-        // though the same line in model output would be accepted (E9).
+        // A zero-width inside a marker line is CORRUPTION in a file we ship, even
+        // though the same line in model output would be accepted.
         let corrupt = format!("<MAGI_\u{200b}VERDICT>\nx\n{VERDICT_CLOSE}");
         assert!(matches!(
             validate_prompt(&corrupt),

@@ -952,9 +952,9 @@ impl MagiBuilder {
             );
         }
 
-        // MS2 (R3.2) — VALIDITY: reject empty/blank declared lineages before anything
+        // VALIDITY: reject empty/blank declared lineages before anything
         // else. This is malformed input (a `Lineage` is a declared label), distinct
-        // from the G2 diversity warning below; it fires even for a single-provider config.
+        // from the diversity warning below; it fires even for a single-provider config.
         for (agent, lineage) in &self.agent_lineages {
             if lineage.as_str().is_empty() {
                 return Err(MagiError::InvalidInput {
@@ -976,7 +976,7 @@ impl MagiBuilder {
                 }
             }
         }
-        // MS2 (G2) — DIVERSITY is a warning, never an error: two primaries may share
+        // DIVERSITY is a warning, never an error: two primaries may share
         // a lineage (a single-provider industrial user runs fine).
         {
             let mut seen = std::collections::BTreeSet::new();
@@ -1010,14 +1010,14 @@ impl MagiBuilder {
             }
         }
 
-        // MS3 (R14) — THE PROMPT CONTRACT GUARD. Every RESOLVABLE prompt must carry the
+        // THE PROMPT CONTRACT GUARD. Every RESOLVABLE prompt must carry the
         // verdict-marker block: the three embedded ones and every override, including
         // those loaded from `prompts_dir`.
         //
         // Placement: after the overrides merge above, so filesystem-loaded prompts are
         // covered too — those are exactly the ones a consumer is most likely to get
         // wrong. `AgentFactory::new` only stored an `Arc`; **no provider has been
-        // called**, and returning `Err` here means none ever is (E20).
+        // called**, and returning `Err` here means none ever is.
         //
         // This does NOT trigger retry or rotation: a stale prompt is not fixed by asking
         // the model again. It is a sibling of the validation path, not a child of it.
@@ -1042,10 +1042,10 @@ impl MagiBuilder {
             .rng_source
             .unwrap_or_else(|| Box::new(FastrandSource) as Box<dyn RngLike + Send>);
 
-        // MS2: engage the rotation subsystem when the user declares a fallback pool
+        // Engage the rotation subsystem when the user declares a fallback pool
         // OR probing primaries — the latter want window/digest measurement (and the
         // `ran_unmeasured` honesty flag) even with no pool to rotate into. Declaring
-        // NOTHING reproduces 2.0.x behavior exactly (R11/S1).
+        // NOTHING reproduces 2.0.x behavior exactly.
         let engage_rotation = self.fallback_pool.is_some() || !self.primary_probes.is_empty();
         let rotation_config = engage_rotation.then(|| {
             Arc::new(RotationConfig {
@@ -1087,7 +1087,7 @@ type DispatchOutcome = (
     BTreeMap<AgentName, String>,
     std::collections::BTreeSet<AgentName>,
     BTreeMap<AgentName, AgentRotation>,
-    // MS3 — per-agent rejected outputs, seeded for every dispatched agent so a clean
+    // Per-agent rejected outputs, seeded for every dispatched agent so a clean
     // seat certifies itself with an empty Vec. Read joined with the rotations above.
     BTreeMap<AgentName, Vec<ExtractionFailure>>,
     // 4.0.0 — one record per completion ATTEMPT, in the order the seat made them. NOT
@@ -1468,7 +1468,7 @@ impl Magi {
     pub async fn analyze(&self, mode: &Mode, content: &str) -> Result<MagiReport, MagiError> {
         // 1. Input validation — runs BEFORE the complexity gate so that
         //    stateful predicates (rate limiters, cache counters) do NOT
-        //    fire on oversized inputs. v0.5.0 MAGI R2 W5: gate-first
+        //    fire on oversized inputs. Before v0.5.0, gate-first
         //    ordering allowed adversarial side-effect burn on inputs
         //    that would have failed validation anyway.
         if content.len() > self.config.max_input_len {
@@ -1524,7 +1524,7 @@ impl Magi {
         };
 
         // 5. Dispatch agents in parallel with single-shot retry on schema/parse errors.
-        //    (v0.4.0 replaces launch_agents + process_results — MAGI R2 W9 atomic merge.)
+        //    (v0.4.0 merged launch_agents + process_results into one atomic step.)
         let (
             successful,
             failed_agents,
@@ -1538,11 +1538,11 @@ impl Magi {
         // 6. Consensus
         let consensus = self.consensus_engine.determine(&successful)?;
 
-        // 7. Report. The formatter assembles the whole report — banner, the MS2
+        // 7. Report. The formatter assembles the whole report — banner, the
         //    rotation sections, then the consensus sections — so the orchestrator
         //    never couples to the banner/section layout (no string-splicing). On a
         //    plain run (no rotation, nothing estimated) the output is byte-identical
-        //    to 2.0.x (R11).
+        //    to 2.0.x.
         let banner = self.formatter.format_banner(&successful, &consensus);
         let estimated = successful
             .iter()
@@ -1603,7 +1603,7 @@ impl Magi {
         // `build`). With no
         // pool (`rotation_config == None`) the dispatch path is byte-identical to
         // 2.0.x — same FSM, same failure strings, no registry, no endpoint-down
-        // (R11/S1). Each agent's configured model seeds a present, chain-empty
+        // Each agent's configured model seeds a present, chain-empty
         // telemetry record so `rotations` is populated on both paths.
         let agent_models: BTreeMap<AgentName, String> = agents
             .iter()
@@ -1718,10 +1718,10 @@ impl Magi {
         let initial_for_snapshot = initial.clone();
         let registry = Arc::new(LineageRegistry::new(initial));
 
-        // Preflight (R15): probe every probe-capable model (trio primaries + pool
+        // Preflight: probe every probe-capable model (trio primaries + pool
         // candidates) ONCE, CONCURRENTLY, before dispatch — caching window/digest so
         // the pure rotation policy reads them with zero I/O and never under the lock.
-        // A failed/timed-out probe degrades to unmeasured (fail-open, G3) — never an
+        // A failed/timed-out probe degrades to unmeasured (fail-open) — never an
         // abort. Providers without a probe contribute nothing (no window/digest).
         let probe_targets = collect_probe_targets(
             &agent_models,
@@ -1742,14 +1742,14 @@ impl Magi {
             )
             .await,
         );
-        // G2: warn (never error) if two primaries resolve to the SAME weights digest
+        // Warn (never error) if two primaries resolve to the SAME weights digest
         // — reduced ensemble diversity, but the run proceeds. Diversity never blocks
-        // the run; only a PROVEN collision during rotation (R5a) rejects a candidate.
+        // the run; only a PROVEN collision during rotation rejects a candidate.
         let trio_digests: Vec<Option<String>> = agent_models
             .values()
             .map(|m| capabilities.get(m).and_then(|c| c.digest.clone()))
             .collect();
-        // Latched with its two neighbours (R-18): it was the one builder warning left
+        // Latched with its two neighbours: it was the one builder warning left
         // outside the latch, and it repeated on every `analyze()` of a long-lived
         // orchestrator. The digests come from the preflight over configuration that
         // cannot change between calls, so a second telling would describe a state that
@@ -1757,7 +1757,7 @@ impl Magi {
         if digest_collision(&trio_digests).is_some() {
             self.warn_once(WarnOnce::SharedDigest);
         }
-        // Coarse lower bound on the raw payload (R16): reject only candidates whose
+        // Coarse lower bound on the raw payload: reject only candidates whose
         // measured window is smaller than the prompt itself would need. `chars/4` is
         // the standard rough token estimate — a pre-filter, not precise budgeting.
         let min_window_tokens = user_prompt.chars().count().div_ceil(CHARS_PER_TOKEN_EST);
@@ -1766,7 +1766,7 @@ impl Magi {
         // condition is the input-only one, so the cap is not passed at all.
         let output_cap = strict_context_guard.then_some(completion.max_tokens);
 
-        // MS3 — computed ONCE per run, here: the prompt exists (so `min_window_tokens`
+        // Computed ONCE per run, here: the prompt exists (so `min_window_tokens`
         // does) and no seat has been dispatched yet, which is exactly what the field
         // claims. `&BTreeMap::new()` / `&BTreeSet::new()` are not placeholders: nobody
         // has failed anything yet, and reading the registry here would make the snapshot
@@ -2073,7 +2073,7 @@ pub(crate) async fn dispatch_one_agent(
     retry_enabled: bool,
 ) -> PlainDispatch {
     // Attribution is STRUCTURAL here: the model is the one whose provider actually ran,
-    // so a failure can never be credited to a model that had not executed yet (E23c).
+    // so a failure can never be credited to a model that had not executed yet.
     let model = agent.provider_model().to_string();
     let config = effective_config(agent.provider().as_ref(), &config);
     let mut failures: Vec<ExtractionFailure> = Vec::new();
@@ -2145,14 +2145,14 @@ pub(crate) async fn dispatch_one_agent(
         attempt: 1,
         cause: first_err.cause,
     });
-    // Surface the TYPED cause the moment the output is rejected. Until MS3 the reason a
+    // Surface the TYPED cause the moment the output is rejected. Until 3.0.0 the reason a
     // mage failed was invisible: a recovered retry left it in retried_agents with no
     // record of why. The structured field is the diagnosis an operator needs, and it is
     // deliberately the cause and not the message - the message is prose, the cause is a
     // value you can filter and count on.
     // `agent`/`model` were both already in scope (`model` is the very value pushed into the
-    // `ExtractionFailure` four lines above) and named neither, the same gap R-7 closed on
-    // the rotating path's sibling event.
+    // `ExtractionFailure` four lines above) and named neither, the same gap the rotation
+    // event's model attribution closed on the rotating path's sibling event.
     // warn-once-exempt: per-attempt event, it reports what this model did on this call
     tracing::warn!(
         target: "magi_core::verdict",
@@ -2245,7 +2245,7 @@ pub(crate) async fn dispatch_one_agent(
         Err(f) => {
             // `attempt: 2` — the corrective retry, on the SAME model. The counter is
             // per-model by construction, so it restarts at 1 if a rotation happens later
-            // (E23c): that is what keeps "this model failed on its first try" readable.
+            // That is what keeps "this model failed on its first try" readable.
             failures.push(ExtractionFailure {
                 model,
                 attempt: 2,
@@ -3218,8 +3218,9 @@ async fn attempt_model(
         Err(f) => f,
     };
     // Attribution is STRUCTURAL: the model is the one whose provider actually ran, and
-    // ttempt restarts at 1 for each model because this function handles exactly one
-    // model. That is what makes E23c hold without depending on read ordering.
+    // `attempt` restarts at 1 for each model because this function handles exactly one
+    // model. That keeps each failure credited to its own model without depending on read
+    // ordering.
     failures.push(ExtractionFailure {
         model: provider.model().to_string(),
         attempt: 1,
@@ -3229,7 +3230,7 @@ async fn attempt_model(
     // and on this path it also explains a rotation that would otherwise look arbitrary.
     // `agent`/`model` were added so the text stopped saying "this model" without saying
     // which one — a consumer's own daily log had to cross timestamps against the
-    // rotation event to recover an identity this event already had in scope (R-7).
+    // rotation event to recover an identity this event already had in scope.
     // warn-once-exempt: per-attempt event, it reports what this model did on this call
     tracing::warn!(
         target: "magi_core::verdict",
@@ -3257,7 +3258,7 @@ async fn attempt_model(
         return ModelOutcome::Unexpected(first_err.error.to_string());
     }
     if !retry_enabled {
-        // Retry disabled → a schema failure rotates immediately (R6).
+        // Retry disabled → a schema failure rotates immediately.
         return ModelOutcome::Schema(first_err.error.to_string());
     }
 
@@ -3924,9 +3925,9 @@ pub(crate) async fn dispatch_one_agent_rotating(
     let mut current_provider = agent.provider().clone();
     let mut current_lineage = primary_lineage;
     let mut was_retried = false;
-    // Accumulates ACROSS rotations: each ttempt_model call appends its own model's
-    // records, so the sequence reads as the seat's full history and ttempt restarts
-    // at 1 per model (E23c).
+    // Accumulates ACROSS rotations: each `attempt_model` call appends its own model's
+    // records, so the sequence reads as the seat's full history and `attempt` restarts
+    // at 1 per model.
     let mut failures: Vec<ExtractionFailure> = Vec::new();
     // Same shape and the same reason: the seat's completion records accumulate ACROSS
     // rotations, so the sequence reads as its full history, one entry per attempt.
@@ -3978,7 +3979,7 @@ pub(crate) async fn dispatch_one_agent_rotating(
             condemns,
         } = match next_step(outcome) {
             NextStep::Commit(output) => {
-                // R19 honesty: the committed model ran on an ESTIMATED window unless
+                // Honesty: the committed model ran on an ESTIMATED window unless
                 // a probe measured an exact one. A model with no capability entry
                 // (non-probing) or a `None` window counts as unmeasured.
                 state.ran_unmeasured = capabilities
@@ -4332,7 +4333,7 @@ pub(crate) fn parse_validate_and_check(
         ));
     }
 
-    // R17 asks for a case-insensitive comparison, and DESERIALIZATION is what provides
+    // The identity check is case-insensitive, and DESERIALIZATION is what provides
     // it: `agent` is an `AgentName`, so by the time it gets here the name has already
     // been canonicalized — a wrong-case spelling never produces an `AgentOutput` at all,
     // it fails as invalid JSON. Comparing the enums is therefore exact AND satisfies the
@@ -4693,7 +4694,7 @@ mod tests {
         );
     }
 
-    // ---- Task 3b: the arms are proved HERE, not seventeen tasks later ----
+    // ---- the arms are proved HERE, next to the classifier ----
 
     /// The cause a rotation reports has the scope of the condemnation the run applies, for
     /// every outcome that rotates.
@@ -5315,7 +5316,7 @@ mod tests {
         }
     }
 
-    // -- Task 7 (MS2): rotation builder API — R3 (declared lineage), R11 (additive) --
+    // -- rotation builder API: declared lineages, additive to the default path --
 
     /// A builder without `with_fallback_pool` behaves exactly like `2.0.x` — no
     /// rotation — yet the `rotations` map is populated for the whole trio with empty
@@ -5408,10 +5409,10 @@ mod tests {
 
     /// A one-shot warning is emitted once however many times it is asked for.
     ///
-    /// R-18 existed because a third builder warning simply never got a flag: the two beside
-    /// it were latched, it was not, and it repeated on every `analyze()`. What failed there
-    /// was not the flag TYPE — it was that having one was up to whoever wrote the warning.
-    /// One shared gate is what makes forgetting impossible on the render side.
+    /// The latch exists because a third builder warning once simply never got a flag: the two
+    /// beside it were latched, it was not, and it repeated on every `analyze()`. What failed there
+    /// was not the flag TYPE — it was that having one was up to whoever wrote the warning. One
+    /// shared gate is what makes forgetting impossible on the render side.
     ///
     /// Two variants are exercised, not one, because a single-bit mistake is invisible with a
     /// single warning: a mask that used the same bit for everything would still emit each
@@ -5454,10 +5455,10 @@ mod tests {
 
     /// Every variant owns a distinct bit, and every bit fits the mask.
     ///
-    /// This replaces the `COUNT - 1` discriminant assert the plan sketched, and it is
-    /// strictly stronger: that one checks only the LAST variant, so inserting a variant in
-    /// the middle with a duplicated bit passes it. Two variants sharing a bit swallow one
-    /// warning for the rest of the process, which is R-18 with a different cause.
+    /// This replaces the `COUNT - 1` discriminant assert the plan sketched, and it is strictly
+    /// stronger: that one checks only the LAST variant, so inserting a variant in the middle with a
+    /// duplicated bit passes it. Two variants sharing a bit swallow one warning for the rest of the
+    /// process, which is the same repeating warning with a different cause.
     #[test]
     fn every_warning_owns_a_distinct_bit_inside_the_mask() {
         let targets: Vec<(String, Arc<dyn ProviderProbe>)> = Vec::new();
@@ -5482,7 +5483,7 @@ mod tests {
         );
     }
 
-    /// The provider `MagiBuilder::new` requires. It takes no part in the R-4 case.
+    /// The provider `MagiBuilder::new` requires. It takes no part in the stale-probe case.
     fn default_provider() -> Arc<dyn LlmProvider> {
         trio()
     }
@@ -5561,7 +5562,8 @@ mod tests {
         ))
     }
 
-    /// After R-1 the retry `warn!` is the ONLY carrier of the attempt count for a mage-local
+    /// Since an abandoned mage-local retry returns its original error, the retry `warn!` is
+    /// the ONLY carrier of the attempt count for a mage-local
     /// class: the error such a class returns is the original, which has no `AbandonReason` and
     /// no `attempts`. Nothing asserted that the line was emitted or that it named its three
     /// fields, so a refactor that tidied it -- or moved it behind a level check -- would leave
@@ -5632,8 +5634,9 @@ mod tests {
         );
     }
 
-    /// R10 is warn-ONLY: the event fires **and** the analysis still produces a report.
-    /// Asserting only the flag would leave "someone turned it into a rejection" undetected.
+    /// The oversized-input warning is warn-ONLY: the event fires **and** the analysis still
+    /// produces a report. Asserting only the flag would leave "someone turned it into a rejection"
+    /// undetected.
     #[tokio::test]
     async fn exceeding_the_threshold_warns_and_still_completes() {
         let log = EventLog::default();
@@ -5977,10 +5980,10 @@ mod tests {
             .count()
     }
 
-    /// R-15: a backend answering ONE digest for every model makes every candidate a
+    /// A backend answering ONE digest for every model makes every candidate a
     /// proven collision, the re-propose loop exhausts the pool, and until now the seat
     /// degraded with nothing naming why. It is named once per instance — born with the
-    /// cadence R-18 had to be given after the fact.
+    /// cadence the other builder warnings had to be given after the fact.
     #[tokio::test]
     async fn a_degenerate_digest_pool_is_named_once_per_instance() {
         use crate::test_support::MockProbe;
@@ -6183,9 +6186,9 @@ mod tests {
         );
     }
 
-    /// S23: two primaries with the SAME lineage → `build()` succeeds (emits a
+    /// Two primaries with the SAME lineage → `build()` succeeds (emits a
     /// WARNING), never `Err`. Diversity is advisory; a single-provider / duplicate
-    /// config must run (G2).
+    /// config must run.
     #[test]
     fn test_same_primary_lineage_warns_not_errors() {
         let b = MagiBuilder::new(Arc::new(MockProvider::success("d", "dm", vec!["r".into()])))
@@ -6205,7 +6208,7 @@ mod tests {
         );
     }
 
-    /// S23b: a primary whose lineage trims to "" is malformed input →
+    /// A primary whose lineage trims to "" is malformed input →
     /// `build()` must `Err(InvalidInput)`. Validity, not diversity — runs even for a
     /// single-provider config.
     #[test]
@@ -6222,7 +6225,7 @@ mod tests {
         );
     }
 
-    /// S23b: a pool candidate with an empty lineage is caught at
+    /// A pool candidate with an empty lineage is caught at
     /// `MagiBuilder::build()` (which sees the pool), not at pool construction.
     #[test]
     fn test_empty_pool_lineage_fails_build() {
@@ -6255,7 +6258,7 @@ mod tests {
         );
     }
 
-    // -- MS3 T10: extraction-failure telemetry with model attribution --
+    // -- extraction-failure telemetry with model attribution --
 
     /// A CLEAN run still says it was clean.
     ///
@@ -6537,7 +6540,7 @@ mod tests {
         assert!(old.extraction_failures.is_empty(), "absent means empty");
     }
 
-    // -- Task 9 (MS2): lost-signal endpoint-down recovery on abnormal exit (W18) --
+    // -- lost-signal endpoint-down recovery on abnormal exit --
 
     /// An abnormal agent exit (a `JoinError` standing in for a panicked latch
     /// holder) must recover `EndpointDown` from the registry latch, NOT from the
@@ -6592,7 +6595,7 @@ mod tests {
         );
     }
 
-    // -- BDD Scenario 1: successful analysis with 3 unanimous agents --
+    // -- successful analysis with 3 unanimous agents --
 
     /// analyze returns MagiReport with 3 outputs, consensus, banner, report, degraded=false.
     #[tokio::test]
@@ -6616,7 +6619,7 @@ mod tests {
         assert!(!report.report.is_empty());
     }
 
-    // -- BDD Scenario 6: degradation - 1 agent timeout --
+    // -- degradation - 1 agent timeout --
 
     /// 2 succeed + 1 timeout produces Ok(MagiReport), degraded=true, failed_agents contains agent.
     #[tokio::test]
@@ -6639,7 +6642,7 @@ mod tests {
         assert_eq!(report.agents.len(), 2);
     }
 
-    // -- BDD Scenario 7: degradation - 1 agent invalid JSON --
+    // -- degradation - 1 agent invalid JSON --
 
     /// 2 succeed + 1 bad JSON produces Ok(MagiReport), degraded=true.
     #[tokio::test]
@@ -6668,7 +6671,7 @@ mod tests {
         assert!(report.degraded);
     }
 
-    // -- BDD Scenario 8: 2 agents fail --
+    // -- 2 agents fail --
 
     /// 1 succeed + 2 fail returns Err(InsufficientAgents { succeeded: 1, required: 2 }).
     #[tokio::test]
@@ -6700,7 +6703,7 @@ mod tests {
         }
     }
 
-    // -- BDD Scenario 9: all agents fail --
+    // -- all agents fail --
 
     /// 0 succeed returns Err(InsufficientAgents { succeeded: 0, required: 2 }).
     #[tokio::test]
@@ -6735,7 +6738,7 @@ mod tests {
         }
     }
 
-    // -- BDD Scenario 14: LLM returns non-JSON --
+    // -- LLM returns non-JSON --
 
     /// Agent returns plain text, treated as failed, system continues with remaining.
     #[tokio::test]
@@ -6759,7 +6762,7 @@ mod tests {
         assert_eq!(report.agents.len(), 2);
     }
 
-    // -- BDD Scenario 28: Magi::new with single provider --
+    // -- Magi::new with single provider --
 
     /// new creates Magi with 3 agents sharing same provider, all defaults.
     #[tokio::test]
@@ -6783,7 +6786,7 @@ mod tests {
         assert_eq!(report.agents.len(), 3);
     }
 
-    // -- BDD Scenario 29: builder with mixed providers and custom config --
+    // -- builder with mixed providers and custom config --
 
     /// Builder sets per-agent providers and custom timeout.
     #[tokio::test]
@@ -6822,7 +6825,7 @@ mod tests {
         assert!(caspar_provider.calls() > 0);
     }
 
-    // -- BDD Scenario 32: input too large --
+    // -- input too large --
 
     /// Content exceeding max_input_len returns Err(InputTooLarge) without launching agents.
     #[tokio::test]
@@ -7092,7 +7095,7 @@ mod tests {
             // pattern; in-crate code can match exhaustively but uses `..` here
             // for consistency with the documented user-facing pattern.
             MagiError::SkippedByComplexityGate { reason, .. } => {
-                // Loop 1 I2: tightened from `contains("content_len") ||
+                // Tightened from `contains("content_len") ||
                 // contains("len")` — the loose disjunct would silently
                 // accept regressions to unrelated strings containing "len".
                 assert!(
@@ -7143,9 +7146,9 @@ mod tests {
         );
     }
 
-    // -- T08: integration tests via Magi::analyze --
+    // -- integration tests via Magi::analyze --
 
-    /// BDD-03: Melchior fails first attempt with empty JSON, recovers on
+    /// Melchior fails first attempt with empty JSON, recovers on
     /// retry. retried_agents contains Melchior, failed_agents empty.
     #[tokio::test]
     async fn test_analyze_populates_retried_agents_on_recovery() {
@@ -7183,7 +7186,7 @@ mod tests {
         assert_eq!(report.agents.len(), 3);
     }
 
-    /// BDD-05: Caspar fails both attempts; lands in failed_agents AND
+    /// Caspar fails both attempts; lands in failed_agents AND
     /// retried_agents. Degraded mode triggers (2/3 agents).
     #[tokio::test]
     async fn test_analyze_retry_also_fails_lands_in_both_sets() {
@@ -7216,7 +7219,7 @@ mod tests {
         assert!(report.degraded);
     }
 
-    /// BDD-06: Provider timeout for Balthasar — no retry, retried_agents empty.
+    /// Provider timeout for Balthasar — no retry, retried_agents empty.
     #[tokio::test]
     async fn test_analyze_no_retry_on_timeout_keeps_retried_empty() {
         let provider = Arc::new(
@@ -7284,7 +7287,7 @@ mod tests {
             report.retried_agents.is_empty(),
             "retry disabled => no retry telemetry"
         );
-        // MAGI R3 Melchior: tighten — must NOT see retry-failed prefix.
+        // Must NOT see retry-failed prefix.
         let mel_reason = &report.failed_agents[&AgentName::Melchior];
         assert!(
             !mel_reason.starts_with("retry-failed:"),
@@ -7292,7 +7295,7 @@ mod tests {
         );
     }
 
-    // -- T07: dispatch_one_agent retry FSM + BDD-19 no-retry suite --
+    // -- dispatch_one_agent retry FSM + no-retry suite --
 
     use crate::agent::CURRENT_AGENT_IDENTITY;
     use crate::test_support::RoutingMockProvider;
@@ -7422,7 +7425,7 @@ mod tests {
         assert!(!retried, "provider errors must NOT trigger retry");
     }
 
-    /// BDD-19: HTTP 500 does not retry.
+    /// HTTP 500 does not retry.
     #[tokio::test]
     async fn test_dispatch_one_agent_does_not_retry_on_http_500() {
         let provider = Arc::new(RoutingMockProvider::new().with_agent_responses(
@@ -7455,7 +7458,7 @@ mod tests {
         );
     }
 
-    /// BDD-19: HTTP 429 does not retry.
+    /// HTTP 429 does not retry.
     #[tokio::test]
     async fn test_dispatch_one_agent_does_not_retry_on_http_429() {
         let provider = Arc::new(RoutingMockProvider::new().with_agent_responses(
@@ -7485,7 +7488,7 @@ mod tests {
         assert!(!retried);
     }
 
-    /// BDD-19: Auth error does not retry.
+    /// Auth error does not retry.
     #[tokio::test]
     async fn test_dispatch_one_agent_does_not_retry_on_auth_error() {
         let provider = Arc::new(RoutingMockProvider::new().with_agent_responses(
@@ -7513,7 +7516,7 @@ mod tests {
         assert!(!retried);
     }
 
-    /// BDD-19: NestedSession error does not retry.
+    /// NestedSession error does not retry.
     #[tokio::test]
     async fn test_dispatch_one_agent_does_not_retry_on_nested_session() {
         let provider = Arc::new(
@@ -7538,7 +7541,7 @@ mod tests {
         assert!(!retried);
     }
 
-    /// BDD-19: Network error does not retry.
+    /// Network error does not retry.
     #[tokio::test]
     async fn test_dispatch_one_agent_does_not_retry_on_network_error() {
         let provider = Arc::new(RoutingMockProvider::new().with_agent_responses(
@@ -7565,7 +7568,7 @@ mod tests {
         assert!(!retried);
     }
 
-    /// BDD-08: first attempt validation error → retry hits provider error.
+    /// First attempt validation error → retry hits provider error.
     /// retried=true must be preserved (telemetry semantics).
     #[tokio::test]
     async fn test_dispatch_one_agent_retry_then_provider_error_marks_retried() {
@@ -7640,7 +7643,7 @@ mod tests {
         let _ = &CURRENT_AGENT_IDENTITY;
     }
 
-    // -- T06: parse_and_validate helper --
+    // -- parse_and_validate helper --
 
     /// parse_and_validate returns Ok for valid JSON + valid agent output.
     #[test]
@@ -7652,7 +7655,7 @@ mod tests {
     }
 
     /// parse_and_validate surfaces MagiError::Deserialization on bad JSON.
-    /// This is the variant that triggers retry in dispatch_one_agent (T07).
+    /// This is the variant that triggers retry in dispatch_one_agent.
     #[test]
     fn test_parse_and_validate_returns_deserialization_for_bad_json() {
         let validator = Validator::new();
@@ -7666,7 +7669,7 @@ mod tests {
 
     /// parse_and_validate surfaces MagiError::Validation when schema fields are valid
     /// JSON but fail validator rules (e.g., confidence out of range).
-    /// This is the other variant that triggers retry in dispatch_one_agent (T07).
+    /// This is the other variant that triggers retry in dispatch_one_agent.
     #[test]
     fn test_parse_and_validate_returns_validation_for_out_of_range_confidence() {
         let validator = Validator::new();
@@ -7684,7 +7687,7 @@ mod tests {
         );
     }
 
-    // -- parse_agent_response: EXTRACT-ONLY (MS3 T7) --
+    // -- parse_agent_response: EXTRACT-ONLY --
     //
     // The 18 tests that used to live here exercised the brace-scanning recovery
     // heuristic and its two bounds. They are gone with it: what they covered is now
@@ -8034,8 +8037,8 @@ mod tests {
         assert!(magi.is_ok());
     }
 
-    // -- T11: MagiBuilder API — for_mode / all_modes / rng_source --
-    // -- T13: CapturingMockProvider upgrade — explicit agent-routing table --
+    // -- MagiBuilder API — for_mode / all_modes / rng_source --
+    // -- CapturingMockProvider with an explicit agent-routing table --
 
     /// Mock provider with an explicit `(system_prompt → AgentName)` routing
     /// table. Eliminates the need to parse system-prompt content to infer
@@ -8049,7 +8052,7 @@ mod tests {
         captured: Arc<std::sync::Mutex<Vec<(String, String)>>>,
         /// Maps a recognized system prompt to the agent name the mock should
         /// emit in its JSON response.
-        routing: Arc<std::collections::HashMap<String, AgentName>>, // MAGI R3 W2
+        routing: Arc<std::collections::HashMap<String, AgentName>>,
     }
 
     impl CapturingMockProvider {
@@ -8299,7 +8302,7 @@ mod tests {
         );
     }
 
-    // -- T12: lookup_prompt resolution --
+    // -- lookup_prompt resolution --
 
     /// lookup_prompt prefers mode-specific override when both mode-specific and
     /// mode-agnostic overrides exist for the same agent.
@@ -8357,7 +8360,7 @@ mod tests {
     /// with_rng_source injects a fixed nonce observable in the captured user_prompt.
     #[tokio::test]
     async fn test_with_rng_source_injects_nonce_observable_in_user_prompt() {
-        // Strengthened per MAGI R2 W9 — not a no-op assertion; observes
+        // Not a no-op assertion; observes
         // the fixed nonce flowing through to the captured user_prompt.
         let captured: Arc<std::sync::Mutex<Vec<(String, String)>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -8386,7 +8389,7 @@ mod tests {
         );
     }
 
-    // -- T13: End-to-end integration tests --
+    // -- End-to-end integration tests --
 
     /// A mode-agnostic override registered via `with_custom_prompt_all_modes`
     /// must be forwarded as the system prompt to the targeted agent regardless
@@ -8504,7 +8507,7 @@ mod tests {
         std::fs::create_dir_all(&tmp.0).unwrap();
 
         // Create a temp dir with a custom melchior prompt file.
-        // The file content carries the verdict-marker contract because the MS3 guard
+        // The file content carries the verdict-marker contract because the prompt contract guard
         // validates filesystem-loaded prompts too — which makes this test double as the
         // proof that `prompts_dir` prompts are covered, not just builder-level ones.
         std::fs::write(
@@ -8684,7 +8687,7 @@ mod tests {
         }
     }
     // ---------------------------------------------------------------------
-    // Task 13b — populating `completions`: success AND failure, one entry per
+    // Populating `completions`: success AND failure, one entry per
     // ATTEMPT. Recording only the cut ones is the very blindness this release
     // exists to end, so the clean run is the first test, not an afterthought.
     // ---------------------------------------------------------------------
@@ -8789,9 +8792,9 @@ mod tests {
         );
     }
 
-    /// The three reasoning states E-1 names, each one reaching `failed_agents` through the
-    /// non-rotating path. Parametrised so the zero and the NotMeasured branches are asserted
-    /// end to end, not only at the `Display` (Checkpoint 2, Caspar).
+    /// The three reasoning states of an empty completion, each one reaching `failed_agents` through
+    /// the non-rotating path. Parametrised so the zero and the NotMeasured branches are asserted
+    /// end to end, not only at the `Display`.
     #[tokio::test]
     async fn the_failed_agent_detail_carries_the_reasoning_measurement_in_all_three_states() {
         let cases = [
@@ -8858,8 +8861,8 @@ mod tests {
         }
     }
 
-    /// The other channel E-1 names: a seat that ROTATES after the cut leaves the clause in
-    /// `rotations[seat].chain[0].detail()`. Same builders as
+    /// The other channel the clause travels by: a seat that ROTATES after the cut leaves the
+    /// clause in `rotations[seat].chain[0].detail()`. Same builders as
     /// `the_mage_local_arm_never_condemns_a_lineage_run_wide`, through `Magi` this time so the
     /// report is the thing asserted.
     #[tokio::test]
@@ -9661,7 +9664,7 @@ mod tests {
         rot.clone()
     }
 
-    /// R-7: the rotation event names the model whose attempt caused it and what that
+    /// The rotation event names the model whose attempt caused it and what that
     /// attempt measured — the two facts the reporter had to cross timestamps to recover
     /// from the `.magi/` log, because the event carried only `kind=empty_completion`.
     #[tokio::test]
@@ -9731,7 +9734,7 @@ mod tests {
         assert!(rot.contains("reasoning=\"unsupported\""), "{rot}");
     }
 
-    /// R-7: the rejection event stopped saying "this model" without saying which one — the
+    /// The rejection event stopped saying "this model" without saying which one — the
     /// text and the identity now agree, on the ROTATING dispatch path (`attempt_model`,
     /// reached only when a fallback pool or a primary probe is declared).
     #[tokio::test]
@@ -9784,7 +9787,7 @@ mod tests {
         assert!(!rejected.contains("this model"), "{rejected}");
     }
 
-    /// R-7: the SAME contract on the NON-rotating dispatch path (`dispatch_one_agent`,
+    /// The SAME contract on the NON-rotating dispatch path (`dispatch_one_agent`,
     /// `MagiBuilder::build()`'s 2.0.x default when no fallback pool and no primary probe is
     /// declared). "The rejection event names the agent and the model" is a class with two
     /// sites — this is the one the sibling test above does not reach, and it had `agent`/
@@ -9975,9 +9978,9 @@ x
     }
 
     // -----------------------------------------------------------------------
-    // MS2 — shared retry-budget helpers (Task 1a)
+    // Shared retry-budget helpers
     //
-    // Written here, once, because five MS2 tasks use them. A helper created twice is how
+    // Written here, once, because five groups of tests use them. A helper created twice is how
     // two of them diverge.
     // -----------------------------------------------------------------------
 
@@ -11362,11 +11365,11 @@ mod characterization_tests {
                 Condemnation::Model => {}
             }
 
-            // THE COUPLING `is_mage_local` <-> `is_retryable`, load-bearing and until now
-            // implicit. R-1's guarantee only BITES on a class that is both: only a retryable
-            // one reaches an abandon exit, and only a mage-local one comes back unwrapped. If
-            // either predicate moved, the guarantee would keep holding VACUOUSLY over a smaller
-            // set and nothing would say so.
+            // THE COUPLING `is_mage_local` <-> `is_retryable`, load-bearing and until now implicit.
+            // The unwrapped-original-error guarantee only BITES on a class that is both: only a
+            // retryable one reaches an abandon exit, and only a mage-local one comes back
+            // unwrapped. If either predicate moved, the guarantee would keep holding VACUOUSLY over
+            // a smaller set and nothing would say so.
             if is_mage_local(&err) && is_retryable(&err) {
                 reached += 1;
             }
