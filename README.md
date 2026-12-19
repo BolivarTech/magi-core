@@ -56,8 +56,9 @@ consensus engine synthesizes their verdicts into a unified report.
 >
 > **These figures are per seat.** In parallel mode the run takes about as long as its
 > slowest seat. With `DispatchMode::Serial` the seats run one after another, so the
-> worst case of the whole `analyze()` call is the sum over the dispatched seats plus the
-> preflight probes, up to three times `Magi::worst_case_per_seat()`. Size any timeout
+> worst case of the whole `analyze()` call is the sum over the dispatched seats, up to three
+> times `Magi::worst_case_per_seat()`, plus the preflight probes, each bounded by its own
+> timeout. Size any timeout
 > you wrap around `analyze()` for that sum; see [Dispatch Mode](#dispatch-mode).
 - **Cost control via complexity gate** *(v0.5)*: a caller-supplied predicate (`Fn(&str, &Mode) -> bool`) short-circuits `analyze` before any LLM dispatch. Composable patterns include length thresholds, rate limiters via atomic counters, and pre-flight cheap-model triage. See [Cost control](#cost-control-with-complexity-gate).
 - **Prompt-injection hardening**: 3-layer sanitization pipeline (normalize newlines → strip invisibles → neutralize headers) + 128-bit per-request nonce with fail-closed collision detection. Retry-feedback envelope has a parallel 4-layer defense covering Unicode-confusable dash variants.
