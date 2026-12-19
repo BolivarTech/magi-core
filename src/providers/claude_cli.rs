@@ -338,7 +338,9 @@ fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// O(entries of `dir`) per call. There is one sweep per CLI call, and each call already
 /// spawns a process: listing 33 512 entries took 155-209 ms on a Windows host, and 50 000
 /// entries 0.08 s on Linux. A run of `analyze()` pays one listing per CLI call it makes,
-/// so the ratio of sweep to call does not grow with the run.
+/// so the ratio of sweep to call does not grow with the run. The work is blocking file
+/// system I/O; [`ClaudeCliProvider::complete`] runs it on tokio's blocking pool, so it
+/// never holds an executor thread.
 fn sweep_orphans(
     dir: &std::path::Path,
     now: std::time::SystemTime,
@@ -1227,7 +1229,16 @@ impl LlmProvider for ClaudeCliProvider {
         user_prompt: &str,
         config: &CompletionConfig,
     ) -> Result<Completion, ProviderError> {
-        let prompt_file = TempFile::create(system_prompt).map_err(|e| ProviderError::Process {
+        // The sweep lists the whole temp directory, so the file is created on the blocking
+        // pool rather than on an executor thread the other seats share. If this future is
+        // dropped while it waits, the task still finishes and its unclaimed `TempFile` is
+        // dropped with it, which removes the file.
+        let contents = system_prompt.to_owned();
+        let created = tokio::task::spawn_blocking(move || TempFile::create(&contents))
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|created| created);
+        let prompt_file = created.map_err(|e| ProviderError::Process {
             exit_code: None,
             stderr: cap_to_error_budget(format!("failed to write the system prompt file: {e}")),
         })?;
