@@ -366,6 +366,11 @@ platform leftovers older than a day are swept before the next temp file is creat
 sweep has two limits: a process does not sweep its own leftovers until it has been creating
 temp files for a day, and nothing is swept if no later CLI call happens.
 
+One behavior of the CLI itself is outside this crate's control. When the API keeps answering
+with an error, the CLI may send further requests of its own that carry its default system
+prompt instead of yours. This was observed with 2.1.353 against a server that answered every
+request with HTTP 400, never on a successful call.
+
 ## Architecture
 
 ```

@@ -58,6 +58,11 @@ use tokio::process::Command;
 /// `is_connection == false`, so it is not a network failure, and its `detail` starts with
 /// `process error (exit_code=` followed by what the CLI printed.
 ///
+/// When the API keeps answering with an error, the CLI may send further requests of its own
+/// that carry its default system prompt instead of the one this provider passed. That was
+/// observed with 2.1.353 against a server that answered every request with HTTP 400; it was
+/// not observed on successful calls. This provider does not control those requests.
+///
 /// # Windows Limitation
 ///
 /// `child.kill()` on Windows uses `TerminateProcess`, which does not propagate to
