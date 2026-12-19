@@ -2393,8 +2393,15 @@ mod tests {
     /// Well-known SID of the `BUILTIN\Administrators` group.
     const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
+    /// Well-known SID of `OWNER RIGHTS`, which only narrows what the owner may do.
+    const OWNER_RIGHTS_SID: &str = "S-1-3-4";
+
     /// Returns the grantees of a file's allow-ACEs that are neither the user the process runs
-    /// as, nor `SYSTEM`, nor the Administrators group.
+    /// as, nor `SYSTEM`, nor the Administrators group, nor `OWNER RIGHTS`.
+    ///
+    /// `OWNER RIGHTS` is accepted because it grants nothing beyond what the owner already
+    /// holds: the owner is the user under a normal token and the Administrators group under an
+    /// elevated one, and both are accepted anyway.
     ///
     /// The comparison is against the token user, never the file owner: under an elevated
     /// token Windows makes the Administrators group the owner of new files, while the
@@ -2404,7 +2411,9 @@ mod tests {
         grantees
             .iter()
             .copied()
-            .filter(|sid| ![user_sid, SYSTEM_SID, ADMINISTRATORS_SID].contains(sid))
+            .filter(|sid| {
+                ![user_sid, SYSTEM_SID, ADMINISTRATORS_SID, OWNER_RIGHTS_SID].contains(sid)
+            })
             .collect()
     }
 
