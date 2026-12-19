@@ -439,9 +439,34 @@ seats that `4.0.0`'s own evidence campaign measured exhausting a cap this size
 (`kimi-k2.6`, `deepseek-v4-pro`) are not in this profile's trio, on purpose, for the same reason
 `S11` cannot go green cheaply (`magi-smoke.toml`). **A TIMEOUT is the other legitimate outcome on
 this profile** — 32 768 tokens at a cheap model's own pace can exceed the harness's time budget —
-and neither reading is a crate defect: both are properties of the profile. `S-EE6` is exercised
-for real only by the certificate run, against the product defaults, which is where the
-pathological reasoners this REQ exists to catch actually sit.
+and neither reading is a crate defect: both are properties of the profile.
+
+**On the product defaults the row skips too, and that skip is declared.** An earlier version of
+this section said the certificate run exercised `S-EE6` for real; it did not, and two runs on
+2026-09-21 showed it. The default trio never spent the cap either. A pinned reasoner was then
+measured against the real Caspar prompt, this harness's 250 000-byte payload and the 32 768-token
+default cap, on 2026-12-18: `deepseek-v4-pro:cloud`, `kimi-k2.6:cloud`, `deepseek-v4.1-flash:cloud`
+and `glm-5.3:cloud` all finished with `done_reason: stop`, between 4 582 and 31 776 tokens, in
+34 to 175 seconds. None reached the cap, so no model is pinned and the row has no cut to read.
+It says so in its own words: *no measured reasoner reaches the cap within the client timeout*.
+A `SKIP` with that cause is the expected result; it is never turned into a `PASS`. The row costs
+nothing beyond `Large62k`, which runs for other scenarios anyway, and the measurement itself took
+eight calls and about seven minutes. One more limit belongs here: the harness budget for
+`Large62k` is shorter than the crate's client timeout, so the client-timeout red cannot be
+observed on this run.
+
+**Reopening it.** When a newer reasoner might exhaust the cap, measure it before pinning it. Use
+the real Caspar prompt, the harness's large payload and the default cap. First a cheap speed
+probe: the cap must fit in 540 seconds (90 % of the client timeout), which needs
+32 768 / 540 ≈ 60.7 tokens per second. Then one call on the large payload and, if it reaches the
+cap, two more. Reaching the cap means three things together: `done_reason == "length"`, every
+token of the cap used, and a non-empty reasoning channel. Read the clock as well. A model is
+*declared* when all three calls reach the cap with a maximum of 450 seconds or less and a spread
+of 20 % or less; *marginal* when the maximum stays within 540 seconds but outside that band; and
+*fails* otherwise. Pin the first declared model, or the best marginal one if that is all there
+is. A pinned model then gets a native completion of its own, with a harness budget longer than
+the client timeout, so that a timeout red becomes observable. If nothing qualifies, the row stays
+a declared `SKIP` with its cause.
 
 ### Not to be confused with the MAGI gate's economy
 
