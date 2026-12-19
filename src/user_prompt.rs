@@ -155,7 +155,7 @@ static HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// `Cow<'_, str>` — borrowed if unchanged, owned if any header was neutralized.
 fn neutralize_headers(s: &str) -> Cow<'_, str> {
-    HEADER_RE.replace_all(s, "$1  $2$3")
+    HEADER_RE.replace_all(s, "  $1$2$3")
 }
 
 /// Unicode-confusable dash variants of `---RETRY-FEEDBACK---` that an
