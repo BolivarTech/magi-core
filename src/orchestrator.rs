@@ -9552,11 +9552,13 @@ mod tests {
         assert_eq!(rotation.chain[0].kind(), RotationKind::EmptyCompletion);
     }
 
-    /// R-7: the rotation event names the model whose attempt caused it and what that
-    /// attempt measured — the two facts the reporter had to cross timestamps to recover
-    /// from the `.magi/` log, because the event carried only `kind=empty_completion`.
-    #[tokio::test]
-    async fn the_rotation_event_names_the_model_and_the_measurement_that_caused_it() {
+    /// Runs one rotating seat whose primary returns an `EmptyCompletion` carrying `reasoning`,
+    /// recovers on a fallback, and returns the captured `"mage rotated to a new lineage"` line.
+    ///
+    /// # Panics
+    ///
+    /// When the seat does not recover or no rotation event was captured (test-only helper).
+    async fn rotation_event_line_for(reasoning: ReasoningState) -> String {
         let log = EventLog::default();
         let _guard = tracing::subscriber::set_default(log.clone());
 
@@ -9580,10 +9582,7 @@ mod tests {
                 telemetry: crate::provider::CompletionTelemetry::unmeasured()
                     .with_finish(FinishReason::Length)
                     .with_completion_tokens(32_768)
-                    .with_reasoning(ReasoningState::Measured {
-                        chars: 61_204,
-                        text: None,
-                    }),
+                    .with_reasoning(reasoning),
                 cap: 32_768,
             })],
         )) as Arc<dyn LlmProvider>;
@@ -9628,6 +9627,19 @@ mod tests {
             .iter()
             .find(|l| l.contains("mage rotated to a new lineage"))
             .unwrap_or_else(|| panic!("no rotation event: {lines:?}"));
+        rot.clone()
+    }
+
+    /// R-7: the rotation event names the model whose attempt caused it and what that
+    /// attempt measured — the two facts the reporter had to cross timestamps to recover
+    /// from the `.magi/` log, because the event carried only `kind=empty_completion`.
+    #[tokio::test]
+    async fn the_rotation_event_names_the_model_and_the_measurement_that_caused_it() {
+        let rot = rotation_event_line_for(ReasoningState::Measured {
+            chars: 61_204,
+            text: None,
+        })
+        .await;
         // `%` fields render without quotes, numbers as numbers (see `FieldWriter`): the
         // assertions match `name=value`, never the prose around it.
         for field in [
@@ -9639,6 +9651,52 @@ mod tests {
         ] {
             assert!(rot.contains(field), "missing `{field}` in: {rot}");
         }
+        assert!(!rot.contains("reasoning="), "{rot}");
+    }
+
+    #[test]
+    fn reasoning_tracing_fields_keeps_the_unsupported_token_when_chars_were_read() {
+        let unsupported = |chars| ReasoningState::Unsupported {
+            backend: "anthropic-cli".to_string(),
+            chars,
+            text: None,
+        };
+        assert_eq!(
+            reasoning_tracing_fields(&unsupported(Some(208))),
+            (Some(208), Some("unsupported"))
+        );
+        assert_eq!(
+            reasoning_tracing_fields(&unsupported(Some(0))),
+            (Some(0), Some("unsupported"))
+        );
+        assert_eq!(
+            reasoning_tracing_fields(&unsupported(None)),
+            (None, Some("unsupported"))
+        );
+        assert_eq!(
+            reasoning_tracing_fields(&ReasoningState::Measured {
+                chars: 208,
+                text: None
+            }),
+            (Some(208), None)
+        );
+        assert_eq!(
+            reasoning_tracing_fields(&ReasoningState::NotMeasured),
+            (None, Some("not_measured"))
+        );
+    }
+
+    /// S-MS4-04, end to end on the rotation event.
+    #[tokio::test]
+    async fn the_rotation_event_says_unsupported_even_when_the_channel_was_read() {
+        let rot = rotation_event_line_for(ReasoningState::Unsupported {
+            backend: "anthropic-cli".to_string(),
+            chars: Some(208),
+            text: None,
+        })
+        .await;
+        assert!(rot.contains("reasoning_chars=208"), "{rot}");
+        assert!(rot.contains("reasoning=\"unsupported\""), "{rot}");
     }
 
     /// R-7: the rejection event stopped saying "this model" without saying which one — the
