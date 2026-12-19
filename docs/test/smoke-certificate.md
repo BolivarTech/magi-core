@@ -1,14 +1,14 @@
 # Smoke Certificate
 
-- version: 4.2.0
-- commit: 43ff707
-- date: 2026-09-23 (UTC)
+- version: 5.0.0
+- commit: 2ce62a5
+- date: 2026-12-19 (UTC)
 - dependency mode: tree
-- real cost: 14 backend run(s) in 860.8s
-- rounds needed: 2
-- invocation: --smoke-2 --build-matrix --round 2
+- real cost: 16 backend run(s) in 252.3s
+- rounds needed: 1
+- invocation: --smoke-2 --build-matrix
 - fixtures: 0 declared, 0 verified by a live scenario, 0 unverified
-- result: 57 passed, 2 observed, 8 not passed, 67 total
+- result: 60 passed, 2 observed, 8 not passed, 70 total
 
 > NOTE: this certificate covers the ONE invocation named above. A green release is the      union of several — the preflight stops at its first failure, so the scenarios that need      it to stop at different steps cannot share a command line.
 
@@ -22,7 +22,7 @@
 [PASS] S10 run=large_62k — the large payload reached the model large IN TOKENS, not just in bytes
 [PASS] S11 run=large_62k — a reasoning trace was measured on the large-payload run
 [PASS] S11 run=large_62k — with the flag on, the trace carries its text as well as its length
-[SKIP] S-EE6 run=large_62k — a cut on the large payload arrives as `Length` with its reasoning characters, never as a client timeout (skipped: no attempt reached the cap, so there is no cut to read)
+[SKIP] S-EE6 run=large_62k — a cut on the large payload arrives as `Length` with its reasoning characters, never as a client timeout (skipped: no attempt reached the cap, so there is no cut to read; declared: no measured reasoner reaches the cap within the client timeout)
 [PASS] S1 run=no_backend — an outside LlmProvider fails typed, classified mage-local (never endpoint-down)
 [PASS] S2 run=happy_small — all three mages returned a verdict
 [PASS] S2 run=happy_small — the run is not degraded
@@ -74,8 +74,11 @@
 [PASS] S-R5a run=endpoint_blip — a run whose seats rotated past a connection blip completes with three verdicts
 [PASS] S-R5a run=endpoint_blip — every cut seat rotated away from its connection
 [PASS] S-R5b run=endpoint_down — a dead endpoint aborts the run with a typed EndpointDown
-[PASS] S-R7a run=dialect_max_tokens — the default dialect's cap reaches the backend: the completion comes back cut at the cap
-[OBSERVED] S-R7a run=dialect_max_tokens — what the backend reported for the capped completion, beside the verdict (observed: cap 16: finish length, 16 completion tokens, 2692 prompt tokens)
-[OBSERVED] S-R7b run=dialect_max_completion_tokens — the modern dialect's cap against this backend is recorded, not verified: a cut here means the backend now honours the field and the default's justification has changed (observed: the backend discarded the cap — cap 16: finish stop, 1487 completion tokens, 2692 prompt tokens)
+[PASS] S-R7a run=dialect_max_completion_tokens — the default dialect's cap reaches the backend: the completion comes back cut at the cap
+[OBSERVED] S-R7a run=dialect_max_completion_tokens — what the backend reported for the capped completion, beside the verdict (observed: cap 16: finish length, 16 completion tokens, 2801 prompt tokens)
+[OBSERVED] S-R7b run=dialect_max_tokens — the classic dialect's cap against this backend is recorded, not verified: it is the way back for a server that ignores the default (observed: the backend honours the field — cap 16: finish length, 16 completion tokens, 2801 prompt tokens)
 [PASS] S-EE8 run=native_reasoning_disabled — `Disabled` on a model that ignores it is declared `Unsupported`, not measured
 [PASS] S-EE10 run=native_reasoning_enabled — `Enabled` on a model that reasons only when asked produces a measured channel
+[PASS] S-D1 run=serial_dispatch — S-D1 no two completion requests were in flight at once
+[PASS] S-AR1 run=account_refused_invalid_key — an obviously invalid key ends the run in an account refusal that names the vendor, after one request
+[PASS] S-AR1 run=account_refused_invalid_key — the rejected key never appears in the rendered error, the per-seat causes or the report
