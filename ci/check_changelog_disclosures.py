@@ -39,22 +39,21 @@ from pathlib import Path
 # search after the token was removed -- a fixture that cannot go red. The
 # self-test asserts this for every row.
 DISCLOSURES = [
-    ("R-1  the empty-completion message gains a reasoning clause",
-     "all", ["EmptyCompletion", "characters"]),
-    ("R-3  the human report gains a completions section",
-     "all", ["## Completions"]),
-    ("R-6  the defaults move",
-     "all", ["32768", "DEFAULT_CLIENT_TIMEOUT", "operation_budget", "MagiConfig::timeout"]),
-    ("R-8  the native wire declares an ignored switch",
-     "all", ["ReasoningState::Unsupported", "ollama"]),
-    ("R-9  the compat wire gains an opt-in spelling",
-     "all", ["ReasoningSpelling"]),
-    ("R-10 the enabled position of the switch",
-     "all", ["ReasoningControl::Enabled"]),
-    ("R-1  rotation details widen",
-     "all", ["MAX_ROTATION_DETAIL_CHARS"]),
-    ("R-6  the budget admits a second honoured wait",
-     "all", ["Retry-After"]),
+    ("R-9  the http error text stops carrying the body",  "all", ["ProviderError::Http"]),
+    ("R-7  redirects are refused, never followed",         "all", ["RedirectRefused"]),
+    ("R-10 account refusals are classified apart",         "all", ["RotationKind::AccountRefused"]),
+    ("D6   the emitted-side summary key is renamed",       "all", ["emitted_side_summary", "majority_summary"]),
+    ("R-12 the CLI provider reads the prompt from a file", "all", ["--system-prompt-file"]),
+    ("U2   the auth error text stops carrying the server body", "all", ["ProviderError::Auth"]),
+    ("R-10 a lost quorum under an account refusal changes variant", "all", ["MagiError::AccountRefused"]),
+    ("R-19 header neutralization moves its two spaces",   "all", ["neutralize_headers"]),
+    ("R-23 findings carry and compare a quoted line",     "all", ["Finding::quote"]),
+    ("R-21 the strict guard counts the output cap",       "all", ["WindowBelowInputPlusCap"]),
+    ("R-22 a context-length 400 stops arriving as http",  "all", ["ProviderError::ContextLengthExceeded"]),
+    ("R-24 the default request dialect is renamed",        "all", ["Dialect::MaxCompletionTokens"]),
+    ("R-9b an unreadable retry hint is shown by length",   "all", ["RetryAfterUnintelligible"]),
+    ("R-9c debug output hides third-party text",           "all", ["body_len"]),
+    ("R-16 a configuration error stops arriving as a network error", "all", ["ProviderError::InvalidConfig"]),
 ]
 
 # Not silent -- the compiler announces them -- but they BREAK a strict build, so
@@ -81,7 +80,7 @@ DEPRECATED_HEADING = "### Deprecated"
 # CHANGELOG with nothing in the file to explain it. If a REQ does not land, its
 # rows come OUT of this list in the same reported decision that drops it. Pruning
 # is mechanical; what is inadmissible is pruning a row whose REQ DID land.
-APPLIES_TO = "4.2.0"
+APPLIES_TO = "5.0.0"
 
 # Versions EXAMINED and found to carry no silent change, with the reason. This is
 # the deliberate escape from the failure above: a docs-only patch does not need a
