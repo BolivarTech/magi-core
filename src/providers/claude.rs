@@ -1226,7 +1226,7 @@ mod tests {
 
     /// `reasoning_trace` is honoured on this wire too, on both reasoning arms.
     ///
-    /// It reads the thinking channel since this milestone, and reading a channel then throwing
+    /// It reads the thinking channel since `4.0.0`, and reading a channel then throwing
     /// away the payload someone opted into is the silent drop the reasoning contract forbids.
     #[test]
     fn the_opted_in_reasoning_trace_is_carried_on_the_anthropic_wire() {

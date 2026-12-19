@@ -1715,7 +1715,7 @@ mod tests {
         // listed three of the six named ones, so widening the attribution to `Schema` or
         // `EchoedExample` -- a real risk, since the budget branch was just widened once
         // already -- would have passed here in silence. A test that names a universal and
-        // iterates a subset is the vacuity this milestone keeps paying for.
+        // iterates a subset is a vacuity this crate keeps paying for.
         //
         // `Unterminated` and `MissingMarkers` are absent because they are the two the crate
         // DOES attribute; their behaviour is pinned by the tests above.

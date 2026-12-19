@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn into_completion_carries_the_telemetry_of_a_real_success() {
-        // CORRECTED against the fixture, not the plan: `native-N2.json` is a
+        // CORRECTED against the fixture, not the original assumption: `native-N2.json` is a
         // TRUNCATED success (empty content, done_reason "length"), so it cannot
         // exercise the non-empty-content branch — asserting `!c.text.is_empty()`
         // against it would never pass. `native-N1.json` is the real, complete
@@ -1055,7 +1055,7 @@ mod tests {
         // Sanity check, not proof: THIS fixture's request was not a `:cloud`-tagged
         // model (its `error` names "this-model-does-not-exist" verbatim), so this
         // assertion is vacuously true against it. The suffix-stripping claim in the
-        // rustdoc above comes from the base spec's evidence (D-8), captured outside
+        // rustdoc above comes from evidence captured by hand, outside
         // the corpus that shipped to `tests/fixtures/ec/` — not from this artifact.
         // The assertion is kept because the CONTRACT it encodes still holds
         // regardless: the model comes from the request that was sent, never from

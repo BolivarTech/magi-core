@@ -561,9 +561,9 @@ pub enum ProviderError {
         ///
         /// It exists because the variant that replaced the synthetic HTTP status inherited none
         /// of its `body`, and one of the cases routed here is a redirect-policy failure — where
-        /// the whole diagnostic value is WHICH endpoint refused. `3.1.0` spent a milestone
-        /// establishing that a redacted URL must still say which endpoint failed; dropping it
-        /// here would have taken that back for one path without anyone deciding to.
+        /// the whole diagnostic value is WHICH endpoint refused. Part of `3.1.0` went
+        /// into establishing that a redacted URL must still say which endpoint failed; dropping
+        /// it here would have taken that back for one path without anyone deciding to.
         ///
         /// Composed by the crate's single transport-error mapper, which is the only place that
         /// renders an endpoint at all — so whatever appears here is redacted by construction.
@@ -1039,7 +1039,7 @@ pub const MAX_EXTERNAL_MESSAGE_BYTES: usize = 400;
 // was one. The relation was load-bearing and implicit, held by the happy accident that 400 sits
 // far above the marker's 16 BYTES (its ellipsis is multi-byte, so that is not its 14 characters —
 // and bytes are what `len()` returns and what the subtraction spends). Stated here it becomes a
-// compile error rather than a surprise, which is the move this milestone makes wherever it can.
+// compile error rather than a surprise, which is what this crate does wherever it can.
 const _: () = assert!(MAX_EXTERNAL_MESSAGE_BYTES > TRUNCATION_MARKER.len());
 
 /// How an external provider's failure should be treated.
@@ -2771,8 +2771,8 @@ mod tests {
 
     #[test]
     fn a_contract_failure_can_still_say_which_endpoint_it_happened_on() {
-        // The property `3.1.0` spent a milestone establishing: a redacted URL must still name the
-        // endpoint that failed. Deleting the synthetic HTTP status took its `body` with it, and
+        // The property part of `3.1.0` went into establishing: a redacted URL must still name
+        // the endpoint that failed. Deleting the synthetic HTTP status took its `body` with it, and
         // one of the cases routed to the replacement is a redirect-policy failure — where WHICH
         // endpoint refused is the entire diagnostic. Review caught it going silently missing.
         let with = ProviderError::ResponseContract {
@@ -2802,7 +2802,7 @@ mod tests {
         // `failed_agents` and the serialized report — the most-shared, least-inspected
         // channel this crate has — so the defect ships even though nothing fails.
         //
-        // Asserted over the rendered text of the variants this milestone added rather
+        // Asserted over the rendered text of the variants listed below rather
         // than by scanning the source: a scan would have to reproduce Rust's literal
         // rules to avoid flagging ordinary indentation, and a check that is harder to
         // read than the thing it guards is the one that gets deleted.

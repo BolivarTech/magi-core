@@ -186,7 +186,7 @@ impl OpenAiResponse {
         let content = content.unwrap_or_default();
 
         // Assembled BEFORE the empty-content branch, deliberately. `resp-C.json` -- the capture
-        // this milestone is named after -- is an EMPTY completion whose `reasoning` field holds
+        // behind the empty-completion fix -- is an EMPTY completion whose `reasoning` field holds
         // the whole budget the model burned. Building the telemetry after the branch dropped
         // exactly that, so the report named the cut and lost its cause.
         //
@@ -1141,8 +1141,8 @@ mod tests {
         // `OllamaProvider` addresses the native endpoint as a SEGMENT LIST -- `&["api",
         // "chat"]` (ollama.rs) -- so the literal `/api/chat` never appears in routing code and
         // a copy of that idiom into this file would have walked straight past the assertion.
-        // A guard that reports success while guarding nothing is the defect class this
-        // milestone has already paid for nine times.
+        // A guard that reports success while guarding nothing is a defect class this
+        // crate has already paid for nine times.
         assert!(
             !production.contains("/api/chat"),
             "the compat provider must keep speaking the OpenAI wire format only"
@@ -1566,7 +1566,7 @@ mod tests {
         // The assertion inside the helper was PRESENT but not EXERCISED: deleting it left
         // the suite green, so the durable form of the CRLF fix was itself revertible. This
         // is the whole point of the helper -- a guard that silently widens to the whole file
-        // reports success while checking nothing, which is the class this milestone has now
+        // reports success while checking nothing, which is a class this crate has now
         // met in three different disguises.
         let _ = crate::provider::source_scan::production_half(
             "fn ships() {}

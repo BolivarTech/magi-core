@@ -3311,7 +3311,7 @@ mod tests {
     /// fit_content boundary at width=1: Python-literal fallback produces "a..." (4 bytes).
     ///
     /// For width < 4, the result length exceeds `width` (cannot fit ellipsis + 1 char).
-    /// This is an accepted edge case documented in the spec — a literal port of Python behavior.
+    /// This is an accepted edge case — a literal port of Python behavior.
     /// Callers should ensure `width >= 4` for sensible truncation.
     ///
     /// Exercised through [`tail_cut`], which is the code that actually implements the

@@ -867,7 +867,7 @@ fn trace_write_outcome_on_a_failure_path(write_outcome: &Result<(), WriteFailure
 /// Extracted from `complete()` rather than left inline, and the reason is the one
 /// the reviewer gave: the method had grown past 180 lines of nested matches over
 /// write outcomes, exit codes and envelope shapes, and a precedence rule inverted
-/// in there is exactly the defect this milestone exists to fix. The behaviour is
+/// in there is exactly the defect the precedence table exists to prevent. The behaviour is
 /// unchanged -- every arm returns the same error it returned inline.
 ///
 /// The caller has already established `!output.status.success()`; this function
@@ -903,7 +903,7 @@ fn classify_child_failure(
         Err(_) => {
             // CAPPED like everything else that reaches this field. The child's stderr
             // is arbitrary and `wait_with_output` reads it to EOF with no bound of its
-            // own -- this milestone's own scenario writes 4 MiB there -- while the
+            // own -- `tests/claude_cli_integration.rs` writes 4 MiB there -- while the
             // model-authored `result`, which is inherently modest, was already
             // bounded. Capping two of three producers and leaving the unbounded one is
             // the wrong two.
@@ -1469,9 +1469,9 @@ mod tests {
         // with `99..=600` and with `0..=99999`, so it cannot detect an off-by-one --
         // the same vacuity the oversized-result test corrects next door.
         //
-        // The range is a decision of this plan rather than of the spec, and it was
-        // escalated and kept: `Http.status` is `u16` and GOVERNS lineage condemnation,
-        // so putting a negative or a `99999` in there is not "an odd status" -- it is
+        // The range is this crate's own decision, and it was reviewed and kept:
+        // `Http.status` is `u16` and GOVERNS lineage condemnation, so putting a
+        // negative or a `99999` in there is not "an odd status" -- it is
         // fabricating one no server returned and letting it decide which lineage is
         // condemned.
         //
@@ -1551,7 +1551,7 @@ mod tests {
         // coverage.
         //
         // SEPARATE from its sibling below rather than a loop over both, and the reason
-        // is the one this milestone learned twice: a loop aborts on the first failing
+        // is one this crate learned twice: a loop aborts on the first failing
         // input, so the second shape would go unasserted exactly when the first
         // regresses -- which is the moment the second matters most.
         assert!(
@@ -1593,7 +1593,7 @@ mod tests {
         //   really stderr. Leaving the dominant path unlabelled made that sentence
         //   false the day it shipped.
         // * CAPPED, because this error reaches `failed_agents` and the serialized
-        //   report, and the cap was moved into `error.rs` by this very milestone so a
+        //   report, and the cap was moved into `error.rs` so that a
         //   `ProviderError` could bound what it carries.
         //
         // The existing tests on this path assert only the VARIANT, so none of them
@@ -1665,9 +1665,9 @@ mod tests {
     #[test]
     fn the_ms1_surface_this_milestone_consumes_is_reachable() {
         // COMPILATION probe, not a behaviour test: what it verifies is that these two
-        // items EXIST with the visibility this milestone needs, from THIS feature set.
+        // items EXIST with the visibility this module needs, from THIS feature set.
         // A grep finds the declaration and cannot see the `#[cfg]` that leaves it out
-        // -- which is exactly the trap this milestone hit with the error-body cap, so
+        // -- which is exactly the trap this crate hit with the error-body cap, so
         // repeating it inside the guard written to avoid it would be the whole joke.
         //
         // Under the stacked branch topology it is guaranteed by construction, so this
@@ -2175,7 +2175,7 @@ mod tests {
     /// against captured envelopes, where a genuine failure carries
     /// `subtype: "success"`. An invented fixture confirms the view the crate already
     /// has instead of contrasting it, which is how the whole class of defect this
-    /// milestone corrects survived.
+    /// test guards against survived.
     ///
     /// It now starts from the captured failure with its `api_error_status` removed,
     /// which is the same condition by a shape that was measured.

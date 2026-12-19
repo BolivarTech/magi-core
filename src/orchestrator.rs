@@ -1175,12 +1175,12 @@ pub struct Magi {
 /// gate check. Claiming the enum makes it impossible would be a false statement about the
 /// code beside it.
 ///
-/// # Deviation from the plan's sketch, and why
+/// # Why the variants carry payloads
 ///
-/// The sketch used a field-less enum with explicit discriminants plus
+/// The simpler shape is a field-less enum with explicit discriminants plus
 /// `assert!(Last as u32 == COUNT - 1)`. The variants carry payloads here, because a
 /// field-less enum forces the rendering data through a second parallel type whose variants
-/// can disagree with this one's at runtime — a hole where the sketch wanted a compile-time
+/// can disagree with this one's at runtime — a hole where that shape wanted a compile-time
 /// guarantee. `bit()` replaces the discriminant, and the discriminant assert is replaced by
 /// `every_warning_owns_a_distinct_bit_inside_the_mask`, which is **stronger**: the assert
 /// only checked the last variant, so a variant inserted in the middle with a duplicated bit
@@ -2946,7 +2946,7 @@ enum ModelOutcome {
     /// `register_transport_failure`, which condemns the lineage **run-wide**. `connection` only
     /// governs the endpoint-down latch, NOT the scope of the condemnation, so routing a
     /// mage-local cause through `Transport` with `connection: false` would still take the
-    /// lineage away from the other two seats — which is the defect this milestone exists to fix.
+    /// lineage away from the other two seats — which is the defect this variant exists to prevent.
     MageLocal { detail: String, kind: RotationKind },
     /// The backend generated nothing at all: a defect in THIS crate, not a model failure.
     ///
@@ -3717,7 +3717,7 @@ fn crate_defect_error(d: CrateDefectRecord, joined: &BTreeMap<AgentName, ()>) ->
 /// request of ours reaches one seat while two other lineages genuinely lose their connection —
 /// and whichever is reported is the one the operator investigates. Reporting the outage would
 /// send them to inspect an environment that is not at fault, which is the exact misdirection
-/// this milestone exists to remove, recreated one level up.
+/// the typed failure classes exist to remove, recreated one level up.
 ///
 /// Losing the outage costs nothing: it is environmental, it persists, and the next run reports
 /// it. Losing the defect costs the bug, because it hides in the noise of the normal.
@@ -3809,8 +3809,8 @@ pub(crate) fn resolve_abnormal_exit(
 ) -> Option<MagiError> {
     // The message names WHICH latch decided it. It used to say endpoint-down unconditionally,
     // which stopped being true the moment this started consulting both — so an abort caused by
-    // a defect of ours was logged as an outage. That is this milestone's own thesis, reproduced
-    // inside the abort path built to end it.
+    // a defect of ours was logged as an outage. That is the very misdiagnosis the typed failure
+    // classes exist to end, reproduced inside the abort path built to end it.
     match &decision {
         // warn-once-exempt: per-run abort event, said as the run it names ends
         Some(MagiError::CrateDefect { .. }) => tracing::warn!(
@@ -4958,7 +4958,7 @@ mod tests {
         // condemns the lineage RUN-WIDE for every seat regardless of `connection` — its own
         // rustdoc says so and that behaviour is deliberate for genuine transport faults. Routing
         // a content failure through it with `connection: false` would still take the lineage away
-        // from the other two mages, which is precisely the defect this milestone exists to fix.
+        // from the other two mages, which is precisely the defect the mage-local route exists to fix.
         let contract = ProviderError::ResponseContract {
             reason: ResponseContractCause::NoMessage,
             detail: String::new(),
@@ -5354,7 +5354,7 @@ mod tests {
     /// Collects `tracing` events as text, so a test can assert one was emitted.
     ///
     /// Hand-rolled on the `tracing` facade rather than pulled from `tracing-subscriber`: the
-    /// milestone adds no dependency, dev or otherwise, and the six no-op methods below are the
+    /// crate takes no extra dependency, dev or otherwise, and the six no-op methods below are the
     /// whole price of that.
     #[derive(Clone, Default)]
     pub(crate) struct EventLog(Arc<std::sync::Mutex<Vec<String>>>);
@@ -8965,8 +8965,8 @@ mod tests {
     /// Both latches can be set at once: our bad request reaches one seat while two other
     /// lineages genuinely lose their connection. Whichever the run reports is the one an
     /// operator investigates — and reporting the outage sends them to inspect an environment
-    /// that is not at fault. That is the exact misdirection this milestone exists to remove,
-    /// recreated one level up from where it was found.
+    /// that is not at fault. That is the exact misdirection the typed failure classes exist to
+    /// remove, recreated one level up from where it was found.
     ///
     /// The asymmetry decides it: an outage is environmental and persists, so losing it costs
     /// one run's diagnosis. A defect of ours that is masked hides in the noise of ordinary
@@ -9840,12 +9840,12 @@ mod tests {
         assert!(!rejected.contains("this model"), "{rejected}");
     }
 
-    /// The cross-milestone crossing: what the classifier decided is what the
+    /// The classifier and the snapshot agree: what the classifier decided is what the
     /// eligibility snapshot reports.
     ///
-    /// Each milestone passes its own gate and both touch `rotation.rs`, so their
-    /// interaction is verified by neither. The crossing is concrete: the classifier
-    /// decides whether a mage-local failure condemns a lineage run-wide, and the
+    /// The two were written and tested separately and both touch `rotation.rs`, so their
+    /// interaction is verified by neither suite on its own. The crossing is concrete: the
+    /// classifier decides whether a mage-local failure condemns a lineage run-wide, and the
     /// snapshot reads exactly that set to decide whether the other seats may use it.
     ///
     /// # Why both halves, and why the second one is not decoration
@@ -10790,7 +10790,7 @@ mod tests {",
             // produce: it ends all-Ok, so the criterion is never even evaluated with a
             // remaining handle. Its own fixture: seat 1 Ok, seat 2 Err, seat 3 still
             // pending, with seat 2 barriered behind seat 1's join so the state at the
-            // decision point is the one the spec names.
+            // decision point is the one under test.
             let aborted = |consensus| async move {
                 let (res, _) = analyze_with(one_ok_one_err_one_pending(), consensus).await;
                 matches!(res, Err(MagiError::EndpointDown { .. }))
@@ -11207,7 +11207,7 @@ mod characterization_tests {
     /// One row per `ProviderError` variant and inner cause, with TODAY's outcome.
     ///
     /// This is a photograph, not a TDD test: it is written and run against the untouched
-    /// tree, so it is born green. Its lasting value is downstream -- if a later milestone
+    /// tree, so it is born green. Its lasting value is downstream -- if a later change
     /// touched `provider_err_outcome`, this names the change row by row instead of letting it
     /// arrive mixed with an intended one.
     #[test]
@@ -11257,7 +11257,7 @@ mod characterization_tests {
     /// what it does NOT call.
     ///
     /// This IS a hand-written replica, and that is the declared limit of the arms it governs:
-    /// if a later milestone moved a `ModelOutcome`'s consequence, this table would go stale and
+    /// if a later change moved a `ModelOutcome`'s consequence, this table would go stale and
     /// the test would stay green.
     ///
     /// **Criteria (a) and (d) do not share that weakness** — they assert against

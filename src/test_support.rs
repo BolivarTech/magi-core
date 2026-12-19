@@ -797,7 +797,7 @@ impl LlmProvider for ScriptProvider {
                 )),
             Beh::BadJson => Ok(Completion::new(BAD_JSON.clone())),
             Beh::Truncated => Ok(Completion::new(TRUNCATED.clone())),
-            // Modelled on `resp-C.json`, the capture this milestone is named after: the model
+            // Modelled on `resp-C.json`, the capture behind the empty-completion fix: the model
             // spent the WHOLE budget reasoning and emitted nothing, so `completion_tokens`
             // equals the cap and the reasoning measurement is non-zero. A double that returned
             // a bare termination reason would let an integration test believe the empty path

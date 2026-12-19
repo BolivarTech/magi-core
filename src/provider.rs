@@ -436,8 +436,9 @@ impl FinishReason {
 ///
 /// The price is real and is stated rather than hidden: **adding a field to a variant here is a
 /// breaking change**, where adding one to a `ProviderError` variant is not. `4.0.0` already paid
-/// it once — `Unsupported` gained `chars` and `text` mid-milestone — so treat the shape as not
-/// yet settled, and prefer a new variant over a new field where the two would serve equally.
+/// it once — `Unsupported` gained `chars` and `text` while it was being built — so treat the
+/// shape as not yet settled, and prefer a new variant over a new field where the two would
+/// serve equally.
 #[non_exhaustive]
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReasoningState {
@@ -3076,7 +3077,7 @@ mod tests {
     /// wrong reason.
     fn fast_retry_cfg() -> RetryConfig {
         // Struct-literal update over `default()`, not sequential field assignment: the
-        // plan's own doctest idiom (`let mut cfg = RetryConfig::default(); cfg.x = ...;`)
+        // doctest idiom of `RetryConfig` (`let mut cfg = RetryConfig::default(); cfg.x = ...;`)
         // trips `clippy::field_reassign_with_default` under `-D warnings` once it appears
         // in a `#[cfg(test)]` module -- clippy does not lint doctests, which is why the
         // doctest itself gets away with it. Same values, same reasoning, syntax clippy
@@ -3215,7 +3216,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_limited_class_stops_at_its_own_count_not_at_max_retries() {
-        // The behaviour change of this milestone, pinned end to end rather than only through
+        // The attempt-limit behaviour, pinned end to end rather than only through
         // the `attempts_for` helper: `Network` is attempt-limited, so `max_retries = 3` does NOT
         // buy four attempts.
         //
@@ -4512,8 +4513,8 @@ mod tests {
     fn no_synthetic_http_status_survives_anywhere_in_the_crate() {
         // B-1/B-3, as a MECHANICAL check rather than a reading. The sentinel this looks for was
         // a contract failure wearing an HTTP error's clothes, and that disguise is the root
-        // cause of the whole milestone: it inherited run-wide semantics by carrying the wrong
-        // type.
+        // cause of the misdiagnosis the typed failure classes fixed: it inherited run-wide
+        // semantics by carrying the wrong type.
         //
         // The needle is BUILT from parts, so this test's own source does not contain it. The
         // same self-reference already made a sibling check pass while guarding nothing.

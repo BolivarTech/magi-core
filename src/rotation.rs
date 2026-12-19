@@ -518,7 +518,7 @@ pub enum IneligibilityCause {
 /// orchestrator passes no `SeatProgress` at all, so every seat reads as fresh. It
 /// exists so the function models the whole candidate
 /// filter rather than the five conditions that happen to be reachable pre-dispatch:
-/// a caller holding real per-seat state — the cross-milestone check does — gets the
+/// a caller holding real per-seat state — the classifier-and-snapshot test does — gets the
 /// other three, and a variant nothing can construct is a promise the code does not
 /// keep.
 #[derive(Debug, Default, Clone)]
@@ -729,7 +729,7 @@ struct RegistryInner {
 /// It does **not** carry `responded`: the registry does not know which seats answered — the
 /// ORCHESTRATOR does, because it is the one joining them. Filling that here would mean writing
 /// an empty vector meaning "not yet" into a field that reads as "none", which is the class of
-/// lie this milestone exists to remove.
+/// lie this crate refuses to tell.
 #[derive(Clone, Debug)]
 pub(crate) struct CrateDefectRecord {
     /// What was measured, with no causal claim attached.
@@ -3136,7 +3136,7 @@ mod tests {
     #[test]
     fn rotation_kind_serializes_to_snake_case_for_every_variant() {
         // Pins the wire form of ALL EIGHT variants — including the three that
-        // predate this milestone — as exact strings. This is what guarantees a
+        // predate the typed per-cause variants — as exact strings. This is what guarantees a
         // future `rename_all` change cannot silently alter an existing variant's
         // serialized form: `lowercase` and `snake_case` agree on
         // Transport/Schema/Timeout (single words) and diverge only on the
@@ -4413,7 +4413,7 @@ mod tests {
     /// They exist because the function is pure and reads per-seat state through a
     /// parameter. Without this test they are three public variants that nothing in
     /// the crate constructs — a promise the code does not keep, which is the exact
-    /// defect this milestone renamed a field to close.
+    /// defect a field was renamed to close.
     #[test]
     fn a_caller_holding_real_seat_state_produces_the_three_mid_run_causes() {
         let seats = [seat(AgentName::Caspar, "zhipu", "mc")].into();
