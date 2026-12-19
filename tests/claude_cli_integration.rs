@@ -885,3 +885,132 @@ async fn a_prompt_file_that_cannot_be_created_fails_as_a_process_error_without_s
         "the child must never have been spawned"
     );
 }
+
+/// Prefix of every prompt file the provider creates.
+const PROMPT_FILE_PREFIX: &str = "magi-core-system-prompt";
+
+/// How many times each drop order of the cancellation test below is repeated.
+const DROP_ORDER_ROUNDS: usize = 3;
+
+/// The prompt files left in `dir`.
+fn prompt_files_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .expect("the redirected temp dir is readable")
+        .map(|entry| entry.expect("a readable entry").path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(PROMPT_FILE_PREFIX))
+        })
+        .collect()
+}
+
+/// Polls `dir` every [`POLL_INTERVAL`] until it holds no prompt file; `false` if one is still
+/// there when `deadline` runs out.
+fn wait_until_no_prompt_file(dir: &std::path::Path, deadline: std::time::Duration) -> bool {
+    let start = std::time::Instant::now();
+    while !prompt_files_in(dir).is_empty() {
+        if start.elapsed() >= deadline {
+            return false;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    true
+}
+
+/// Polls `call` exactly once on `runtime`, which queues the creation of its prompt file.
+fn poll_once<F: std::future::Future>(
+    runtime: &tokio::runtime::Runtime,
+    mut call: std::pin::Pin<&mut F>,
+) {
+    runtime.block_on(std::future::poll_fn(|cx| {
+        assert!(
+            call.as_mut().poll(cx).is_pending(),
+            "the creation cannot be done yet"
+        );
+        std::task::Poll::Ready(())
+    }));
+}
+
+/// The window between creating the prompt file and handing it to the guard. The file is
+/// created on the blocking pool and the call awaits that task, so a call dropped there leaves
+/// the finished `TempFile` with nobody to claim it; tokio drops an unclaimed output, and that
+/// drop is what removes the file. Both orders are driven on a runtime whose blocking pool has
+/// ONE thread, so the pool runs its tasks in the order they were queued:
+///
+/// - dropped BEFORE the creation runs: a gate task occupies the only blocking thread, the call
+///   is polled once (which queues the creation) and dropped, then the gate opens;
+/// - dropped AFTER the creation finished but before the call resumed: the call is polled once,
+///   a sentinel queued behind the creation proves it finished, the file is seen on disk, and
+///   only then the call is dropped.
+///
+/// The temp dir is redirected to a fresh empty directory, so nothing else writes there. A
+/// creation that leaks its `TempFile` (forgotten, or kept somewhere that outlives the call)
+/// leaves the file behind and turns this red.
+#[test]
+#[serial]
+fn a_call_dropped_while_its_prompt_file_is_being_created_leaves_no_file() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime with one blocking thread");
+    let mut stub = StubCli::new().records_invocation(); // built BEFORE the temp dir moves
+    let provider = provider_for(&mut stub);
+    let dir =
+        std::env::temp_dir().join(format!("magi-core-dropped-creation-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a fresh temp dir");
+    let var = if cfg!(windows) { "TMP" } else { "TMPDIR" };
+    let restore = EnvVarRestore::set(var, &dir);
+    let config = CompletionConfig::default();
+    let drain_blocking_pool = || {
+        runtime
+            .block_on(async { tokio::task::spawn_blocking(|| ()).await })
+            .expect("the sentinel runs");
+    };
+
+    for _ in 0..DROP_ORDER_ROUNDS {
+        // Dropped before the creation runs.
+        let (open_gate, gate) = std::sync::mpsc::channel::<()>();
+        let gate_task = {
+            let _context = runtime.enter();
+            tokio::task::spawn_blocking(move || {
+                let _ = gate.recv();
+            })
+        };
+        let mut call = Box::pin(provider.complete(SYSTEM, USER_PROMPT, &config));
+        poll_once(&runtime, call.as_mut());
+        drop(call);
+        open_gate.send(()).expect("the gate task is waiting");
+        runtime.block_on(gate_task).expect("the gate task ends");
+        drain_blocking_pool();
+        assert!(
+            wait_until_no_prompt_file(&dir, CLEANUP_DEADLINE),
+            "a call dropped before its prompt file was created left {:?}",
+            prompt_files_in(&dir)
+        );
+
+        // Dropped after the creation finished, before the call resumed.
+        let mut call = Box::pin(provider.complete(SYSTEM, USER_PROMPT, &config));
+        poll_once(&runtime, call.as_mut());
+        drain_blocking_pool();
+        assert_eq!(
+            prompt_files_in(&dir).len(),
+            1,
+            "the finished creation must hold exactly one file until the call is dropped"
+        );
+        drop(call);
+        assert!(
+            wait_until_no_prompt_file(&dir, CLEANUP_DEADLINE),
+            "a call dropped after its prompt file was created left {:?}",
+            prompt_files_in(&dir)
+        );
+    }
+
+    drop(restore);
+    assert!(
+        stub.observed().is_none(),
+        "the child must never have been spawned"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
