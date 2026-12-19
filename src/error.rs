@@ -2042,6 +2042,30 @@ mod tests {
     }
 
     #[test]
+    fn an_auth_error_built_from_a_response_carries_its_status() {
+        let e = ProviderError::auth_from_response(401, "denied".to_owned());
+        assert!(
+            matches!(
+                e,
+                ProviderError::Auth {
+                    status: Some(401),
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn an_auth_error_the_crate_writes_carries_no_status() {
+        let e = ProviderError::auth_local("ANTHROPIC_API_KEY is not set".to_owned());
+        assert!(
+            matches!(e, ProviderError::Auth { status: None, .. }),
+            "{e:?}"
+        );
+    }
+
+    #[test]
     fn auth_with_an_http_status_does_not_display_the_server_body() {
         let err = ProviderError::Auth {
             message: "sk-ant-MARKER-401".into(),
