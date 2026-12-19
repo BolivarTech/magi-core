@@ -37,8 +37,8 @@ impl LlmProvider for MyBackend {
         // `ProviderError::external` is the only constructor an outside crate can reach, and
         // without it this line has no honest form: every variant is `#[non_exhaustive]`, so
         // `ProviderError::Network { message }` fails to compile with E0639. The alternatives left
-        // were all worse — claim `NestedSession` (a lie), return `Ok` with garbage (a lie the
-        // parser then has to catch), or panic (which takes the whole run down).
+        // were all worse — return `Ok` with garbage (a lie the parser then has to catch), or
+        // panic (which takes the whole run down).
         Err(ProviderError::external(
             "backend unreachable",
             ExternalErrorKind::Network,

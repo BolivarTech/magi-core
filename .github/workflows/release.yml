@@ -264,9 +264,8 @@ jobs:
       # it carries the cost line the earlier steps can produce. Wired anywhere earlier
       # it would read a section that does not exist yet and fail on every release.
       #
-      # Fifteen conditions, ONE PER ROW: a bag of tokens lets one row hide behind
-      # another's, and the sixteenth row of the contract is not here on purpose --
-      # R-1's derivation caveat is verified by reading.
+      # ONE CONDITION PER ROW: a bag of tokens lets one row hide behind another's.
+      # The rows and their count live in the script, not here.
       - run: python3 ci/check_changelog_disclosures.py --self-test
       - run: python3 ci/check_changelog_disclosures.py
       # `Cargo.lock` is NOT committed — this is a library, so the lock file is

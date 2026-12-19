@@ -432,9 +432,9 @@ pair — measured 2026-09-21: no time added that the run-to-run variance did not
 
 **`S-EE6` reads the existing `Large62k` run — no completion of its own.** It asserts that a
 length cut on the large payload carries its reasoning characters, never a client timeout, which
-is the property R-6 raised the default cap to preserve. **It SKIPPED on this profile, twice,
-measured 2026-09-21**: none of the cheap trio's three seats spent the raised 32 768-token cap
-reasoning on the large payload, so there was no cut to read. That is not a gap in coverage — the
+is the property that raising the default cap to 32 768 tokens in `4.2.0` was meant to preserve.
+**It SKIPPED on this profile, twice, measured 2026-09-21**: none of the cheap trio's three seats
+spent the raised 32 768-token cap reasoning on the large payload, so there was no cut to read. That is not a gap in coverage — the
 seats that `4.0.0`'s own evidence campaign measured exhausting a cap this size
 (`kimi-k2.6`, `deepseek-v4-pro`) are not in this profile's trio, on purpose, for the same reason
 `S11` cannot go green cheaply (`magi-smoke.toml`). **A TIMEOUT is the other legitimate outcome on
