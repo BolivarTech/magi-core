@@ -61,7 +61,7 @@ DISCLOSURES = [
 # `### Deprecated` subsection, which is what keeps a token from satisfying both
 # its content row and its deprecation with one mention.
 #
-# EMPTY for 4.2.0: the release deprecates nothing. The `### Deprecated` heading is
+# EMPTY for 5.0.0: the release deprecates nothing. The `### Deprecated` heading is
 # required ONLY when this list is non-empty; demanding an empty heading would make
 # every release without deprecations write a hollow section to satisfy the floor.
 DEPRECATIONS = []
@@ -322,9 +322,9 @@ def self_test():
             report(name, ok, "code=%s out=%r" % (code, blob))
 
     full = _full_section()
-    row_spelling = next(r for r in DISCLOSURES if r[2] == ["RedirectRefused"])
-    row_defaults = next(r for r in DISCLOSURES if "majority_summary" in r[2])
-    row_rotation = next(r for r in DISCLOSURES if r[2] == ["RotationKind::AccountRefused"])
+    row_redirect = next(r for r in DISCLOSURES if r[2] == ["RedirectRefused"])
+    row_summary = next(r for r in DISCLOSURES if "majority_summary" in r[2])
+    row_account = next(r for r in DISCLOSURES if r[2] == ["RotationKind::AccountRefused"])
 
     # 0. No label carries its own token. A label that did would keep the fixture
     #    green after the token was removed from it -- a case that cannot go red.
@@ -338,14 +338,14 @@ def self_test():
 
     # 2. One single-token row removed -> FAIL naming it.
     case("2  one row missing is named", 1,
-         full.replace(_row_line(row_spelling[0], row_spelling[2]), ""),
-         row_spelling[0])
+         full.replace(_row_line(row_redirect[0], row_redirect[2]), ""),
+         row_redirect[0])
 
-    # 3. A multi-token row needs EVERY token: dropping one of the four defaults is
-    #    red even though the other three and every other row are present.
+    # 3. A multi-token row needs EVERY token: dropping the old key of the renamed one is
+    #    red even though the new key and every other row are present.
     case("3  a multi-token row needs every token", 1,
          full.replace("`majority_summary`", "the old key"),
-         "%s -- missing: majority_summary" % row_defaults[0])
+         "%s -- missing: majority_summary" % row_summary[0])
 
     # 4. Tokens only in an OLD section -> FAIL. Without scoping, the floor
     #    approves by looking at the past.
@@ -361,7 +361,7 @@ def self_test():
     #    LONGER identifier does not satisfy its row.
     case("6  a token cannot hide inside a larger one", 1,
          full.replace("`RotationKind::AccountRefused`", "`RotationKind::AccountRefusedV2`"),
-         "%s -- missing: RotationKind::AccountRefused" % row_rotation[0])
+         "%s -- missing: RotationKind::AccountRefused" % row_account[0])
 
     # 7. The boundary logic per END, directly. A number inside a larger number does
     #    not count; a token that starts on `#` has no start boundary and still counts
@@ -378,10 +378,10 @@ def self_test():
 
     # 8. The `### Deprecated` body is EXCLUDED from row search: a row whose only
     #    mention sits under that heading is red, even with no deprecations declared.
-    moved = full.replace(_row_line(row_spelling[0], row_spelling[2]), "") \
+    moved = full.replace(_row_line(row_redirect[0], row_redirect[2]), "") \
         .replace("## [4.1.0]", "%s\n\n- `RedirectRefused` noted here only.\n\n## [4.1.0]"
                  % DEPRECATED_HEADING)
-    case("8  the Deprecated body does not satisfy a row", 1, moved, row_spelling[0])
+    case("8  the Deprecated body does not satisfy a row", 1, moved, row_redirect[0])
 
     # 9. Another version -> FAIL, never SKIP. A skip would disarm the floor on the
     #    next bump: it would pass having checked nothing, on the release path.
@@ -421,7 +421,7 @@ def self_test():
     report("12 an empty Deprecated does not collapse lines",
            "- first line\n- second line" in rebuilt, "rebuilt=%r" % rebuilt)
 
-    # --- Mechanics the 4.2.0 list does not use, exercised on SYNTHETIC lists. ---
+    # --- Mechanics the 5.0.0 list does not use, exercised on SYNTHETIC lists. ---
 
     # 13. Decision (a), the other half: a NON-EMPTY deprecation list with no heading
     #     is red. Case 1 is its mirror (empty list, no heading, OK).
