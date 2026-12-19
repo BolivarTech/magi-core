@@ -64,11 +64,13 @@ pub struct ClaudeCliProvider {
 /// The executable every consumer-reachable constructor launches.
 const DEFAULT_BINARY: &str = "claude";
 
+/// The CLI option that names the file holding the system prompt.
+const PROMPT_FILE_FLAG: &str = "--system-prompt-file";
+
 /// Name prefix of every system-prompt temp file this provider creates.
 ///
 /// The orphan sweep only ever touches entries that start with this prefix followed by
 /// `-`, so nothing else in the temp directory is at risk.
-#[cfg(test)]
 const TEMP_FILE_PREFIX: &str = "magi-core-system-prompt";
 
 /// Age past which a leftover system-prompt temp file is swept as an orphan.
@@ -85,34 +87,31 @@ const TEMP_FILE_PREFIX: &str = "magi-core-system-prompt";
 /// creation, or by this process's once it has been creating temp files for 24 hours (see
 /// [`sweep_orphans`]). The harm is bounded: that call loses a file the CLI already read
 /// when it started.
-#[cfg(test)]
 const ORPHAN_TEMP_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// Unix permission bits of the temp file: read and write for its owner only.
-#[cfg(all(test, unix))]
+#[cfg(unix)]
 const OWNER_READ_WRITE_MODE: u32 = 0o600;
 
 /// `CreateFileW` flag `FILE_FLAG_DELETE_ON_CLOSE`: the OS deletes the file when its last
 /// handle closes, even if the process dies without running any destructor.
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
 
 /// `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`.
 ///
 /// Without `FILE_SHARE_DELETE` no other process -- the CLI included -- could open a file
 /// that was created with [`FILE_FLAG_DELETE_ON_CLOSE`].
-#[cfg(all(test, windows))]
+#[cfg(windows)]
 const WINDOWS_SHARE_ALL: u32 = 0x0000_0007;
 
 /// Per-process counter that keeps two temp file names apart within one nanosecond.
-#[cfg(test)]
 static TEMP_FILE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The instant, on the monotonic clock, at which this process created its first temp file.
 ///
 /// Every temp file of this process is created after it, so the real age of any of them is
 /// at most `elapsed()`. A jump of the wall clock does not move it.
-#[cfg(test)]
 static TEMP_FILE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// A private temp file that holds the CLI system prompt for the length of one call.
@@ -135,7 +134,6 @@ static TEMP_FILE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::Onc
 ///
 /// Creating the file costs O(n) in the length of the contents, plus one sweep of the
 /// target directory.
-#[cfg(test)]
 struct TempFile {
     /// Where the file lives.
     path: std::path::PathBuf,
@@ -145,7 +143,6 @@ struct TempFile {
     _delete_on_close: std::fs::File,
 }
 
-#[cfg(test)]
 impl TempFile {
     /// Creates a temp file holding `contents` in the system temp directory.
     ///
@@ -226,7 +223,6 @@ impl TempFile {
 /// first stays delete-pending, so `remove_file` here may answer `PermissionDenied` instead
 /// of `NotFound`. That is logged like any other error, and the OS deletes the file a moment
 /// later, when the handle closes.
-#[cfg(test)]
 impl Drop for TempFile {
     fn drop(&mut self) {
         match std::fs::remove_file(&self.path) {
@@ -252,7 +248,6 @@ impl Drop for TempFile {
 /// # Errors
 ///
 /// `AlreadyExists` if `path` exists, or any other I/O error from the open.
-#[cfg(test)]
 fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -314,7 +309,6 @@ fn open_new(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// spawns a process: listing 33 512 entries took 155-209 ms on a Windows host, and 50 000
 /// entries 0.08 s on Linux. A run of `analyze()` pays one listing per CLI call it makes,
 /// so the ratio of sweep to call does not grow with the run.
-#[cfg(test)]
 fn sweep_orphans(
     dir: &std::path::Path,
     now: std::time::SystemTime,
@@ -374,6 +368,126 @@ fn sweep_orphans(
             "could not remove orphan system prompt temp files"
         );
     }
+}
+
+/// The child process of one CLI call and the temp file that holds its system prompt.
+struct CliInvocation {
+    /// The running CLI. `Some` from `new` until `Drop`.
+    child: Option<tokio::process::Child>,
+    /// The system prompt file the CLI reads. `Some` from `new` until `Drop`.
+    prompt_file: Option<TempFile>,
+}
+
+impl CliInvocation {
+    /// Binds `child` and the `prompt_file` it reads, so they are released together.
+    fn new(child: tokio::process::Child, prompt_file: TempFile) -> CliInvocation {
+        CliInvocation {
+            child: Some(child),
+            prompt_file: Some(prompt_file),
+        }
+    }
+
+    /// Waits for the child and collects its stdout and stderr, without consuming it.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error from reading the pipes or waiting, or an error if the child was
+    /// already released.
+    async fn wait_with_output(&mut self) -> std::io::Result<std::process::Output> {
+        let Some(child) = self.child.as_mut() else {
+            return Err(std::io::Error::other("the CLI child was already released"));
+        };
+        let stdout = read_pipe(child.stdout.take());
+        let stderr = read_pipe(child.stderr.take());
+        let ((stdout, stderr), status) = join_both(join_both(stdout, stderr), child.wait()).await;
+        Ok(std::process::Output {
+            status: status?,
+            stdout: stdout?,
+            stderr: stderr?,
+        })
+    }
+}
+
+impl Drop for CliInvocation {
+    fn drop(&mut self) {
+        let (Some(mut child), Some(prompt_file)) = (self.child.take(), self.prompt_file.take())
+        else {
+            return;
+        };
+        if let Ok(Some(_)) = child.try_wait() {
+            drop(prompt_file);
+            return;
+        }
+        if let Err(e) = child.start_kill() {
+            tracing::warn!(error = %e, "could not kill the CLI child");
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    if let Err(e) = child.wait().await {
+                        tracing::warn!(error = %e, "could not wait for the killed CLI child");
+                    }
+                    drop(prompt_file);
+                });
+            }
+            Err(no_runtime) => {
+                drop(child);
+                drop(prompt_file);
+                tracing::warn!(
+                    error = %no_runtime,
+                    "no runtime to wait for the killed CLI child; its prompt file was \
+                     removed at once if possible, and the orphan sweep is the fallback"
+                );
+            }
+        }
+    }
+}
+
+/// Reads `pipe` to its end; an absent pipe reads as empty.
+async fn read_pipe<R>(pipe: Option<R>) -> std::io::Result<Vec<u8>>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes).await?;
+    }
+    Ok(bytes)
+}
+
+/// Polls `a` and `b` in the same task until both are done, and returns both outputs.
+async fn join_both<A, B>(a: A, b: B) -> (A::Output, B::Output)
+where
+    A: std::future::Future,
+    B: std::future::Future,
+{
+    let mut a = std::pin::pin!(a);
+    let mut b = std::pin::pin!(b);
+    let mut a_done = None;
+    let mut b_done = None;
+    std::future::poll_fn(|cx| {
+        if a_done.is_none()
+            && let std::task::Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            a_done = Some(v);
+        }
+        if b_done.is_none()
+            && let std::task::Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            b_done = Some(v);
+        }
+        match (a_done.take(), b_done.take()) {
+            (Some(x), Some(y)) => std::task::Poll::Ready((x, y)),
+            (x, y) => {
+                a_done = x;
+                b_done = y;
+                std::task::Poll::Pending
+            }
+        }
+    })
+    .await
 }
 
 impl ClaudeCliProvider {
@@ -472,13 +586,15 @@ impl ClaudeCliProvider {
     /// `from_directory`) can exhaust that budget, and the failure would
     /// surface as an opaque process-spawn error rather than a message about
     /// prompt length.
-    fn build_args(&self, _system_prompt_file: &std::path::Path) -> Vec<std::ffi::OsString> {
+    fn build_args(&self, system_prompt_file: &std::path::Path) -> Vec<std::ffi::OsString> {
         vec![
             "--print".into(),
             "--output-format".into(),
             "json".into(),
             "--model".into(),
             std::ffi::OsString::from(&self.model_id),
+            PROMPT_FILE_FLAG.into(),
+            system_prompt_file.as_os_str().to_os_string(),
         ]
     }
 }
@@ -995,9 +1111,11 @@ impl LlmProvider for ClaudeCliProvider {
         user_prompt: &str,
         config: &CompletionConfig,
     ) -> Result<Completion, ProviderError> {
-        let mut args = self.build_args(std::path::Path::new(""));
-        args.push("--system-prompt".into());
-        args.push(system_prompt.into());
+        let prompt_file = TempFile::create(system_prompt).map_err(|e| ProviderError::Process {
+            exit_code: None,
+            stderr: cap_to_error_budget(format!("failed to write the system prompt file: {e}")),
+        })?;
+        let args = self.build_args(prompt_file.path());
 
         let mut child = Command::new(&self.binary)
             .args(&args)
@@ -1026,6 +1144,7 @@ impl LlmProvider for ClaudeCliProvider {
         // Taken BEFORE the join: `wait_with_output()` consumes the child, so the
         // write half cannot be holding a borrow of it.
         let stdin = child.stdin.take();
+        let mut invocation = CliInvocation::new(child, prompt_file);
         let write = async move {
             let Some(mut stdin) = stdin else {
                 return Ok(());
@@ -1057,7 +1176,7 @@ impl LlmProvider for ClaudeCliProvider {
         // No `spawn` either, so there is no detached task to leak and no guard to
         // add: both halves live in this task and are dropped together.
         let mut write = std::pin::pin!(write);
-        let mut wait = std::pin::pin!(child.wait_with_output());
+        let mut wait = std::pin::pin!(invocation.wait_with_output());
         let mut write_done = None;
         let mut wait_done = None;
         let (write_outcome, reaped) = std::future::poll_fn(|cx| {
