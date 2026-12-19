@@ -323,9 +323,9 @@ def self_test():
             report(name, ok, "code=%s out=%r" % (code, blob))
 
     full = _full_section()
-    row_spelling = next(r for r in DISCLOSURES if r[2] == ["ReasoningSpelling"])
-    row_defaults = next(r for r in DISCLOSURES if "MagiConfig::timeout" in r[2])
-    row_rotation = next(r for r in DISCLOSURES if r[2] == ["MAX_ROTATION_DETAIL_CHARS"])
+    row_spelling = next(r for r in DISCLOSURES if r[2] == ["RedirectRefused"])
+    row_defaults = next(r for r in DISCLOSURES if "majority_summary" in r[2])
+    row_rotation = next(r for r in DISCLOSURES if r[2] == ["RotationKind::AccountRefused"])
 
     # 0. No label carries its own token. A label that did would keep the fixture
     #    green after the token was removed from it -- a case that cannot go red.
@@ -345,8 +345,8 @@ def self_test():
     # 3. A multi-token row needs EVERY token: dropping one of the four defaults is
     #    red even though the other three and every other row are present.
     case("3  a multi-token row needs every token", 1,
-         full.replace("`MagiConfig::timeout`", "the agent timeout"),
-         "%s -- missing: MagiConfig::timeout" % row_defaults[0])
+         full.replace("`majority_summary`", "the old key"),
+         "%s -- missing: majority_summary" % row_defaults[0])
 
     # 4. Tokens only in an OLD section -> FAIL. Without scoping, the floor
     #    approves by looking at the past.
@@ -361,8 +361,8 @@ def self_test():
     # 6. WHOLE-TOKEN matching at fixture level: the identifier present only inside a
     #    LONGER identifier does not satisfy its row.
     case("6  a token cannot hide inside a larger one", 1,
-         full.replace("`MAX_ROTATION_DETAIL_CHARS`", "`MAX_ROTATION_DETAIL_CHARS_V2`"),
-         "%s -- missing: MAX_ROTATION_DETAIL_CHARS" % row_rotation[0])
+         full.replace("`RotationKind::AccountRefused`", "`RotationKind::AccountRefusedV2`"),
+         "%s -- missing: RotationKind::AccountRefused" % row_rotation[0])
 
     # 7. The boundary logic per END, directly. A number inside a larger number does
     #    not count; a token that starts on `#` has no start boundary and still counts
@@ -380,7 +380,7 @@ def self_test():
     # 8. The `### Deprecated` body is EXCLUDED from row search: a row whose only
     #    mention sits under that heading is red, even with no deprecations declared.
     moved = full.replace(_row_line(row_spelling[0], row_spelling[2]), "") \
-        .replace("## [4.1.0]", "%s\n\n- `ReasoningSpelling` noted here only.\n\n## [4.1.0]"
+        .replace("## [4.1.0]", "%s\n\n- `RedirectRefused` noted here only.\n\n## [4.1.0]"
                  % DEPRECATED_HEADING)
     case("8  the Deprecated body does not satisfy a row", 1, moved, row_spelling[0])
 
