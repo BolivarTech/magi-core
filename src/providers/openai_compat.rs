@@ -1197,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn test_invalid_url_returns_network_error() {
+    fn test_invalid_url_returns_invalid_config_error() {
         let result = OpenAiCompatibleProvider::with_dialect(
             "notaurl",
             "m",
@@ -1205,11 +1205,11 @@ mod tests {
             Dialect::MaxTokens,
             crate::provider::DEFAULT_CLIENT_TIMEOUT,
         );
-        assert!(matches!(result, Err(ProviderError::Network { .. })));
+        assert!(matches!(result, Err(ProviderError::InvalidConfig { .. })));
     }
 
     #[test]
-    fn test_non_http_scheme_returns_network_error() {
+    fn test_non_http_scheme_returns_invalid_config_error() {
         let result = OpenAiCompatibleProvider::with_dialect(
             "file:///etc/passwd",
             "m",
@@ -1217,7 +1217,7 @@ mod tests {
             Dialect::MaxTokens,
             crate::provider::DEFAULT_CLIENT_TIMEOUT,
         );
-        assert!(matches!(result, Err(ProviderError::Network { .. })));
+        assert!(matches!(result, Err(ProviderError::InvalidConfig { .. })));
     }
 
     #[test]

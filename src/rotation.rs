@@ -3079,6 +3079,18 @@ mod tests {
     }
 
     #[test]
+    fn the_invalid_config_rotation_kind_is_mage_local_and_serializes_snake_case() {
+        let kind = RotationKind::InvalidConfig;
+        assert!(kind.is_mage_local());
+        assert_eq!(kind.scope(), CondemnationScope::Mage);
+        assert_eq!(kind.to_string(), "invalid_config");
+        assert_eq!(
+            serde_json::to_string(&kind).expect("serializes"),
+            "\"invalid_config\""
+        );
+    }
+
+    #[test]
     fn each_cause_has_its_own_variant_instead_of_riding_a_detail_prefix() {
         // THIS TASK CANNOT USE `is_mage_local()`: Task 24 adds it, so a test that
         // called it here would never reach Green — the Red/Green cycle of this task
@@ -3096,17 +3108,19 @@ mod tests {
             RotationKind::EmptyCompletion,
             RotationKind::ResponseContract,
             RotationKind::ContextLengthExceeded,
+            RotationKind::InvalidConfig,
         ];
         assert_eq!(
             all.len(),
-            9,
-            "NINE causes: family 1 is mage-local too, an account refusal is its own, and so is a \
-             context-length rejection"
+            10,
+            "TEN causes: family 1 is mage-local too, an account refusal is its own, and so are a \
+             context-length rejection and a configuration error"
         );
         for k in all {
             match k {
                 RotationKind::Transport | RotationKind::Timeout | RotationKind::AccountRefused => {}
                 RotationKind::ContextLengthExceeded => {}
+                RotationKind::InvalidConfig => {}
                 RotationKind::Schema
                 | RotationKind::OversizedResponse
                 | RotationKind::ExternalFailure
@@ -3197,7 +3211,7 @@ mod tests {
     // variants. A new variant gets row `SCOPE_ROWS`, `SCOPE_ROWS` goes up by one, and the variant joins
     // `ALL_KINDS` (the `[_; SCOPE_ROWS]` length then forces the entry). Giving it row 8
     // while leaving `SCOPE_ROWS` at 8 and `ALL_KINDS` untouched keeps this test green with the new scope unchecked.
-    const SCOPE_ROWS: usize = 9;
+    const SCOPE_ROWS: usize = 10;
     fn expected_scope(kind: &RotationKind) -> (usize, CondemnationScope) {
         match kind {
             RotationKind::Transport => (0, CondemnationScope::Lineage),
@@ -3209,6 +3223,7 @@ mod tests {
             RotationKind::EmptyCompletion => (6, CondemnationScope::Mage),
             RotationKind::ResponseContract => (7, CondemnationScope::Mage),
             RotationKind::ContextLengthExceeded => (8, CondemnationScope::Model),
+            RotationKind::InvalidConfig => (9, CondemnationScope::Mage),
         }
     }
     const ALL_KINDS: [RotationKind; SCOPE_ROWS] = [
@@ -3221,6 +3236,7 @@ mod tests {
         RotationKind::EmptyCompletion,
         RotationKind::ResponseContract,
         RotationKind::ContextLengthExceeded,
+        RotationKind::InvalidConfig,
     ];
 
     #[test]

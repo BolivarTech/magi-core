@@ -315,6 +315,9 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 /// ```compile_fail,E0639
 /// let _ = magi_core::error::ProviderError::ContextLengthExceeded { status: 400, body: String::new() };
 /// ```
+/// ```compile_fail,E0639
+/// let _ = magi_core::error::ProviderError::InvalidConfig { message: String::new() };
+/// ```
 #[derive(Clone, Error)]
 #[non_exhaustive]
 pub enum ProviderError {
@@ -2081,6 +2084,32 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "README and Display disagree: {wrong:#?}");
+    }
+
+    #[test]
+    fn an_invalid_config_error_displays_its_class_and_the_crate_authored_message() {
+        let err = ProviderError::InvalidConfig {
+            message: "invalid base_url scheme: ftp (expected http/https)".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "invalid provider configuration: invalid base_url scheme: ftp (expected http/https)"
+        );
+    }
+
+    #[test]
+    fn an_invalid_config_error_debug_shows_the_crate_authored_message_in_full() {
+        let err = ProviderError::InvalidConfig {
+            message: "invalid base_url scheme: ftp (expected http/https)".to_owned(),
+        };
+        assert_eq!(
+            format!("{err:?}"),
+            r#"InvalidConfig { message: "invalid base_url scheme: ftp (expected http/https)" }"#
+        );
+        assert!(
+            format!("{err:#?}")
+                .contains("message: \"invalid base_url scheme: ftp (expected http/https)\"")
+        );
     }
 
     #[test]

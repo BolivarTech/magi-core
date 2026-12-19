@@ -5637,4 +5637,54 @@ mod tests {
             "the Retry-After exit keeps its typed reason and its +1 count: {err:?}"
         );
     }
+
+    #[test]
+    fn an_invalid_config_error_is_not_retried_is_mage_local_and_has_its_own_retry_class() {
+        let err = ProviderError::InvalidConfig {
+            message: "invalid base_url: relative URL without a base".to_owned(),
+        };
+        assert!(!is_retryable(&err), "{err:?}");
+        assert!(is_mage_local(&err), "{err:?}");
+        assert_eq!(classify(&err), RetryClass::InvalidConfig);
+    }
+
+    #[tokio::test]
+    async fn listing_the_invalid_config_class_in_the_retry_lists_changes_nothing() {
+        let err = ProviderError::InvalidConfig {
+            message: "invalid base_url: relative URL without a base".to_owned(),
+        };
+        for listed in [false, true] {
+            let classes = if listed {
+                vec![RetryClass::InvalidConfig]
+            } else {
+                Vec::new()
+            };
+            let inner = Arc::new(FailingProvider::new(err.clone()));
+            let provider = RetryProvider::with_config(
+                Arc::clone(&inner) as Arc<dyn LlmProvider>,
+                RetryConfig {
+                    base_delay: Duration::from_millis(1),
+                    operation_budget: Duration::from_secs(60),
+                    max_retries: 5,
+                    flat_classes: classes.clone(),
+                    limited_retry_classes: classes,
+                    limited_max_retries: 3,
+                    ..Default::default()
+                },
+            );
+            let got = provider
+                .complete(SYS, USER, &cfg())
+                .await
+                .expect_err("a configuration error must surface");
+            assert!(
+                matches!(got, ProviderError::InvalidConfig { .. }),
+                "listed={listed}: {got:?}"
+            );
+            assert_eq!(
+                inner.calls(),
+                1,
+                "listed={listed}: a configuration error is never retried"
+            );
+        }
+    }
 }

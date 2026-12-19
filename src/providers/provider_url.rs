@@ -1414,4 +1414,19 @@ mod tests {
         assert!(!black_box(SerProbe::<ProviderRequest>::IS_SERIALIZE));
         assert!(!black_box(SerProbe::<ProviderResponse>::IS_SERIALIZE));
     }
+
+    #[test]
+    fn a_rejected_base_url_is_an_invalid_config_error_that_never_echoes_the_input() {
+        for raw in [
+            "http://user:s3cr3t@[::1",
+            "ftp://user:s3cr3t@example.com/?key=s3cr3t",
+        ] {
+            let err = ProviderUrl::parse(raw).expect_err("the base_url must be rejected");
+            let ProviderError::InvalidConfig { message, .. } = &err else {
+                panic!("expected InvalidConfig, got {err:?}");
+            };
+            assert!(!message.contains("s3cr3t"), "{message}");
+            assert!(!err.to_string().contains("s3cr3t"), "{err}");
+        }
+    }
 }

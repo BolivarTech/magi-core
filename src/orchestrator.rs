@@ -11009,9 +11009,9 @@ mod characterization_tests {
     /// entry to `all_errors` and raise this number -- in that order, and never the number
     /// alone.
     ///
-    /// 20 = 13 variants - 2 with an inner cause + 6 (`ExternalErrorKind`)
+    /// 21 = 14 variants - 2 with an inner cause + 6 (`ExternalErrorKind`)
     ///                                          + 3 (`ResponseContractCause`)
-    const CHARACTERIZED_ROWS: usize = 20;
+    const CHARACTERIZED_ROWS: usize = 21;
 
     /// Forces the compiler to demand a decision per variant AND per inner cause.
     ///
@@ -11051,6 +11051,7 @@ mod characterization_tests {
             ProviderError::EmptyCompletion { .. } => (),
             ProviderError::NoGeneration { .. } => (),
             ProviderError::ContextLengthExceeded { .. } => (),
+            ProviderError::InvalidConfig { .. } => (),
             // NONE `_`: a new variant breaks compilation here first.
         }
     }
@@ -11117,6 +11118,9 @@ mod characterization_tests {
                 status: 400,
                 body: String::new(),
             },
+            ProviderError::InvalidConfig {
+                message: "invalid base_url: relative URL without a base".to_owned(),
+            },
         ]
     }
 
@@ -11174,6 +11178,7 @@ mod characterization_tests {
         "MageLocal/EmptyCompletion",
         "CrateDefect",
         "ModelRejected",
+        "MageLocal/InvalidConfig",
     ];
 
     /// DERIVED, never a second hand-written list.
@@ -11369,5 +11374,25 @@ mod characterization_tests {
             "the set R-1 actually reaches moved: it is External{{Network,Timeout,RateLimit,\
              ServerError}} plus ResponseContract{{Unreadable}} -- RECOUNT before touching this 5"
         );
+    }
+
+    #[test]
+    fn an_invalid_config_error_rotates_mage_local_and_never_condemns_an_endpoint() {
+        let err = ProviderError::InvalidConfig {
+            message: "invalid base_url: relative URL without a base".to_owned(),
+        };
+        assert!(!is_connection(&err), "{err:?}");
+        let endpoint = EndpointId::new("https", "a.example", 443, None);
+        for ep in [None, Some(&endpoint)] {
+            let ModelOutcome::MageLocal { detail, kind } = provider_err_outcome(err.clone(), ep)
+            else {
+                panic!("a configuration error must rotate mage-local, endpoint {ep:?}");
+            };
+            assert_eq!(kind, RotationKind::InvalidConfig);
+            assert!(
+                detail.contains("invalid provider configuration"),
+                "{detail}"
+            );
+        }
     }
 }
