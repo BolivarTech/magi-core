@@ -1101,6 +1101,48 @@ impl ProviderError {
         Self::ResponseContract { reason, detail }
     }
 
+    /// Builds a [`ProviderError::Auth`] from an HTTP response that refused the credential.
+    ///
+    /// # Parameters
+    /// - `status`: the HTTP status of the response (the providers of this crate pass `401` or
+    ///   `403`).
+    /// - `body`: the body the server sent. It is text a server chose, so it stays in `message` and
+    ///   out of `Display` and `Debug`.
+    ///
+    /// # Returns
+    /// An `Auth` error with `status: Some(status)`. Never fails.
+    ///
+    /// # Why a named constructor
+    ///
+    /// `Auth.message` is read two ways depending on `status`: server text when there is a status,
+    /// crate text when there is none. Building every variant through one of two named
+    /// constructors keeps the pairing in one place, so a response body can never be paired with
+    /// `status: None` and end up displayed.
+    #[cfg(any(test, feature = "claude-api", feature = "openai-compat"))]
+    pub(crate) fn auth_from_response(status: u16, body: String) -> Self {
+        Self::Auth {
+            message: body,
+            status: Some(status),
+        }
+    }
+
+    /// Builds a [`ProviderError::Auth`] whose message this crate wrote, with no HTTP response
+    /// behind it (for example, an unknown model alias).
+    ///
+    /// # Parameters
+    /// - `message`: text this crate wrote; it is shown by `Display` and `Debug`, so it must never
+    ///   contain a credential.
+    ///
+    /// # Returns
+    /// An `Auth` error with `status: None`. Never fails.
+    #[cfg(any(test, feature = "claude-api", feature = "claude-cli"))]
+    pub(crate) fn auth_local(message: String) -> Self {
+        Self::Auth {
+            message,
+            status: None,
+        }
+    }
+
     /// Builds a failure from an [`LlmProvider`] implemented outside this crate.
     ///
     /// [`LlmProvider`]: crate::provider::LlmProvider

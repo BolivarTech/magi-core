@@ -1337,10 +1337,9 @@ pub(crate) fn resolve_claude_alias(model: &str) -> Result<String, ProviderError>
         "opus" => Ok("claude-opus-4-7".to_string()),
         "haiku" => Ok("claude-haiku-4-5-20251001".to_string()),
         m if m.contains("claude-") => Ok(m.to_string()),
-        _ => Err(ProviderError::Auth {
-            message: format!("unknown model alias: {model}"),
-            status: None,
-        }),
+        _ => Err(ProviderError::auth_local(format!(
+            "unknown model alias: {model}"
+        ))),
     }
 }
 

@@ -433,10 +433,9 @@ pub(crate) fn native_error(
     match status {
         // No header carried: this is not a rate-limit path, and the compat sibling's
         // `map_status_to_error` makes the same call for the same reason.
-        STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => ProviderError::Auth {
-            message: body.to_string(),
-            status: Some(status),
-        },
+        STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => {
+            ProviderError::auth_from_response(status, body.to_string())
+        }
         _ => {
             let message = serde_json::from_str::<NativeError>(body)
                 .map(|e| e.error)

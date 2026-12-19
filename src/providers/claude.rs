@@ -577,10 +577,9 @@ impl ClaudeProvider {
     ) -> ProviderError {
         match status {
             // 401/403 -> Auth: no header carried.
-            STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => ProviderError::Auth {
-                message: body.to_string(),
-                status: Some(status),
-            },
+            STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => {
+                ProviderError::auth_from_response(status, body.to_string())
+            }
             _ => ProviderError::Http {
                 status,
                 body: body.to_string(),

@@ -745,10 +745,9 @@ impl OpenAiCompatibleProvider {
     ) -> ProviderError {
         match status {
             // 401/403 -> Auth: no header carried (not a rate-limit path).
-            STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => ProviderError::Auth {
-                message: body.to_string(),
-                status: Some(status),
-            },
+            STATUS_UNAUTHORIZED | STATUS_FORBIDDEN => {
+                ProviderError::auth_from_response(status, body.to_string())
+            }
             STATUS_BAD_REQUEST if is_context_length_exceeded(body) => {
                 ProviderError::ContextLengthExceeded {
                     status,
