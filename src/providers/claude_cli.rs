@@ -34,7 +34,8 @@ use tokio::process::Command;
 /// standard profile was measured with `icacls` to grant only the user, `SYSTEM` and the
 /// Administrators group. The user is the account the process runs as; under an elevated
 /// token the file's owner is the Administrators group instead, which changes nothing about
-/// who can read it.
+/// who can read it. The file is exactly as private as that directory: if `%TEMP%` is
+/// redirected or shared, whoever can read it can read the system prompt.
 ///
 /// The file lives for one call. It is removed when the call ends, whether it succeeded,
 /// failed, timed out or was cancelled. If the process dies before it can remove the file
@@ -45,7 +46,11 @@ use tokio::process::Command;
 /// only once it has been creating temp files for 24 hours. Nothing is recovered if no
 /// process ever calls the CLI again. And a direct call to [`LlmProvider::complete`] outside
 /// the orchestrator, which is what applies the timeout, can lose its live file to the
-/// sweep if it runs for more than 24 hours.
+/// sweep if it runs for more than 24 hours. When a call is cancelled while the CLI is still
+/// running, the CLI is killed and the file is removed only after it has exited, with no
+/// deadline on that wait: a CLI that never exits keeps its file until it does or until a
+/// later sweep. This is accepted on purpose, because removing the file earlier would leave
+/// a running CLI reading a file that is gone.
 ///
 /// # CLI version
 ///

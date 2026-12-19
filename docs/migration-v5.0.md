@@ -555,8 +555,9 @@ command-line limit on Windows.
 **Is.** The prompt goes into a private temp file in the system temp directory, and only the
 file's path goes on the command line, as `--system-prompt-file <path>`. The file name carries no
 part of the prompt. On Unix the file is created with mode `0600`; on Windows it inherits the
-permissions of your `%TEMP%`. The file is deleted when the call ends, whether it succeeded, failed,
-timed out or was cancelled.
+permissions of your `%TEMP%`, so it is exactly as private as that directory: a redirected or shared
+`%TEMP%` lets whoever reads it read the system prompt. The file is deleted when the call ends,
+whether it succeeded, failed, timed out or was cancelled.
 
 If the process dies abruptly, two things still clean up. On Windows the file is opened so that the
 system deletes it once its last handle closes. On every platform, before a new temp file is
@@ -567,9 +568,10 @@ delete the file of a call that is still running. Two cases are not covered: a le
 later CLI call ever happens, and the file of a direct call to `complete` (outside the orchestrator)
 that runs for more than 24 hours is not protected from another process's sweep.
 
-**What you do.** Run Claude Code CLI **2.1.353** or later. That is the version the option was
-verified against; older versions were not verified. A CLI that does not accept the option fails
-every call with `ProviderError::Process`, and the CLI's own message in `stderr` names the option.
+**What you do.** Run Claude Code CLI **2.1.353** or later; for anyone on an older CLI this is a
+breaking change. 2.1.353 is the version the option was verified against; older versions were not
+verified. A CLI that does not accept the option fails every call with `ProviderError::Process`,
+and the CLI's own message in `stderr` names the option.
 
 ### Runbook: a CLI that no longer accepts the option
 
