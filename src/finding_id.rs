@@ -92,10 +92,45 @@ where
     })
 }
 
-/// Longest `Finding::quote` kept, in Unicode scalar values (`.chars().count()`).
+/// Longest `Finding::quote` kept, in Unicode scalar values (`.chars().count()`),
+/// never bytes.
+///
+/// It matches `ValidationLimits::max_title_len`, so the crate does not invent a
+/// new scale for "one line of text". Any line a person writes fits with room to
+/// spare (rustfmt wraps at 100, black at 88, most style guides at 120); only
+/// minified or generated lines fall outside, and for those a byte-for-byte match
+/// is of no use to the consumer anyway. The cost stays bounded: with the default
+/// limits (100 findings times 3 agents) quotes add at most 150 000 characters to
+/// a report. A longer quote is dropped to `None` and its finding is kept, so a
+/// low cap costs a quote, never a seat.
 pub(crate) const MAX_QUOTE_CHARS: usize = 500;
 
 /// Fail-soft deserializer for `Finding::quote` and `DedupFinding::quote`.
+///
+/// Never fails on the value: a bad quote becomes `None` and the verdict is still
+/// accepted, so it never triggers a retry or costs the seat. A kept quote is
+/// returned exactly as written, with no trimming or normalization.
+///
+/// | JSON value | Result |
+/// |---|---|
+/// | absent key | `None` (through `#[serde(default)]`) |
+/// | string of 1 to [`MAX_QUOTE_CHARS`] characters, no `\n` or `\r` | `Some` of the string, unchanged |
+/// | `""` | `None` |
+/// | string containing `\n` or `\r` | `None` |
+/// | string longer than [`MAX_QUOTE_CHARS`] characters | `None` |
+/// | `null`, number, boolean, array, object | `None` |
+///
+/// Only `\n` and `\r` mark a quote as multi-line. Other separators (`U+000B`,
+/// `U+000C`, `U+0085`, `U+2028`, `U+2029`) are kept as written; the analyzed
+/// content had them normalized to `\n` before the agent saw it, so a quote that
+/// contains one cannot match a line of that content byte for byte.
+///
+/// Complexity: O(n) in the length of the string.
+///
+/// # Errors
+///
+/// Only when the underlying deserializer fails to produce a JSON value at all;
+/// never because of what the value is.
 pub(crate) fn de_opt_quote<'de, D>(d: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,

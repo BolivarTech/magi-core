@@ -263,7 +263,31 @@ pub struct Finding {
     /// Finding category; `Other` when absent/unknown. Fail-soft + normalized.
     #[serde(default, deserialize_with = "crate::finding_id::de_category")]
     pub category: Category,
-    /// The single line of code this finding objects to, as the agent reported it.
+    /// The single line of code this finding objects to, **as the agent reported
+    /// it**, so a consumer can check that the finding talks about the code at
+    /// `line`. `None` when the agent did not quote, or quoted something unusable:
+    /// not a string, empty, more than one line, or longer than 500 characters.
+    ///
+    /// **Not verified** against any source, like `file` and `line`, and never
+    /// transformed: no trimming, no whitespace or invisible-character cleanup.
+    /// The line the agent saw is the analyzed content after three steps of the
+    /// user-prompt pipeline: line separators normalized to `\n`, invisible format
+    /// characters (Unicode `Cf`) removed, and two spaces added at the start of any
+    /// line that begins with a reserved header word. Keep those three steps in
+    /// mind when you compare against your source. The quote is kept even when
+    /// `line` is absent. It is not part of the finding's identity: `id` and
+    /// deduplication ignore it.
+    ///
+    /// Agents are asked to leave out any line-number prefix the input adds before
+    /// the code, so if you sent numbered lines, strip your own margin from the
+    /// source line before comparing.
+    ///
+    /// Deduplication groups findings by their location id or title, not by
+    /// `Finding` equality: the derived `PartialEq`/`Hash` do include `quote`, so
+    /// grouping on them would split findings that differ only in the quote.
+    ///
+    /// The text is model-authored and untrusted: escape it for the target format
+    /// before rendering it as Markdown, HTML or terminal output.
     #[serde(
         default,
         deserialize_with = "crate::finding_id::de_opt_quote",

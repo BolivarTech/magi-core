@@ -111,7 +111,11 @@ pub struct DedupFinding {
     /// Stable id; `Some` only for located findings (file + line present).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// The quoted line, taken from the same finding as `detail`.
+    /// The quoted line, taken from the same finding as `detail` (the first in
+    /// input order, replaced only by one of strictly higher severity), so the
+    /// quote and the explanation always belong together. `None` when that finding
+    /// did not quote. Agent-reported and unverified, see
+    /// [`crate::schema::Finding::quote`].
     #[serde(
         default,
         deserialize_with = "crate::finding_id::de_opt_quote",
