@@ -4,6 +4,144 @@ All notable changes to `magi-core` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.0.0] - 2027-03-30
+
+A major release. Every change a consumer can observe, with what to do about it, is in
+[`docs/migration-v5.0.md`](docs/migration-v5.0.md); this section names them.
+
+### Changed
+
+Breaking at compile time:
+
+- **Rust 1.100.0 or newer is required.** `rust-version` goes from 1.91 to 1.100.0, so an older
+  toolchain no longer resolves this version.
+- **`ConsensusResult::majority_summary` is renamed to `emitted_side_summary`**, with the same
+  content. The old name hid what the field holds: the summaries of the agents on the side of the
+  emitted verdict. The JSON key changes too: a serialized report now carries
+  `emitted_side_summary` and never `majority_summary`. `magi-core`'s own `Deserialize` still
+  reads the old key, and if both keys are present they must agree. Code that reads the JSON by
+  key name has to look for the new one.
+- **Closed for construction outside the crate:** `Validator` (build it with
+  `Validator::with_limits`), `MagiError::InputTooLarge`, `MagiError::InvalidInput` and
+  `ProviderError::NestedSession`. A literal no longer compiles, and a pattern needs `..`
+  (`ProviderError::NestedSession { .. }` for the unit variant).
+- **`MagiError::InsufficientAgents` and `MagiError::EndpointDown` become `#[non_exhaustive]` and
+  gain `partial: Box<PartialRun>`**; `EndpointDown` also gains `succeeded` and `required`, and
+  `MagiError::CrateDefect` gains `partial`. Outside the crate a literal of the first two no longer
+  compiles; match all three with `..`. `Display` is unchanged.
+- **No longer public:** `reporting::estimate_tokens`, `provider::resolve_claude_alias`,
+  `error::MAX_CONTRACT_DETAIL_CHARS`, `finding_id::normalize_path`,
+  `finding_id::normalize_category`, `rotation::ModelCapability`, `rotation::run_preflight`,
+  `agent::Agent` and `agent::AgentFactory`. None had a consumer outside the crate; the guide
+  names what to use instead.
+- **The `test_support` module of the `test-utils` feature is hidden from the published
+  documentation** and declared outside SemVer: it may change in any release.
+
+Compiles the same, behaves differently:
+
+- **`ProviderError::Http` no longer puts the response body in its message.** It renders as
+  `http error {status}`; the body stays in the `body` field. `failed_agents`, the rotation
+  telemetry and the serialized report are built from the message, so the body no longer reaches
+  them.
+- **`ProviderError::Auth` gains `status: Option<u16>`** (`401` or `403` from an HTTP provider,
+  `None` when there was no response). With a status it renders as `auth error {status}` and the
+  server's body stays in `message`; without one it renders as before.
+- **An unintelligible `Retry-After` is shown by its length.** `RetryAbandoned` with
+  `RetryAfterUnintelligible` renders `unintelligible Retry-After (N bytes)`, and the warning
+  `RetryProvider` logs for it carries `raw_len` instead of `raw`. The raw value stays in the
+  reason's `raw` field. `AbandonReason` now implements `Display`.
+- **`Debug` of `ProviderError` and `AbandonReason` hides the server's text**, printing
+  `body_len`, `retry_after_raw_len`, `raw_len` and, for an `Auth` with a status, `message_len`
+  in place of the text.
+- **HTTP providers no longer follow redirects.** Every `3xx`, to any destination, comes back as
+  `ProviderError::ResponseContract` with `RedirectRefused`: not retried, never `Http` or
+  `Network`, and it condemns no lineage beyond the seat that saw it. Point a redirecting
+  `base_url` at its final URL.
+- **A `401` or `402` from a provider that reports its endpoint is
+  `RotationKind::AccountRefused`** (`"account_refused"`) instead of a transport failure. It
+  condemns that endpoint and credential, not the lineage, and rotation moves to a candidate on
+  another endpoint. A `403` keeps the transport route.
+- **A run that loses its quorum after an account refusal returns `MagiError::AccountRefused`**
+  instead of `InsufficientAgents` or `EndpointDown`. The precedence is `CrateDefect`,
+  `AccountRefused`, `EndpointDown`, `InsufficientAgents`. A `match` with a `_` arm compiles the
+  same and reaches a different arm.
+- **A `400` carrying the OpenAI error code `context_length_exceeded` becomes
+  `ProviderError::ContextLengthExceeded`** in `OpenAiCompatibleProvider`, where it was `Http`.
+  It is not retried, and it takes that model on that endpoint out of the run instead of
+  condemning the lineage. Other backends keep the 4.2.0 route.
+- **With the strict context guard on, a candidate's window has to cover the output too.** A
+  fallback candidate whose measured window is below the estimated input plus its effective output
+  cap is turned down with the new cause `WindowBelowInputPlusCap`. With the guard off, nothing
+  changes.
+- **The default request dialect of `OpenAiCompatibleProvider` is `Dialect::MaxCompletionTokens`**,
+  so a provider built with the default sends its cap as `max_completion_tokens` instead of
+  `max_tokens`. A server that ignores that field answers without capping the generation and
+  without an error; pass `Dialect::MaxTokens` to get the 4.2.0 request byte for byte.
+- **A provider built from a bad configuration returns `ProviderError::InvalidConfig`** instead of
+  `Network`: a base URL that does not parse, a scheme other than `http`/`https`, or an HTTP
+  client that cannot be built. It is not retried and never feeds the endpoint-down latch, and its
+  message never repeats the base URL.
+- **`ClaudeCliProvider` passes the system prompt in a file**, with `--system-prompt-file`, and
+  needs Claude Code CLI 2.1.353 or later. An older CLI fails every call with
+  `ProviderError::Process`, whose `stderr` names the option. The option is not listed in
+  `claude --help`, so a later CLI could drop it; the guide has the runbook for that case.
+- **Header neutralization puts its two spaces at the start of the line.** `neutralize_headers`
+  used to insert them right before the keyword (`- MODE: x` became `-   MODE: x`); it now
+  produces `  - MODE: x`, so numbered code reaches the model byte for byte after its margin. The
+  same rule applies to the error text placed in the retry prompt. Anyone who copies the crate's
+  header pattern has to move the two spaces in their copy.
+- **`Finding::quote` takes part in `Finding` equality and hashing**, so two findings that differ
+  only in their quote are no longer equal. The crate's own deduplication is unaffected. The three
+  system prompts now ask for the quote, so their contents and hashes changed.
+- **The rotation log event keeps `reasoning = "unsupported"` when it carries
+  `reasoning_chars`.** Log output, not part of the API.
+
+### Added
+
+- **Serial dispatch:** `DispatchMode` (`Parallel`, the default, and `Serial(SerialOrder)`),
+  `SerialOrder` (default Caspar, Melchior, Balthasar), `MagiBuilder::with_dispatch_mode` and
+  `MagiConfig::dispatch`. Serial mode keeps one completion request in flight at a time, and a
+  run that can no longer reach its quorum stops dispatching.
+- **`PartialRun`**, carried by the errors that cut a run short: `not_dispatched`, plus `causes`,
+  `rotations`, `completions` and `extraction_failures` with the types `MagiReport` uses.
+- **`LlmProvider::endpoint`** and `EndpointId`, with a default body returning `None`.
+- **`RotationKind::scope`** and `CondemnationScope` (`Mage`, `Lineage`, `Endpoint`, `Model`).
+- **`LlmProvider::output_ceiling`** and `with_output_ceiling(NonZeroU32)` on `ClaudeProvider`,
+  `OpenAiCompatibleProvider` and `OllamaProvider`: every attempt asks for
+  `min(max_tokens, ceiling)`. Without a ceiling nothing changes.
+- **`RetryClass::ContextLengthExceeded`** and `RotationKind::ContextLengthExceeded`.
+- **`RetryClass::InvalidConfig`** and `RotationKind::InvalidConfig` (`"invalid_config"`).
+- **`Finding::quote` and `DedupFinding::quote`**, the line a finding objects to, as the model
+  copied it. Not verified and not transformed; a value that is not a string, is empty, spans more
+  than one line or is longer than 500 characters becomes `None`. Left out of the JSON when
+  `None`, not part of the finding `id`, not shown in the markdown report.
+- **`PartialEq` and `Eq`** on `AgentRotation` and `RotationEvent`.
+- **The `fuzzing` feature**, unstable and outside SemVer, used only by the crate's fuzz targets.
+
+### Removed
+
+- The six items deprecated before 5.0: `AgentFactory::create_agents`,
+  `MagiBuilder::with_custom_prompt` (use `with_custom_prompt_for_mode`),
+  `schema::ZERO_WIDTH_PATTERN` and `Finding::stripped_title` (use `validate::clean_title`), and
+  `OpenAiCompatibleProvider::new` and `with_timeout` (use `with_dialect`).
+- The re-pin tooling for the external prompt reference under `tests/fixtures/`
+  (`_magi_ref.py` and its two scripts). The prompts are pinned by a SHA-256 fixture generated
+  from the crate's own files. No API change.
+
+### Security
+
+- **Credentials are never sent to a redirect target**, because no HTTP provider follows a
+  redirect any more.
+- **Text a server chose stays out of the error text**: the body of an HTTP error, the body of a
+  `401` or `403`, and an unparseable `Retry-After` value. They stay in their typed fields, out
+  of `failed_agents`, the rotation telemetry, the serialized report and `Debug`.
+- **The CLI provider's system prompt no longer travels on the command line**, where any local
+  user who could list processes could read it. It goes into a temp file readable only by its
+  owner (mode `0600` on Unix; on Windows it inherits the permissions of `%TEMP%`), deleted when
+  the call ends. If the process dies abruptly, Windows deletes it when its last handle closes,
+  and on every platform leftovers older than 24 hours are swept before the next temp file is
+  created, under the rule the migration guide spells out.
+
 ## [4.2.0] - 2026-09-23
 
 ### Added

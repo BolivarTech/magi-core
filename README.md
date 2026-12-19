@@ -25,7 +25,7 @@ consensus engine synthesizes their verdicts into a unified report.
 ## Features
 
 - **LLM-agnostic**: bring your own provider via the `LlmProvider` trait
-- **Parallel execution**: agents run concurrently via `tokio::spawn`, with `AbortGuard` cancellation
+- **Parallel or serial execution**: agents run concurrently via `tokio::spawn` by default, with `AbortGuard` cancellation, or one after another with `DispatchMode::Serial` (see [Dispatch Mode](#dispatch-mode))
 - **Graceful degradation**: if one agent fails, the remaining two still produce a result
 - **Weighted consensus**: approve (+1), conditional (+0.5), reject (-1) scoring with epsilon-aware classification
 - **Structured findings** *(v1.0)*: `Finding` carries optional `file`/`line`/`category` (typed `Category` enum: 15 slugs + `Other`); the `finding_id` module exposes a stable SHA-256 dedup key with verified cross-language parity. Locations are agent-reported and **unverified**, so validate them against your own diff
@@ -66,7 +66,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-magi-core = "4.2"
+magi-core = "5.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 # Only if you implement `LlmProvider` yourself: the trait is declared with
@@ -74,9 +74,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 async-trait = "0.1"
 
 # Enable one or both built-in providers:
-# magi-core = { version = "4.2", features = ["claude-cli"] }
-# magi-core = { version = "4.2", features = ["claude-api"] }
+# magi-core = { version = "5.0", features = ["claude-cli"] }
+# magi-core = { version = "5.0", features = ["claude-api"] }
 ```
+
+Upgrading from 4.x? [`docs/migration-v5.0.md`](docs/migration-v5.0.md) lists every change you
+can observe in 5.0 and what to do about each one.
 
 ### Basic Usage
 
@@ -799,7 +802,7 @@ use magi_core::prelude::*;
 Err(ProviderError::external("backend unreachable", ExternalErrorKind::Network))
 ```
 
-That constructor is the only way to build a **struct-like** `ProviderError` variant from outside this crate (`NestedSession` is a bare unit variant and is constructible, which helps nobody: it names a condition only this crate detects). The
+That constructor is the only way to build a **struct-like** `ProviderError` variant from outside this crate, and the unit variant `NestedSession` cannot be built from outside either: it names a condition only this crate detects. The
 transport variants stay closed, because their fields drive which model lineages get condemned. The
 `kind` you pass names the **shape** of the failure; this crate decides the consequences (whether it
 is retried, and how far the condemnation reaches). A complete implementation is in
@@ -836,7 +839,8 @@ This crate uses Rust edition 2024 and requires **Rust 1.100.0+**.
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for the full version history.
+See [CHANGELOG.md](CHANGELOG.md) for the full version history, and
+[docs/migration-v5.0.md](docs/migration-v5.0.md) for upgrading from 4.x.
 
 ## License
 

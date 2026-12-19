@@ -165,8 +165,8 @@ let provider = OpenAiCompatibleProvider::with_dialect(
 ### `ConsensusResult::majority_summary` is now `emitted_side_summary`
 
 The field was never the count majority's summary: it joins the summaries of the agents on the side
-of the verdict that was emitted, and the old name hid that. It now says it. The content is the same
-byte for byte.
+of the verdict that was emitted, which the old name hid. The new name says so, and the content is
+the same byte for byte.
 
 ```rust,compile_fail,E0609
 fn old(c: &magi_core::consensus::ConsensusResult) -> &str {
@@ -180,8 +180,8 @@ fn new_way(c: &magi_core::consensus::ConsensusResult) -> &str {
 }
 ```
 
-The key is renamed in the JSON too. 5.0 still reads the old key, and writes only the new one. If
-both keys are present they must agree. An explicit `null` in either key counts as an absent key:
+The JSON key is renamed too. 5.0 writes only the new key but still reads the old one, and if both
+are present they must agree. An explicit `null` in either key counts as an absent key:
 with `"emitted_side_summary": null` and no old key the report is rejected as missing the summary,
 and with the old key present the old value is used.
 
@@ -193,6 +193,12 @@ Reading the old key only helps `magi-core`'s own `Deserialize`. If you read the 
 (`serde_json::Value`, a list of keys, `jq`), you now receive `emitted_side_summary` and have to
 change the name you look for; the old one no longer appears. The field carries text the agents
 wrote, so a consumer that sanitizes free-text fields by a list of key names should add the new one.
+
+### Report JSON keys
+
+Every key of the serialized `MagiReport` that 5.0 renames, one line each:
+
+- `majority_summary` → `emitted_side_summary`, inside the `consensus` object.
 
 ## Closed for construction
 
@@ -600,8 +606,8 @@ After (5.0.0, default dialect):
 ```
 
 Code that passes `Dialect::MaxTokens` or `Dialect::MaxCompletionTokens` explicitly is not
-affected, and neither are the deprecated `new` and `with_timeout`, which always pass
-`Dialect::MaxTokens`.
+affected. The deprecated `new` and `with_timeout`, which always passed `Dialect::MaxTokens`, are
+gone in 5.0 (see "Removed" above).
 
 What has been measured, and when:
 
@@ -1122,6 +1128,24 @@ because it groups findings by location id or title, not by `Finding` equality. I
 findings with `Finding`'s `Hash` or `==`, findings that differ only in their quote now land in
 separate groups. Group by `file`, `line` and `category`, or by title, as this crate does, to keep
 the old behaviour.
+
+### Unchanged: the order of the numbers in a `HOLD` label
+
+Nothing changes here; the entry exists so that nobody goes looking for a change. In every `(N-M)`
+of a consensus label the first number counts the agents on the side of the verdict that was
+emitted. For `GO` labels that is the go side; for `HOLD` it is the reject side, so `HOLD (2-1)`
+means two rejects, and at the epsilon boundary the first number can be `0`. Both code paths that
+build a `HOLD` label follow this, as 4.2.0 did. The rustdoc of `ConsensusResult::consensus` now
+says so.
+
+## Outside semantic versioning
+
+Two features exist for testing, and neither is part of the stable API:
+
+- `test-utils` exposes the `test_support` module (`RoutingMockProvider` and other helpers). The
+  module is no longer in the published documentation, and it may change in any release.
+- `fuzzing` is new in 5.0. It exposes a hidden module used only by the crate's fuzz targets. It is
+  unstable and may change or disappear in any release; do not enable it in production code.
 
 ## Added
 

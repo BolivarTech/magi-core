@@ -145,8 +145,8 @@ lib.rs (crate root)
 ├── user_prompt.rs    — PRIVATE. Sanitization pipeline + nonce-delimited payload construction
 ├── verdict_markers.rs — PUBLIC. The verdict sentinel: extract, marker consts, causes
 ├── rotation.rs       — per-agent lineage rotation, RotationKind, pool eligibility
-├── test_support.rs   — PUBLIC behind `test-utils`: RoutingMockProvider and friends
-├── agent.rs          — Agent struct, AgentFactory with per-agent/per-mode overrides
+├── test_support.rs   — behind `test-utils`, hidden from the docs, outside SemVer: RoutingMockProvider and friends
+├── agent.rs          — PRIVATE. Agent struct, AgentFactory with per-agent/per-mode overrides
 ├── orchestrator.rs   — Magi struct + MagiBuilder, analyze() via concurrent dispatch
 ├── prelude.rs        — Re-exports of the COMMON types (not every public one)
 └── providers/
