@@ -1579,7 +1579,7 @@ pub(crate) struct ModelCapability {
 }
 
 /// Per-model probe timeout in the preflight. A probe that does not answer within
-/// this is treated as unmeasured (window/digest `None`), never an abort (G3).
+/// this is treated as unmeasured (window/digest `None`); it never aborts the run.
 pub const DEFAULT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Max probes hitting the shared endpoint at once (its agent cap is small).
 pub(crate) const MAX_PREFLIGHT_CONCURRENCY: usize = 4;
@@ -1606,9 +1606,9 @@ pub(crate) async fn run_preflight(
     run_preflight_within(probes, DEFAULT_PREFLIGHT_TIMEOUT, MAX_PREFLIGHT_CONCURRENCY).await
 }
 
-/// [`run_preflight`] with the per-candidate budget injected.
+/// The preflight, with the per-candidate budget injected.
 ///
-/// `run_preflight` delegates here with the default budget and concurrency; the budget is a
+/// The test-only `run_preflight` delegates here with the default budget and concurrency; the budget is a
 /// parameter of this function so a test can inject a short one.
 ///
 /// It exists because the budget has to be injectable to be TESTED: at the fixed 30 s a

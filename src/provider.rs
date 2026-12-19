@@ -1381,8 +1381,8 @@ pub fn default_model_for_mode(mode: Mode) -> &'static str {
 /// moves either value — which is the defect this function exists to prevent.
 ///
 /// **This window is about the HANG case only.** A `Retry-After` chain runs on a different clock
-/// — `retry_after_cap`, not `client_timeout` — so it is bounded separately; see
-/// [`retry_after_hops_within`]. Before `4.2.0`, `client_timeout` and `retry_after_cap` happened
+/// — `retry_after_cap`, not `client_timeout` — so it is bounded separately; see the test-only
+/// `retry_after_hops_within`. Before `4.2.0`, `client_timeout` and `retry_after_cap` happened
 /// to both be `300 s`, which made the ceiling LOOK like it also bounded the `Retry-After` path.
 /// It never did: that was a coincidence of two independent knobs sharing a value, and it broke
 /// the moment only one of them moved.
@@ -1508,8 +1508,8 @@ const DEFAULT_RETRY_AFTER_CAP: Duration = Duration::from_secs(300);
 ///   makes unreachable for the hang case — a budget past it costs nothing there.
 ///
 /// **The `Retry-After` path does NOT run on this window** — its cadence is `retry_after_cap`
-/// (unchanged at `300 s`), independent of `client_timeout`; see
-/// [`retry_after_hops_within`]. Each honoured wait REPLACES that attempt's normal backoff rather
+/// (unchanged at `300 s`), independent of `client_timeout`; see the test-only
+/// `retry_after_hops_within`. Each honoured wait REPLACES that attempt's normal backoff rather
 /// than adding to it, bounded above by `retry_after_cap + jitter` ≈ `301 s`, so this budget's
 /// reactive check lands near `k × 301 s` for the `k`-th honoured wait. At `900 s` that admits
 /// TWO honoured waits and cuts at the THIRD check (~903 s); before `4.2.0` the `450 s` budget

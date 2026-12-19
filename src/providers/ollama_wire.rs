@@ -50,7 +50,7 @@ use crate::provider::ReasoningState;
 /// is empty (after trimming whitespace). Any one signal alone is a far more
 /// likely ordinary failure, and the consequence of a positive result here is
 /// an **abort** of the whole run
-/// ([`ProviderError::NoGeneration`](crate::error::ProviderError::NoGeneration)),
+/// ([`ProviderError::NoGeneration`]),
 /// so the trigger stays narrow on purpose: every case that does not match this
 /// exact fingerprint takes the reversible, mage-local
 /// [`EmptyCompletion`](crate::error::ProviderError::EmptyCompletion) route
@@ -382,7 +382,7 @@ impl NativeResponse {
 /// # This does not build a [`ProviderError`] itself
 ///
 /// A real HTTP status (`404` included) maps to
-/// [`ProviderError::Http`](crate::error::ProviderError::Http), which since
+/// [`ProviderError::Http`], which since
 /// `4.0.0` transports only real statuses — a `404` is one. That mapping needs the response's status code and
 /// headers, which this type deliberately does not hold: it exists only to
 /// give the caller a typed read of the body, once the caller already knows

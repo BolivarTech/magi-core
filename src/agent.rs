@@ -344,7 +344,7 @@ impl AgentFactory {
     /// Returns a reference to the filesystem-loaded custom prompts map.
     ///
     /// Keys are `(AgentName, Mode)` pairs; values are prompt strings loaded
-    /// by [`with_prompts_from_directory`](Self::with_prompts_from_directory). Used by [`MagiBuilder::build`]
+    /// by [`with_prompts_from_directory`](Self::with_prompts_from_directory). Used by [`MagiBuilder::build`](crate::orchestrator::MagiBuilder::build)
     /// to merge these into the orchestrator's `overrides` map so that
     /// `lookup_prompt` can find them during `analyze`.
     pub(crate) fn custom_prompts(&self) -> &BTreeMap<(AgentName, Mode), String> {

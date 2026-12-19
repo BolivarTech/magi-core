@@ -192,6 +192,11 @@ impl ClaudeProvider {
     /// ([`reqwest::ClientBuilder::timeout`]) — this is what makes
     /// `ProviderError::Timeout` reachable against a model that hangs while
     /// generating. Pass `Duration::MAX` for "no timeout" (dangerous).
+    ///
+    /// # Errors
+    ///
+    /// Returns `ProviderError::Auth` if the model alias is unknown, and
+    /// `ProviderError::InvalidConfig` if the HTTP client cannot be built.
     pub fn with_timeout(
         api_key: impl Into<String>,
         model: impl Into<String>,

@@ -165,6 +165,9 @@ impl OllamaProvider {
     /// up this type entirely for completions, and this is the only provider here that can also
     /// probe — so a capability ended up dictating a provider. The sibling HTTP providers already
     /// offered the same knob; this one was the outlier.
+    ///
+    /// # Errors
+    /// [`ProviderError::InvalidConfig`] on an invalid `base_url`/scheme or client build.
     pub fn with_timeout(
         base_url: impl Into<String>,
         model: impl Into<String>,

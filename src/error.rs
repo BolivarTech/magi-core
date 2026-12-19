@@ -671,10 +671,11 @@ pub enum ProviderError {
 
     /// The provider could not be built from the configuration it was given.
     ///
-    /// Raised by the fallible constructors (`OllamaProvider::new`/`with_timeout`,
-    /// `OpenAiCompatibleProvider::with_dialect`, `ClaudeProvider::new`/`with_timeout`) when the base
-    /// URL does not parse, names a scheme other than `http`/`https`, or the HTTP client cannot be
-    /// built with the requested settings. **No request was sent**, so this says nothing about any
+    /// Raised by the fallible constructors when the configuration cannot be used:
+    /// `OllamaProvider::new`/`with_timeout` and `OpenAiCompatibleProvider::with_dialect` when the
+    /// base URL does not parse, names a scheme other than `http`/`https`, or the HTTP client cannot
+    /// be built with the requested settings; `ClaudeProvider::new`/`with_timeout` only when the
+    /// HTTP client cannot be built, since their base URL is fixed. **No request was sent**, so this says nothing about any
     /// endpoint, lineage or model.
     ///
     /// Not retried: the same configuration fails the same way. Mage-local if it ever reaches the
