@@ -25,10 +25,13 @@
 //! count is a pass; an unsupported channel is an observation about the model; a measured
 //! zero or `NotMeasured` is red because the native wire should have measured the channel.
 //!
-//! `S-EE6` runs the ~62k payload with the product defaults. A seat that dies with the client
-//! timeout is red: the cut arrived as a `Timeout` instead of an `EmptyCompletion`. A length
-//! cut that carries its reasoning characters passes; a length cut that lost its measurement is
-//! red; no length cut at all skips, because there is no cut to read.
+//! `S-EE6` reads the shared `Large62k` run rather than a completion of its own. A seat that
+//! dies with the client timeout is red: the cut arrived as a `Timeout` instead of an
+//! `EmptyCompletion`. A length cut that carries its reasoning characters passes; a length cut
+//! that lost its measurement is red; no length cut at all skips, because there is no cut to
+//! read. That skip is the expected reading and it is declared as such: no reasoner measured
+//! against this payload and the default cap reaches the cap within the client timeout, so the
+//! row names that cause instead of looking like a gap.
 
 use crate::alias::magi_core::provider::{FinishReason, ReasoningState};
 use crate::alias::magi_core::reporting::MagiReport;
@@ -134,8 +137,8 @@ fn s_ee10_enabled_on_a_model_that_reasons_when_asked(ctx: &RunContext<'_>) -> Ve
 /// `S-EE6` — over the ~62k payload, a cut must arrive as a cut, with its characters.
 ///
 /// One row. Red when any seat died on the client timeout, red when a length cut lost its
-/// measurement, pass when a length cut carries its measurement, and skipped when no seat
-/// reached the cap.
+/// measurement, pass when a length cut carries its measurement, and skipped with the declared
+/// cause ([`NO_CUT_DECLARED_SKIP`]) when no seat reached the cap.
 fn s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(ctx: &RunContext<'_>) -> Vec<Assertion> {
     let report = match report_or_skip(ctx, NAME_CUT_ARRIVES_AS_CUT) {
         Ok(r) => r,
