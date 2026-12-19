@@ -254,6 +254,56 @@ fn a_key_rename_never_touches_the_token_inside_a_string_value() {
     assert_eq!(apply_report_transforms(&input, &table), expected);
 }
 
+#[test]
+fn migration_guide_names_every_report_transformation() {
+    let guide = include_str!("../docs/migration-v5.0.md");
+    for KeyRename {
+        from: old, to: new, ..
+    } in REPORT_TRANSFORMS
+    {
+        assert!(
+            guide.contains(&format!("`{old}` → `{new}`")),
+            "guide omits {old} -> {new}"
+        );
+    }
+}
+
+#[test]
+fn every_report_key_change_in_the_guide_is_in_the_transform_table() {
+    let guide = include_str!("../docs/migration-v5.0.md");
+    let section = guide
+        .split("### Report JSON keys")
+        .nth(1)
+        .expect("the guide has a `### Report JSON keys` section");
+    let section = section.split("\n#").next().unwrap_or(section);
+    let mut named = 0;
+    for line in section.lines() {
+        let Some((left, right)) = line.split_once(" → ") else {
+            continue;
+        };
+        let old = left
+            .rsplit('`')
+            .nth(1)
+            .expect("the old key is in backticks");
+        let new = right
+            .split('`')
+            .nth(1)
+            .expect("the new key is in backticks");
+        assert!(
+            REPORT_TRANSFORMS
+                .iter()
+                .any(|t| t.from == old && t.to == new),
+            "the guide names {old} -> {new}, REPORT_TRANSFORMS does not"
+        );
+        named += 1;
+    }
+    assert_eq!(
+        named,
+        REPORT_TRANSFORMS.len(),
+        "guide and table name a different number of key changes"
+    );
+}
+
 /// Writes the four goldens. Run ONCE, on the 4.2.0 tree; refuses to overwrite an existing file, so
 /// re-running it after the refactor cannot quietly re-baseline what it exists to pin.
 ///
