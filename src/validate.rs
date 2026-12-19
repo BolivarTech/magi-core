@@ -149,6 +149,11 @@ impl Default for ValidationLimits {
 ///
 /// Uses [`clean_title`] for normalizing finding titles before length validation,
 /// and configurable limits for field lengths and counts.
+///
+/// The struct is `#[non_exhaustive]`: build one with [`Validator::new`] or
+/// [`Validator::with_limits`], never with a struct literal. The `limits` field stays public to
+/// read.
+#[non_exhaustive]
 pub struct Validator {
     /// Active validation limits.
     pub limits: ValidationLimits,

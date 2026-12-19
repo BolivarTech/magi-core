@@ -246,9 +246,9 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 ///
 /// # Stability
 ///
-/// `#[non_exhaustive]` on the enum **and on its struct-like variants**:
-/// consumers must include a `_ => ...` arm when matching, and use `..` when
-/// destructuring a variant. This allows adding variants and fields in future
+/// `#[non_exhaustive]` on the enum **and on every variant**, the unit variant
+/// `NestedSession` included: consumers must include a `_ => ...` arm when matching, and use
+/// `..` when destructuring a variant. This allows adding variants and fields in future
 /// minor releases without breaking.
 ///
 /// # The text a server chose stays out of `Display` and `Debug`
@@ -262,9 +262,10 @@ fn reasoning_clause(state: &crate::provider::ReasoningState) -> String {
 ///
 /// # Construction from another crate
 ///
-/// Every struct-like variant is `#[non_exhaustive]`, so another crate cannot write its literal;
-/// [`ProviderError::external`] is the only constructor it can reach. Each block below pins that
-/// for one variant: it must fail with `E0639`, and it compiles the day the attribute is lost.
+/// Every variant is `#[non_exhaustive]`, so another crate cannot write its literal (and cannot
+/// name `NestedSession` as a value); [`ProviderError::external`] is the only constructor it can
+/// reach. Each block below pins that for one struct-like variant: it must fail with `E0639`, and
+/// it compiles the day the attribute is lost.
 /// A field whose own type is `#[non_exhaustive]` comes in as a parameter, so that the literal
 /// fails only because of the variant it names.
 ///
@@ -459,7 +460,12 @@ pub enum ProviderError {
     },
 
     /// Detected nested session (e.g., `CLAUDECODE` env var present).
+    ///
+    /// The variant is `#[non_exhaustive]`: it reports a condition only the CLI provider detects,
+    /// so it cannot be built outside this crate, and a path pattern needs the braces
+    /// (`NestedSession { .. }`).
     #[error("nested session detected: cannot launch CLI provider from within an existing session")]
+    #[non_exhaustive]
     NestedSession,
 
     /// Response body exceeded the size this crate is willing to buffer.
@@ -1111,13 +1117,11 @@ impl ProviderError {
     ///
     /// # Why this exists at all
     ///
-    /// Every struct-like variant of this enum is `#[non_exhaustive]`, so none of them can be
-    /// built with a struct expression from another crate. (`NestedSession` is a bare unit variant
-    /// and is constructible, which helps nobody: it names a condition only this crate
-    /// detects.) Without a constructor an external provider could *compile*
-    /// but could not **fail in a typed way** — which pushed implementors toward lying with an
-    /// unrelated variant or panicking. `#[non_exhaustive]` and this constructor are a pair;
-    /// either alone is broken.
+    /// Every variant of this enum is `#[non_exhaustive]`, the bare unit variant `NestedSession`
+    /// included, so none of them can be built from another crate. Without a constructor an
+    /// external provider could *compile* but could not **fail in a typed way** — which pushed
+    /// implementors toward lying with an unrelated variant or panicking. `#[non_exhaustive]` and
+    /// this constructor are a pair; either alone is broken.
     ///
     /// # Examples
     ///
@@ -1182,7 +1186,11 @@ pub enum MagiError {
     Deserialization(String),
 
     /// Content exceeds configured maximum input size.
+    ///
+    /// The variant is `#[non_exhaustive]`: match it with `..`. It is built only by
+    /// `Magi::analyze`, for an input longer than `max_input_len`.
     #[error("input too large: {size} bytes exceeds maximum of {max} bytes")]
+    #[non_exhaustive]
     InputTooLarge {
         /// Actual size of the input in bytes.
         size: usize,
@@ -1191,7 +1199,10 @@ pub enum MagiError {
     },
 
     /// Input rejected by invariant check (e.g., prompt nonce collision).
+    ///
+    /// The variant is `#[non_exhaustive]`: match it with `..`.
     #[error("invalid input: {reason}")]
+    #[non_exhaustive]
     InvalidInput {
         /// Description of the invariant violation.
         reason: String,
