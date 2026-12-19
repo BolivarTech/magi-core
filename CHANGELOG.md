@@ -14,7 +14,7 @@ A major release. Every change a consumer can observe, with what to do about it, 
 Breaking at compile time:
 
 - **Rust 1.100.0 or newer is required.** `rust-version` goes from 1.91 to 1.100.0, so an older
-  toolchain no longer resolves this version.
+  toolchain refuses to build this version.
 - **`ConsensusResult::majority_summary` is renamed to `emitted_side_summary`**, with the same
   content. The old name hid what the field holds: the summaries of the agents on the side of the
   emitted verdict. The JSON key changes too: a serialized report now carries

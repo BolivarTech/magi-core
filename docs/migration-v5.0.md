@@ -4,19 +4,19 @@ This guide lists every change in 5.0.0 that a consumer can observe, with what to
 
 ## Removed
 The six items below were deprecated before 5.0 and are gone now. Each one has a replacement that
-already exists in 4.2, so you can switch before you upgrade. Every pair of blocks shows the old call,
-which no longer compiles, and what to write instead.
+already exists in 4.2, so you can switch before you upgrade. Each entry shows what to write instead,
+and every entry but the first also shows the old call, which no longer compiles.
 
 ### `AgentFactory::create_agents`
 
-`create_agents` ignored the prompts set with `AgentFactory::with_custom_prompt`. To get the three
-agents for a run, build a `Magi` and let it create them:
-
-```rust,compile_fail,E0599
-fn old(factory: &magi_core::agent::AgentFactory) {
-    let _ = factory.create_agents(magi_core::schema::Mode::Analysis);
-}
-```
+`create_agents` built the three agents from the prompts registered on the `AgentFactory` itself
+(`AgentFactory::with_custom_prompt` or a prompt directory). It ignored the overrides set on
+`MagiBuilder` with `with_custom_prompt_for_mode` or `with_custom_prompt_all_modes`, which is why it
+was deprecated. `AgentFactory` is no longer public at all (see its entry under "No longer
+public" below), so there is no old call left to show: code that named it stops compiling at the
+module path (`E0603`) before it ever reaches the method. To get the three agents for a run, build a
+`Magi` and let it create them. If you registered prompts with `AgentFactory::with_custom_prompt`,
+register them with `MagiBuilder::with_custom_prompt_all_modes` instead:
 
 ```rust
 use std::sync::Arc;
@@ -301,11 +301,11 @@ fn is_nested(e: &magi_core::error::ProviderError) -> bool {
 let _ = is_nested;
 ```
 
-### Variants that were already closed
+### Error variants that carry `partial`
 
 `MagiError::InsufficientAgents`, `MagiError::EndpointDown` and `MagiError::CrateDefect` carry the
-`partial` field of this release and are closed the same way. Match them with `..`; a literal is not
-available outside the crate.
+`partial` field of this release. `InsufficientAgents` and `EndpointDown` are closed in this release;
+`CrateDefect` already was. Match all three with `..`; a literal is not available outside the crate.
 
 ```rust,compile_fail,E0639
 let _e = magi_core::error::MagiError::InsufficientAgents {
@@ -375,8 +375,11 @@ let _state = ReasoningState::Unsupported {
 ## No longer public
 
 These items had no consumer outside the crate when 5.0 was audited, so they are now private to it.
-Each block below shows the old path that stops compiling (`E0603`) and, where there is something to
-do instead, what to write.
+Each block below shows the old path, which no longer compiles, and, where there is something to do
+instead, what to write. The compiler reports `E0603` (private item) when the item still exists in
+the build. `provider::resolve_claude_alias` and `error::MAX_CONTRACT_DETAIL_CHARS` exist only with a
+provider feature enabled, so without one the error is `E0425` (not found). `rotation::run_preflight`
+is compiled only for the crate's own tests, so outside the crate it is always `E0425`.
 
 ### `reporting::estimate_tokens`
 
@@ -426,7 +429,7 @@ The preflight is internal to a run. `CandidateEligibility` exposes its result.
 fn f(_: &magi_core::rotation::ModelCapability) {}
 ```
 
-```rust,compile_fail,E0603
+```rust,compile_fail,E0425
 let _ = magi_core::rotation::run_preflight(Vec::new());
 ```
 
@@ -1000,10 +1003,11 @@ fn is_refused_redirect(err: &ProviderError) -> bool {
 
 ### Changed: a provider built from a bad configuration reports `InvalidConfig`
 
-**Was.** `OllamaProvider::new` and `with_timeout`, `OpenAiCompatibleProvider::with_dialect`, and
-`ClaudeProvider::new` and `with_timeout` returned `ProviderError::Network` when the base URL did not
-parse, named a scheme other than `http` or `https`, or the HTTP client could not be built. That error
-is retried and reads as a dropped connection.
+**Was.** `OllamaProvider::new` and `with_timeout` and `OpenAiCompatibleProvider::with_dialect`
+returned `ProviderError::Network` when the base URL did not parse, named a scheme other than `http`
+or `https`, or the HTTP client could not be built. `ClaudeProvider::new` and `with_timeout` did the
+same when the HTTP client could not be built; their base URL is fixed, so the other two cases never
+applied to them. That error is retried and reads as a dropped connection.
 
 **Is.** The same cases return `ProviderError::InvalidConfig { message }`. Nothing was sent, so it is
 not retried, and if it ever reaches the orchestrator it rotates only the seat that saw it: it never
@@ -1158,6 +1162,6 @@ Two features exist for testing, and neither is part of the stable API:
 ## Toolchain
 
 5.0.0 needs Rust 1.100.0 or newer. `Cargo.toml` declares it as `rust-version`, so a toolchain older
-than that no longer resolves this version. Cargo refuses it with a message naming the minimum, and
+than that refuses to build this version. Cargo stops with a message naming the minimum, and
 4.x keeps working on the older compilers it supported. Update the toolchain with `rustup update`,
 or keep depending on `magi-core = "4.2"` until you can.
