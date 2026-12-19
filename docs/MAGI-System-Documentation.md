@@ -38,7 +38,7 @@ This principle has roots in real decision theory concepts: Surowiecki's *Wisdom 
 
 The effectiveness of multi-perspective systems rests on three conditions identified by decision theory research:
 
-1. **Diversity of perspective.** Each evaluator must genuinely see the problem differently, not just apply the same analysis with different labels. MAGI achieves this through radically different system prompts that define what each agent prioritizes and ignores.
+1. **Diversity of perspective.** Each evaluator must genuinely see the problem differently; the same analysis under different labels does not count. MAGI achieves this through radically different system prompts that define what each agent prioritizes and ignores.
 
 2. **Independence of judgment.** Evaluators must form opinions without knowing what the others concluded. Anchoring (adjusting your opinion toward what others already said) is the primary destroyer of multi-perspective value. MAGI enforces this by running agents in parallel with no shared context.
 
@@ -367,7 +367,7 @@ Not everything needs MAGI. A trivial bug, a typo, or a question with an obvious 
 
 magi-core's `LlmProvider` trait abstracts over any LLM backend. The library does not depend on any specific model or API. Claude, OpenAI, Ollama and other local runtimes already ship as feature-gated providers, and Gemini would be additive. All of them are optional.
 
-This means the same consensus engine, validation, and reporting pipeline works regardless of which LLM powers the agents, or even if different agents use different models.
+So the same consensus engine, validation, and reporting pipeline works regardless of which LLM powers the agents, or even if different agents use different models.
 
 ---
 

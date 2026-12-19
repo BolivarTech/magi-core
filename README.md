@@ -582,7 +582,7 @@ the digest collision check, so a probe pointed at a different model can reject a
 over a collision that does not exist. When one object plays both roles (`push_probing`) it cannot
 disagree with itself, which is why that remains the recommended door.
 
-Note also that `with_strict_context_guard(true)` rejects every **unmeasured** candidate. If nothing
+`with_strict_context_guard(true)` also rejects every **unmeasured** candidate. If nothing
 in your pool is probed, the guard filters out all of it and rotation cannot fire; the crate warns
 when it detects exactly that state.
 
@@ -743,7 +743,7 @@ attempted the control, rather than guess a spelling and risk the failure describ
 
 **A wrong declaration condemns the lineage for all three seats, not just the one that asked.** A
 spelling the pinned model rejects comes back as HTTP 400, and this crate reads any non-2xx status
-as `Http`, which is `Transport` — run-wide, the same class of failure as a network outage. It is
+as `Http`, which is `Transport`: run-wide, the same class of failure as a network outage. It is
 never negotiated or retried under a different spelling. For example, declaring `EffortNone`
 against `gpt-5-nano` returns `400 unsupported_value: "does not support 'none' with this model.
 Supported values are: 'minimal', 'low', 'medium', and 'high'"`. Verify the spelling against the
