@@ -1943,6 +1943,13 @@ impl RetryProvider {
 /// - `Process`: CLI subprocess failure.
 /// - `NestedSession`: Structural environment issue.
 /// - `Http` with any other status code (e.g., 400, 403, 404).
+/// - `InvalidConfig`: the same configuration fails the same way.
+/// - `RetryAbandoned`: the retry chain has already ended.
+/// - `ResponseTooLarge`, `EmptyCompletion`, `NoGeneration` and `ContextLengthExceeded`: a second
+///   attempt sends the same request and gets the same answer.
+/// - `External` and `ResponseContract` whose kind or cause their arm does not admit.
+///
+/// The match below is exhaustive with no catch-all, so it is the authority; this list follows it.
 #[deny(clippy::wildcard_enum_match_arm)]
 pub(crate) fn is_retryable(error: &ProviderError) -> bool {
     match error {

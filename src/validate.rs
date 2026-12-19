@@ -151,8 +151,9 @@ impl Default for ValidationLimits {
 /// and configurable limits for field lengths and counts.
 ///
 /// The struct is `#[non_exhaustive]`: build one with [`Validator::new`] or
-/// [`Validator::with_limits`], never with a struct literal. The `limits` field stays public to
-/// read.
+/// [`Validator::with_limits`], never with a struct literal. The `limits` field stays public, so
+/// it can be read and also reassigned on an existing value; `#[non_exhaustive]` only blocks the
+/// literal and an exhaustive pattern, which leaves room for fields added later.
 #[non_exhaustive]
 pub struct Validator {
     /// Active validation limits.

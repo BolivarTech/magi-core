@@ -2940,7 +2940,12 @@ enum ModelOutcome {
         connection: bool,
         kind: RotationKind,
     },
-    /// A content/contract failure the endpoint answered with — **mage-local**, then rotate.
+    /// A failure whose condemnation stays with this seat — **mage-local**, then rotate.
+    ///
+    /// The contract is the scope, not where the failure came from. A content or contract failure
+    /// the endpoint answered with lands here, and so does a configuration error for which no
+    /// request was sent at all. What every cause routed here shares is that it says nothing about
+    /// the lineage or the endpoint the other seats use, so none feeds the endpoint-down latch.
     ///
     /// Separate from [`ModelOutcome::Transport`] because that arm calls
     /// `register_transport_failure`, which condemns the lineage **run-wide**. `connection` only
