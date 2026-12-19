@@ -64,6 +64,58 @@ pub struct ClaudeCliProvider {
 /// The executable every consumer-reachable constructor launches.
 const DEFAULT_BINARY: &str = "claude";
 
+/// Name prefix of every system-prompt temp file this provider creates.
+#[cfg(test)]
+const TEMP_FILE_PREFIX: &str = "magi-core-system-prompt";
+
+/// Age past which a leftover system-prompt temp file is swept as an orphan.
+#[cfg(test)]
+const ORPHAN_TEMP_FILE_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// A private temp file holding the CLI system prompt.
+#[cfg(test)]
+struct TempFile {
+    /// Where the file lives.
+    path: std::path::PathBuf,
+    /// The delete-on-close handle, kept open while the file is alive.
+    #[cfg(windows)]
+    _delete_on_close: std::fs::File,
+}
+
+#[cfg(test)]
+impl TempFile {
+    /// Creates the file in the system temp directory.
+    fn create(contents: &str) -> std::io::Result<TempFile> {
+        Self::create_in(&std::env::temp_dir(), contents)
+    }
+
+    /// Creates the file in `dir`.
+    fn create_in(_dir: &std::path::Path, _contents: &str) -> std::io::Result<TempFile> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
+    /// The path of the file.
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+/// Opens a brand-new file at `path`.
+#[cfg(test)]
+fn open_new(_path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+/// Removes stale orphan temp files from `dir`.
+#[cfg(test)]
+fn sweep_orphans(
+    _dir: &std::path::Path,
+    _now: std::time::SystemTime,
+    _max_age: std::time::Duration,
+    _process_age: std::time::Duration,
+) {
+}
+
 impl ClaudeCliProvider {
     /// Creates a new `ClaudeCliProvider` with model alias resolution.
     ///
@@ -1799,5 +1851,375 @@ mod tests {
             stderr.ends_with(crate::error::TRUNCATION_MARKER),
             "a capped diagnosis has to announce the cut: {stderr}"
         );
+    }
+
+    #[test]
+    fn temp_file_writes_exactly_the_given_bytes() {
+        let dir = tempdir_for_test("bytes");
+        let file = TempFile::create_in(&dir, "line one\r\nlínea ✓\n").expect("creates");
+        let read = std::fs::read(file.path()).expect("readable while alive");
+        assert_eq!(read, "line one\r\nlínea ✓\n".as_bytes());
+    }
+
+    #[test]
+    fn temp_file_names_never_contain_the_contents_and_are_distinct() {
+        let dir = tempdir_for_test("names");
+        let secret = "SECRET-SYSTEM-PROMPT-7f3a";
+        let a = TempFile::create_in(&dir, secret).expect("creates a");
+        let b = TempFile::create_in(&dir, secret).expect("creates b");
+        assert_ne!(a.path(), b.path(), "two live files never share a path");
+        for f in [&a, &b] {
+            let name = f
+                .path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("utf-8 name");
+            assert!(name.starts_with(TEMP_FILE_PREFIX), "{name}");
+            assert!(name.contains(&std::process::id().to_string()), "{name}");
+            assert!(!name.contains("SECRET"), "{name}");
+            assert_eq!(f.path().parent(), Some(dir.as_path()));
+        }
+    }
+
+    #[test]
+    fn temp_file_open_new_refuses_an_existing_path() {
+        let dir = tempdir_for_test("exists");
+        let path = dir.join("taken.txt");
+        std::fs::write(&path, "planted").expect("plant");
+        let err = open_new(&path).expect_err("create_new must refuse");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("still there"),
+            "planted"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temp_file_is_owner_read_write_only_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir_for_test("mode");
+        let file = TempFile::create_in(&dir, "x").expect("creates");
+        let mode = std::fs::metadata(file.path())
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    /// D9 on the real file : SDDL names SIDs, so the check does not
+    /// depend on the language of the Windows install the way `icacls` output does.
+    #[cfg(windows)]
+    #[test]
+    fn temp_file_dacl_on_windows_grants_only_the_owner_system_and_administrators() {
+        let file = TempFile::create("x").expect("creates");
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "(Get-Acl -LiteralPath '{}').Sddl",
+                file.path().display()
+            ))
+            .output()
+            .expect("powershell runs");
+        assert!(out.status.success(), "{out:?}");
+        let sddl = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let owner = sddl
+            .strip_prefix("O:")
+            .and_then(|s| s.split("G:").next())
+            .expect("an owner in the SDDL");
+        let dacl = sddl
+            .split("D:")
+            .nth(1)
+            .and_then(|d| d.split("S:").next())
+            .expect("a DACL in the SDDL");
+        for ace in dacl.split('(').skip(1) {
+            let fields: Vec<&str> = ace.trim_end_matches(')').split(';').collect();
+            if fields.first() == Some(&"A") {
+                let sid = fields.get(5).copied().unwrap_or_default();
+                assert!(
+                    ["SY", "BA", "OW", owner].contains(&sid),
+                    "unexpected grantee {sid} in {sddl}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn temp_file_is_removed_on_drop() {
+        let dir = tempdir_for_test("drop");
+        let file = TempFile::create_in(&dir, "x").expect("creates");
+        let path = file.path().to_path_buf();
+        assert!(path.exists());
+        drop(file);
+        assert!(!path.exists(), "Drop must remove the file");
+    }
+
+    #[test]
+    fn temp_file_drop_tolerates_a_file_already_gone() {
+        let dir = tempdir_for_test("gone");
+        let file = TempFile::create_in(&dir, "x").expect("creates");
+        std::fs::remove_file(file.path()).expect("removed out from under it");
+        // must not panic: NotFound is the one error Drop ignores. On Windows, while the
+        // delete-on-close handle is open, the external removal can leave the file
+        // delete-pending, so Drop may see PermissionDenied and log a warn instead; the
+        // OS deletes the file when the handle closes. Either way, no panic.
+        drop(file);
+    }
+
+    /// Drop's OTHER branch:
+    /// a deletion error that is not `NotFound` is logged and swallowed, never a panic. A
+    /// directory planted at the file's path cannot be removed with `remove_file`
+    /// (`EISDIR`/`EPERM`), the same portable trick the sweep's deletion-error test uses.
+    /// Unix only: on Windows a file still held by the delete-on-close handle stays
+    /// delete-pending, so no directory can take its path while the `TempFile` lives.
+    #[cfg(unix)]
+    #[test]
+    fn temp_file_drop_survives_a_deletion_error_other_than_not_found() {
+        let dir = tempdir_for_test("drop-error");
+        let file = TempFile::create_in(&dir, "x").expect("creates");
+        let path = file.path().to_path_buf();
+        std::fs::remove_file(&path).expect("removed out from under it");
+        std::fs::create_dir(&path).expect("a directory now holds the path");
+        drop(file); // must not panic: only NotFound is silent, everything else is a warn
+        assert!(path.is_dir(), "Drop must leave what it could not remove");
+    }
+
+    #[test]
+    fn temp_file_create_uses_the_system_temp_dir() {
+        let file = TempFile::create("x").expect("creates");
+        assert_eq!(file.path().parent(), Some(std::env::temp_dir().as_path()));
+    }
+
+    /// The orphan of a process that died without running `Drop`: older than the threshold, so the
+    /// next creation sweeps it away.
+    #[test]
+    fn an_orphan_older_than_the_threshold_is_removed_before_the_next_temp_file() {
+        let dir = tempdir_for_test("orphan");
+        // Another process's id, never this one's: the
+        // sweep leaves this process's files alone (see the test below). On Windows process ids
+        // are multiples of four, so `id + 1` is never a live process there.
+        let other_pid = std::process::id().wrapping_add(1);
+        let orphan = dir.join(format!("{TEMP_FILE_PREFIX}-{other_pid}-1-1.txt"));
+        std::fs::write(&orphan, "left behind").expect("plant");
+        backdate(
+            &orphan,
+            ORPHAN_TEMP_FILE_AGE + std::time::Duration::from_secs(3_600),
+        );
+        let fresh = TempFile::create_in(&dir, "x").expect("creates");
+        assert!(!orphan.exists(), "the sweep must remove the stale orphan");
+        assert!(fresh.path().exists(), "the new file is never swept");
+    }
+
+    #[test]
+    fn a_recent_file_or_one_with_another_prefix_is_left_alone() {
+        let dir = tempdir_for_test("keep");
+        let recent = dir.join(format!("{TEMP_FILE_PREFIX}-2-2-2.txt")); // a live call of another process
+        let foreign = dir.join("someone-elses-old-file.txt");
+        std::fs::write(&recent, "live").expect("plant recent");
+        std::fs::write(&foreign, "not ours").expect("plant foreign");
+        backdate(&foreign, ORPHAN_TEMP_FILE_AGE * 10);
+        let _fresh = TempFile::create_in(&dir, "x").expect("creates");
+        assert!(
+            recent.exists(),
+            "a file younger than the threshold belongs to a live call"
+        );
+        assert!(
+            foreign.exists(),
+            "only files with our prefix are ever swept"
+        );
+    }
+
+    #[test]
+    fn a_file_with_a_modification_time_in_the_future_is_left_alone() {
+        let dir = tempdir_for_test("future");
+        let skewed = dir.join(format!("{TEMP_FILE_PREFIX}-3-3-3.txt"));
+        std::fs::write(&skewed, "clock skew").expect("plant");
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3_600);
+        std::fs::File::options()
+            .write(true)
+            .open(&skewed)
+            .and_then(|f| f.set_modified(future))
+            .expect("set a future mtime");
+        // fourth argument: the process age; irrelevant
+        // here (the entry carries another pid), so the youngest possible.
+        sweep_orphans(
+            &dir,
+            std::time::SystemTime::now(),
+            ORPHAN_TEMP_FILE_AGE,
+            std::time::Duration::ZERO,
+        );
+        assert!(
+            skewed.exists(),
+            "an unreadable age (mtime after now) must keep the entry"
+        );
+    }
+
+    /// A file named with THIS process's id belongs to
+    /// a call of this process that may still be running. A wall clock that jumps forward by more
+    /// than the threshold makes such a live file look stale, and the sweep of a parallel seat
+    /// must not delete it. That holds only while the
+    /// process itself is younger than the threshold on the monotonic clock: then no file of
+    /// this process can really be that old. Passes in Red BY DESIGN (the Red's sweep does
+    /// nothing); its red is the mutation of Step 6 that drops the own-pid rule.
+    #[test]
+    fn a_stale_looking_file_of_this_process_is_left_alone() {
+        let dir = tempdir_for_test("own-pid");
+        let own = dir.join(format!("{TEMP_FILE_PREFIX}-{}-6-6.txt", std::process::id()));
+        std::fs::write(&own, "a live call of this process").expect("plant");
+        backdate(&own, ORPHAN_TEMP_FILE_AGE * 2);
+        let young_process = ORPHAN_TEMP_FILE_AGE - std::time::Duration::from_secs(3_600);
+        sweep_orphans(
+            &dir,
+            std::time::SystemTime::now(),
+            ORPHAN_TEMP_FILE_AGE,
+            young_process,
+        );
+        assert!(
+            own.exists(),
+            "while the process is younger than the threshold, its files are never swept"
+        );
+    }
+
+    /// The own-pid exemption is
+    /// bounded: once this process has been creating temp files for longer than the threshold,
+    /// a stale file of its own (a remnant of a guard dropped without a runtime, or during a
+    /// runtime shutdown) is swept like any other, so a long-lived host still reclaims it.
+    /// Fails in Red (the Red's sweep does nothing).
+    #[test]
+    fn a_stale_file_of_this_process_is_swept_once_the_process_has_outlived_the_threshold() {
+        let dir = tempdir_for_test("own-pid-old");
+        let own = dir.join(format!("{TEMP_FILE_PREFIX}-{}-7-7.txt", std::process::id()));
+        std::fs::write(&own, "a remnant of this process").expect("plant");
+        backdate(&own, ORPHAN_TEMP_FILE_AGE * 2);
+        let old_process = ORPHAN_TEMP_FILE_AGE + std::time::Duration::from_secs(3_600);
+        sweep_orphans(
+            &dir,
+            std::time::SystemTime::now(),
+            ORPHAN_TEMP_FILE_AGE,
+            old_process,
+        );
+        assert!(
+            !own.exists(),
+            "a stale file of a process older than the threshold is swept like any other"
+        );
+    }
+
+    /// A directory carrying the prefix cannot be removed with `remove_file` on ANY platform
+    /// (`PermissionDenied` on Windows, `IsADirectory`/`PermissionDenied` on Unix), so the deletion
+    /// error is reproduced portably without depending on file permissions or on running as root.
+    #[test]
+    fn a_sweep_deletion_error_does_not_fail_the_call() {
+        let dir = tempdir_for_test("sweep-error");
+        let undeletable = dir.join(format!("{TEMP_FILE_PREFIX}-4-4-4.txt"));
+        std::fs::create_dir(&undeletable).expect("a directory with the prefix name");
+        backdate(&undeletable, ORPHAN_TEMP_FILE_AGE * 2);
+        let file =
+            TempFile::create_in(&dir, "x").expect("the sweep error must not fail the creation");
+        assert!(file.path().exists());
+        assert!(
+            undeletable.is_dir(),
+            "the entry that could not be deleted is still there"
+        );
+    }
+
+    /// The LIST-error branch of the sweep: a directory
+    /// that does not exist cannot be listed on any platform (`NotFound`), so the branch is
+    /// reproduced portably, without permission tricks (mode 0300 fails under root and has no
+    /// Windows equivalent without an ACL). The sweep returns `()`, so "does not fail the call"
+    /// means it returns instead of panicking.
+    #[test]
+    fn a_sweep_over_a_directory_that_cannot_be_listed_returns_quietly() {
+        let parent = tempdir_for_test("sweep-list-error");
+        let missing = parent.join("never-created");
+        assert!(!missing.exists(), "the fixture must not exist");
+        sweep_orphans(
+            &missing,
+            std::time::SystemTime::now(),
+            ORPHAN_TEMP_FILE_AGE,
+            std::time::Duration::ZERO,
+        );
+        assert!(
+            !missing.exists(),
+            "the sweep never creates the directory it could not list"
+        );
+    }
+
+    /// The layer that survives a process dying without running `Drop`: the OS deletes the file
+    /// when the last handle closes. `open_new` is exercised directly, so `TempFile::drop` is not
+    /// involved at all.
+    #[cfg(windows)]
+    #[test]
+    fn the_file_is_deleted_by_the_os_when_the_handle_closes_even_without_drop() {
+        let dir = tempdir_for_test("os-delete");
+        let path = dir.join(format!("{TEMP_FILE_PREFIX}-5-5-5.txt"));
+        let handle = open_new(&path).expect("opens with delete-on-close");
+        assert!(path.exists());
+        assert!(
+            std::fs::read(&path).is_ok(),
+            "the share mode lets a second opener read it"
+        );
+        drop(handle);
+        assert!(
+            !path.exists(),
+            "the OS must delete the file when the last handle closes"
+        );
+    }
+
+    /// Sets the modification time of `path` to `age` before now.
+    fn backdate(path: &std::path::Path, age: std::time::Duration) {
+        let when = std::time::SystemTime::now() - age;
+        let file = if path.is_dir() {
+            open_dir_for_set_modified(path)
+        } else {
+            std::fs::File::options().write(true).open(path)
+        }
+        .expect("open for set_modified");
+        file.set_modified(when).expect("set mtime");
+    }
+
+    /// A directory handle `set_modified` accepts: plain `File::open` on Unix; on Windows a
+    /// directory only opens with `FILE_FLAG_BACKUP_SEMANTICS`, and `SetFileTime` needs
+    /// `FILE_WRITE_ATTRIBUTES` access (plain `File::open` answers `Access is denied`).
+    fn open_dir_for_set_modified(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+            std::fs::File::options()
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+        }
+        #[cfg(not(windows))]
+        {
+            std::fs::File::open(path)
+        }
+    }
+
+    /// A per-test directory under the system temp dir, so parallel tests never share files.
+    /// Removed when the guard drops, so a run leaves nothing behind in the temp dir.
+    struct TestDir(std::path::PathBuf);
+
+    impl std::ops::Deref for TestDir {
+        type Target = std::path::PathBuf;
+        fn deref(&self) -> &std::path::PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tempdir_for_test(tag: &str) -> TestDir {
+        let dir = std::env::temp_dir().join(format!(
+            "magi-core-tempfile-test-{}-{tag}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("test dir");
+        TestDir(dir)
     }
 }
