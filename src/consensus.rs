@@ -641,7 +641,7 @@ mod tests {
         ConsensusEngine::new(config)
     }
 
-    /// R-14: the first number of every `HOLD (a-b)` is the count of agents on the EMITTED
+    /// The first number of every `HOLD (a-b)` is the count of agents on the EMITTED
     /// verdict's side, on BOTH paths that build one.
     #[test]
     fn both_hold_paths_print_the_emitted_side_first() {
@@ -1960,7 +1960,7 @@ mod tests {
             .findings
     }
 
-    /// R-23 (S-MS4-10): findings that differ only in `quote` share their id and
+    /// Findings that differ only in `quote` share their id and
     /// consolidate exactly as in 4.2.0; the group's quote is the one of the finding
     /// whose `detail` it carries.
     #[test]
@@ -1994,7 +1994,7 @@ mod tests {
         assert_eq!(plain[0].quote, None);
     }
 
-    /// R-23 (S-MS4-14, K12): one agent, two findings in the same group with the
+    /// One agent, two findings in the same group with the
     /// same severity — the group keeps the FIRST finding's quote, the same one whose
     /// detail it keeps.
     #[test]
@@ -2018,7 +2018,7 @@ mod tests {
         assert_eq!(groups[0].sources, vec![AgentName::Melchior]);
     }
 
-    /// R-23 (K12): a strictly higher severity brings its own detail AND its own
+    /// A strictly higher severity brings its own detail AND its own
     /// quote — even when it has none. The quote follows the detail, never "the
     /// first one present".
     #[test]
@@ -2053,7 +2053,7 @@ mod tests {
         );
     }
 
-    /// R-23 (K18): an unlocated (title-keyed) finding keeps its quote too.
+    /// An unlocated (title-keyed) finding keeps its quote too.
     #[test]
     fn an_unlocated_finding_keeps_its_quote() {
         let mut f = Finding::new(Severity::Info, "Loose", "d");
@@ -2063,7 +2063,7 @@ mod tests {
         assert_eq!(groups[0].quote.as_deref(), Some("let x = 1;"));
     }
 
-    /// R-23 (S-MS4-11): a consolidated finding without a quote serializes without
+    /// A consolidated finding without a quote serializes without
     /// the key; with one, the key carries it.
     #[test]
     fn a_dedup_finding_without_a_quote_serializes_without_the_key() {

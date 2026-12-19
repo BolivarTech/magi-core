@@ -1034,7 +1034,7 @@ mod tests {
         assert_eq!(f.category, Category::Other);
     }
 
-    /// R-23 (S-MS4-09, S-MS4-13): `quote` keeps a valid one-line string byte for
+    /// `quote` keeps a valid one-line string byte for
     /// byte and drops anything else to `None`, never failing the finding.
     #[test]
     fn finding_quote_is_kept_verbatim_or_dropped_fail_soft() {
@@ -1080,7 +1080,7 @@ mod tests {
         assert_eq!(crate::finding_id::MAX_QUOTE_CHARS, 500);
     }
 
-    /// R-23 (K18): the quote is fail-soft PER FIELD — kept without `file`/`line`,
+    /// The quote is fail-soft PER FIELD — kept without `file`/`line`,
     /// and an absent key is `None`.
     #[test]
     fn finding_quote_is_independent_of_the_location_fields() {
@@ -1095,7 +1095,7 @@ mod tests {
         assert_eq!(f.quote, None);
     }
 
-    /// R-23 (S-MS4-11): without a quote a finding serializes byte for byte as in
+    /// Without a quote a finding serializes byte for byte as in
     /// 4.2.0 — the key is absent, not `null` — and a quote round-trips.
     #[test]
     fn a_finding_without_a_quote_serializes_exactly_as_in_4_2_0() {
@@ -1111,10 +1111,10 @@ mod tests {
         assert_eq!(back, quoted);
     }
 
-    /// R-23, migration note: `quote` takes part in the derived `Eq`/`Hash`, so two
-    /// findings that differ only in it are different values (PM-S-22). PASSES IN RED
-    /// BY DESIGN (declared): the stub field already joins the derive; its red is the
-    /// Step 6 mutation that excludes it.
+    /// `quote` takes part in the derived `Eq`/`Hash`, so two findings that differ only in
+    /// it are different values; the migration guide says so, because a consumer that
+    /// deduplicates findings by equality sees them apart. Excluding the field from the
+    /// comparison turns this test red.
     #[test]
     fn two_findings_that_differ_only_in_quote_are_not_equal() {
         use std::collections::HashSet;

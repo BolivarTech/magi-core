@@ -486,11 +486,11 @@ mod tests {
 mod tests_v0_3 {
     use super::*;
 
-    /// The exact rule every prompt carries for `quote` (R-23). Kept here, not read
+    /// The exact rule every prompt carries for `quote`. Kept here, not read
     /// from one prompt, so a drift in any of the three is a red test.
     const QUOTE_RULE: &str = "- findings[].quote (OPTIONAL): include ONLY when the finding refers to a concrete code location (typical in code-review). Copy the one line of code that `line` points to, exactly as it appears in the input, indentation included, as one line, and leave out any line-number prefix the input adds before the code. Do not paraphrase, shorten or merge lines. In design/analysis (no code under review) omit it or use null.";
 
-    /// R-23 (S-MS4-12): every prompt asks for `quote` under the same rule as
+    /// Every prompt asks for `quote` under the same rule as
     /// `file`/`line`, right after it, and its worked example carries the key.
     #[test]
     fn every_prompt_asks_for_a_verbatim_quote_under_the_file_line_rule() {

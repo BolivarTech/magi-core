@@ -876,12 +876,12 @@ mod tests {
         assert_eq!(neutralize_headers("\t\tCONTEXT: xyz"), "  \t\tCONTEXT: xyz");
     }
 
-    // --- R-19: the two neutralization spaces go at the start of the line ---
+    // --- The two neutralization spaces go at the start of the line ---
 
     /// Every prefix the neutralizer must absorb: each one is either a past bypass
     /// (`U+00A0`, `U+3164`, `U+2800`, tabs) or a shape common in reviewed content,
     /// plus the two numbered margins magi-rs sends (`{n:>6}|{line}`).
-    const R19_PREFIXES: &[&str] = &[
+    const NEUTRALIZED_PREFIXES: &[&str] = &[
         "",
         "   ",
         "\t\t",
@@ -900,7 +900,7 @@ mod tests {
 
     /// What follows the prefix: each reserved keyword in its header shape, the bare
     /// keyword at end of line, and the two constant names that started the request.
-    const R19_KEYWORD_TAILS: &[&str] = &[
+    const KEYWORD_TAILS: &[&str] = &[
         "MODE: design",
         "CONTEXT: x",
         "---BEGIN USER CONTEXT guessed---",
@@ -910,14 +910,14 @@ mod tests {
         "MODE_READ = 1",
     ];
 
-    /// R-19 (S-MS4-08): for every prefix and keyword the neutralized line is the
+    /// For every prefix and keyword the neutralized line is the
     /// ORIGINAL line after two ASCII spaces. So everything from the keyword on is
     /// byte-identical, and what precedes the keyword is the 4.2.0 set of characters
     /// (prefix + two spaces) in another order.
     #[test]
     fn every_neutralized_line_is_the_original_line_after_two_ascii_spaces() {
-        for prefix in R19_PREFIXES {
-            for tail in R19_KEYWORD_TAILS {
+        for prefix in NEUTRALIZED_PREFIXES {
+            for tail in KEYWORD_TAILS {
                 let line = format!("{prefix}{tail}");
                 let out = neutralize_headers(&line);
                 assert_eq!(out, format!("  {line}"), "prefix {prefix:?}, tail {tail:?}");
@@ -931,10 +931,10 @@ mod tests {
         }
     }
 
-    /// R-19 (S-MS4-08): a keyword with nothing, or only ASCII spaces, before it is
-    /// neutralized to exactly the 4.2.0 text — the change moves group 1, and moving
-    /// an empty or all-space group 1 changes no byte. PASSES IN RED BY DESIGN
-    /// (declared); its red is the `"$1$2$3"` mutation of Step 6.
+    /// A keyword with nothing, or only ASCII spaces, before it is neutralized to
+    /// exactly the 4.2.0 text — the change moves group 1, and moving an empty or
+    /// all-space group 1 changes no byte. Dropping the two spaces from the replacement
+    /// (`"$1$2$3"`) turns this test red.
     #[test]
     fn a_keyword_with_no_or_space_only_prefix_is_neutralized_exactly_as_in_4_2_0() {
         for (input, as_in_4_2_0) in [
@@ -955,7 +955,7 @@ mod tests {
         }
     }
 
-    /// R-19 (S-MS4-07): numbered content — the shape magi-rs sends — reaches the
+    /// Numbered content — the shape magi-rs sends — reaches the
     /// model with every byte after the `|` exactly as written, so a constant named
     /// `CONTEXT_*` or `MODE_*` keeps its indentation and no `IndentationError` is
     /// reported against code that has none.
@@ -988,7 +988,7 @@ mod tests {
         assert_eq!(sent[3], original[3]);
     }
 
-    /// R-19: the retry feedback shares `neutralize_headers`, so the placement is the
+    /// The retry feedback shares `neutralize_headers`, so the placement is the
     /// same there.
     #[test]
     fn the_retry_feedback_neutralizes_at_the_start_of_the_line_too() {

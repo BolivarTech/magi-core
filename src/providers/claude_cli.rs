@@ -2565,8 +2565,8 @@ mod tests {
     /// than the threshold makes such a live file look stale, and the sweep of a parallel seat
     /// must not delete it. That holds only while the
     /// process itself is younger than the threshold on the monotonic clock: then no file of
-    /// this process can really be that old. Passes in Red BY DESIGN (the Red's sweep does
-    /// nothing); its red is the mutation of Step 6 that drops the own-pid rule.
+    /// this process can really be that old. Dropping the own-pid rule from the sweep turns
+    /// this test red.
     #[test]
     fn a_stale_looking_file_of_this_process_is_left_alone() {
         let dir = tempdir_for_test("own-pid");
@@ -2590,7 +2590,6 @@ mod tests {
     /// bounded: once this process has been creating temp files for longer than the threshold,
     /// a stale file of its own (a remnant of a guard dropped without a runtime, or during a
     /// runtime shutdown) is swept like any other, so a long-lived host still reclaims it.
-    /// Fails in Red (the Red's sweep does nothing).
     #[test]
     fn a_stale_file_of_this_process_is_swept_once_the_process_has_outlived_the_threshold() {
         let dir = tempdir_for_test("own-pid-old");

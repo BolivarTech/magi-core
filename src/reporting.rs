@@ -4337,10 +4337,9 @@ mod tests {
         );
     }
 
-    /// R-23 (S-MS4-15, K13): the markdown report does not show `quote` in 5.0.0 —
-    /// a run with quotes renders the same text as one without them. PASSES IN RED BY
-    /// DESIGN (declared): `format_findings` never read the field; its red is the
-    /// Step 6 mutation that prints it.
+    /// The markdown report does not show `quote` in 5.0.0 — a run with quotes renders
+    /// the same text as one without them. Printing the field in `format_findings` turns
+    /// this test red.
     #[test]
     fn the_markdown_report_is_the_same_with_and_without_quotes() {
         let m = make_agent(

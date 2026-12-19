@@ -5101,9 +5101,8 @@ mod tests {
     const SHIPPED_WORKED_EXAMPLE: &str = r#"{"agent": "caspar", "verdict": "conditional", "confidence": 0.85, "summary": "One-line verdict", "reasoning": "Your risk-focused analysis", "findings": [{"severity": "warning", "title": "Short title", "detail": "Risk description with concrete scenario", "file": "src/x.py", "line": 42, "quote": "    total = price * qty", "category": "logic-error"}], "recommendation": "What you recommend"}"#;
 
     /// `SHIPPED_WORKED_EXAMPLE` is a copy of the example `caspar.md` ships; this
-    /// keeps the copy honest. PASSES IN RED BY DESIGN (declared): the copy matches
-    /// the prompt today; it goes red in the Green the moment the prompt changes and
-    /// the constant has not (evidence recorded in Step 4).
+    /// keeps the copy honest: it goes red the moment the prompt's example changes and
+    /// the constant does not.
     #[test]
     fn the_shipped_worked_example_is_the_one_caspar_md_ships() {
         assert!(
@@ -5112,7 +5111,7 @@ mod tests {
         );
     }
 
-    /// R-23: the worked example parses as a verdict whose finding carries the quote
+    /// The worked example parses as a verdict whose finding carries the quote
     /// the prompt shows — the shape the model is asked to copy is one the parser keeps.
     #[test]
     fn the_worked_example_quote_survives_parsing() {
@@ -5187,7 +5186,7 @@ mod tests {
         )
     }
 
-    /// R-23 (S-MS4-13, K11): the validator cleans titles, never the quote — it
+    /// The validator cleans titles, never the quote — it
     /// arrives byte for byte, tab, indentation and trailing spaces included.
     #[test]
     fn a_quote_survives_parse_and_validation_byte_for_byte() {
@@ -5199,7 +5198,7 @@ mod tests {
         assert_eq!(out.findings[0].quote.as_deref(), Some("\t  let x = 1;  "));
     }
 
-    /// R-23 (S-MS4-09): an unusable quote costs the quote, never the seat — no retry
+    /// An unusable quote costs the quote, never the seat — no retry
     /// cause, no rejected verdict.
     #[test]
     fn a_bad_quote_never_costs_the_seat() {
@@ -5212,7 +5211,7 @@ mod tests {
         }
     }
 
-    /// R-23: quoting a marker string does not open or close a block — a JSON string
+    /// Quoting a marker string does not open or close a block — a JSON string
     /// cannot hold a raw line break and a marker must be alone on its line.
     #[test]
     fn a_quote_that_spells_a_marker_neither_opens_nor_closes_a_block() {
@@ -9780,7 +9779,8 @@ mod tests {
         );
     }
 
-    /// S-MS4-04, end to end on the rotation event.
+    /// An `Unsupported` reasoning state that still carries a character count shows both
+    /// fields on the rotation event, end to end.
     #[tokio::test]
     async fn the_rotation_event_says_unsupported_even_when_the_channel_was_read() {
         let rot = rotation_event_line_for(ReasoningState::Unsupported {

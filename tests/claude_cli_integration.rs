@@ -729,10 +729,12 @@ async fn the_prompt_file_carries_the_exact_bytes_including_non_ascii_and_crlf() 
     );
 }
 
-/// E-11's empty input: `complete` is public and nothing
+/// An empty input: `complete` is public and nothing
 /// upstream rejects an empty system prompt, so it must reach the child as a zero-byte file, never
 /// be dropped from argv or replaced. Whether the real CLI reads an empty file the way it reads
-/// `--system-prompt ""` is a property of the CLI, measured in Task 1 (A∅/B∅).
+/// `--system-prompt ""` is a property of the CLI. Measured against CLI 2.1.353, the two calls
+/// used the same number of input tokens, below the default prompt's: an empty file replaces the
+/// default prompt just as an empty argument does.
 #[tokio::test]
 #[serial]
 async fn an_empty_system_prompt_reaches_the_child_as_an_empty_file() {
@@ -764,9 +766,8 @@ async fn an_empty_system_prompt_reaches_the_child_as_an_empty_file() {
 /// while it waits. The child floods stdout, then stderr, each well past a pipe buffer; a reap
 /// that awaits the exit first, or drains stdout to EOF before it starts on stderr, leaves the
 /// child blocked on a full pipe and the call hanging. The outer bound turns that hang into a red
-/// instead of a gate that never ends. Passes in Red BY DESIGN (the Red still reaps with
-/// `Child::wait_with_output`, which already reads both pipes); its red is the two mutations of
-/// Step 6.
+/// instead of a gate that never ends. Awaiting the exit before reading, or draining stdout to
+/// EOF before starting on stderr, turns it red.
 #[tokio::test]
 #[serial]
 async fn a_child_that_writes_megabytes_to_stdout_and_stderr_does_not_hang_the_call() {
