@@ -5419,8 +5419,9 @@ mod tests {
 
     #[test]
     fn abandon_returns_the_original_error_for_an_unreadable_response_contract() {
-        // The SECOND of the two mage-local classes. The test above covers only the first, and a
-        // guarantee verified on one of its two members is verified on half of itself.
+        // The second of the two classes that are both mage-local and retryable. The test above
+        // covers only the first, and a guarantee verified on one of its two members is verified on
+        // half of itself.
         // Struct literal rather than the `response_contract` constructor: that one is gated on
         // the HTTP provider features, so under the default feature set it does not exist and
         // this test would not compile. Inside the crate the literal is equivalent -- the
@@ -5583,7 +5584,7 @@ mod tests {
     fn an_unwrapped_external_message_is_still_capped() {
         // Returning the original error widens ONE channel of text this crate did not author:
         // `External.message`, written by somebody else's provider implementation. Before that
-        // that text left through `RetryAbandoned`, which does not carry it; now it comes back
+        // change, the text left through `RetryAbandoned`, which does not carry it; now it comes back
         // unwrapped and reaches the report.
         //
         // The channel is BOUNDED at construction -- `ProviderError::external` caps it -- and
@@ -5602,7 +5603,7 @@ mod tests {
         };
         assert!(
             message.len() <= cap,
-            "third-party text stays within its cap after R-1 unwraps it: {} bytes",
+            "third-party text stays within its cap after the original error is returned unwrapped: {} bytes",
             message.len()
         );
         assert!(

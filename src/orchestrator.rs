@@ -1602,7 +1602,7 @@ impl Magi {
         // Rotation is engaged when a fallback pool OR a primary probe was declared (see
         // `build`). With no
         // pool (`rotation_config == None`) the dispatch path is byte-identical to
-        // 2.0.x — same FSM, same failure strings, no registry, no endpoint-down
+        // 2.0.x — same FSM, same failure strings, no registry, no endpoint-down.
         // Each agent's configured model seeds a present, chain-empty
         // telemetry record so `rotations` is populated on both paths.
         let agent_models: BTreeMap<AgentName, String> = agents
@@ -2244,7 +2244,7 @@ pub(crate) async fn dispatch_one_agent(
         },
         Err(f) => {
             // `attempt: 2` — the corrective retry, on the SAME model. The counter is
-            // per-model by construction, so it restarts at 1 if a rotation happens later
+            // per-model by construction, so it restarts at 1 if a rotation happens later.
             // That is what keeps "this model failed on its first try" readable.
             failures.push(ExtractionFailure {
                 model,
@@ -5455,7 +5455,7 @@ mod tests {
 
     /// Every variant owns a distinct bit, and every bit fits the mask.
     ///
-    /// This replaces the `COUNT - 1` discriminant assert the plan sketched, and it is strictly
+    /// This replaces the `COUNT - 1` discriminant assert that was first considered, and it is strictly
     /// stronger: that one checks only the LAST variant, so inserting a variant in the middle with a
     /// duplicated bit passes it. Two variants sharing a bit swallow one warning for the rest of the
     /// process, which is the same repeating warning with a different cause.
@@ -11385,7 +11385,7 @@ mod characterization_tests {
         // that keeps the size. Declared rather than dressed up.
         assert_eq!(
             reached, 5,
-            "the set R-1 actually reaches moved: it is External{{Network,Timeout,RateLimit,\
+            "the set that unwrapping reaches moved: it is External{{Network,Timeout,RateLimit,\
              ServerError}} plus ResponseContract{{Unreadable}} -- RECOUNT before touching this 5"
         );
     }

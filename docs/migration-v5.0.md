@@ -377,8 +377,9 @@ let _state = ReasoningState::Unsupported {
 These items had no consumer outside the crate when 5.0 was audited, so they are now private to it.
 Each block below shows the old path, which no longer compiles, and, where there is something to do
 instead, what to write. The compiler reports `E0603` (private item) when the item still exists in
-the build. `provider::resolve_claude_alias` and `error::MAX_CONTRACT_DETAIL_CHARS` exist only with a
-provider feature enabled, so without one the error is `E0425` (not found). `rotation::run_preflight`
+the build. `provider::resolve_claude_alias` and `error::MAX_CONTRACT_DETAIL_CHARS` exist only with some
+provider features enabled (`claude-api` or `claude-cli` for the first, `claude-api` or
+`openai-compat` for the second), so without them the error is `E0425` (not found). `rotation::run_preflight`
 is compiled only for the crate's own tests, so outside the crate it is always `E0425`.
 
 ### `reporting::estimate_tokens`
