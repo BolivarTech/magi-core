@@ -185,7 +185,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.91"
+          toolchain: "1.100.0"
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
@@ -311,7 +311,7 @@ jobs:
         with:
           # Same literal as every other job and as Cargo.toml's rust-version; an MSRV bump
           # changes all of them together.
-          toolchain: "1.91"
+          toolchain: "1.100.0"
           components: clippy
       - uses: taiki-e/install-action@nextest
       # No other job compiles the Windows-only code, so it is linted here.
@@ -343,7 +343,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.91"
+          toolchain: "1.100.0"
       - name: Publish (skip if this version is already on crates.io)
         run: |
           set -euo pipefail

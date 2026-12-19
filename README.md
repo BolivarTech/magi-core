@@ -836,7 +836,7 @@ cargo run --example basic_analysis --features claude-cli -- \
 
 ## Minimum Supported Rust Version
 
-This crate uses Rust edition 2024 and requires **Rust 1.91+**.
+This crate uses Rust edition 2024 and requires **Rust 1.100.0+**.
 
 ## Changelog
 

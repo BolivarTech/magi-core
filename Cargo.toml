@@ -2,7 +2,7 @@
 name = "magi-core"
 version = "4.2.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.100.0"
 authors = ["Julian Bolivar"]
 description = "LLM-agnostic multi-perspective analysis system inspired by MAGI"
 license = "MIT OR Apache-2.0"

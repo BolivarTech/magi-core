@@ -661,3 +661,10 @@ because it groups findings by location id or title, not by `Finding` equality. I
 findings with `Finding`'s `Hash` or `==`, findings that differ only in their quote now land in
 separate groups. Group by `file`, `line` and `category`, or by title, as this crate does, to keep
 the old behaviour.
+
+## Toolchain
+
+5.0.0 needs Rust 1.100.0 or newer. `Cargo.toml` declares it as `rust-version`, so a toolchain older
+than that no longer resolves this version. Cargo refuses it with a message naming the minimum, and
+4.x keeps working on the older compilers it supported. Update the toolchain with `rustup update`,
+or keep depending on `magi-core = "4.2"` until you can.
