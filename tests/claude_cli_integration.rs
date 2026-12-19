@@ -559,7 +559,7 @@ async fn a_timed_out_completion_leaves_no_prompt_file() {
     )
     .await;
     // `ClaudeCliProvider::complete` applies no timeout
-    // of its own (`src/providers/claude_cli.rs:667-668`: the orchestrator wraps the call), so
+    // of its own (its rustdoc says so: the orchestrator wraps the call), so
     // the outer 1.5 s bound is the only one; if a provider-side timeout ever appears and fires
     // first, this assertion fails here, naming the cause, instead of passing for the wrong one.
     assert!(
