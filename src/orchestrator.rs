@@ -998,7 +998,7 @@ impl MagiBuilder {
         }
         let mut overrides = self.overrides;
         if let Some(dir) = self.prompts_dir {
-            factory = factory.from_directory(&dir)?;
+            factory = factory.with_prompts_from_directory(&dir)?;
             // Merge filesystem-loaded prompts into overrides so that
             // `lookup_prompt` finds them during `analyze`.
             // `.or_insert_with` ensures builder-level `with_custom_prompt_for_mode`
@@ -8468,7 +8468,7 @@ mod tests {
     /// with_prompts_dir-loaded files must reach the targeted agent as system prompt.
     ///
     /// Regression guard for the v0.3 bug where `factory.custom_prompts` was
-    /// populated by `from_directory` but never merged into `self.overrides`,
+    /// populated by `with_prompts_from_directory` but never merged into `self.overrides`,
     /// causing filesystem-loaded prompts to be silently dropped in `analyze`.
     #[tokio::test]
     async fn test_analyze_respects_prompts_dir_loaded_files() {

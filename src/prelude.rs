@@ -31,18 +31,15 @@ pub use crate::consensus::{ConsensusConfig, ConsensusEngine, ConsensusResult};
 // Reporting
 pub use crate::reporting::{
     BANNER_INNER, BANNER_WIDTH, CompletionRecord, InputSize, MagiReport, ReportConfig, ReportError,
-    ReportFormatter, TOKENS_PER_BYTE_DIVISOR, estimate_tokens,
+    ReportFormatter, TOKENS_PER_BYTE_DIVISOR,
 };
 
 // Provider trait and config
 pub use crate::provider::{
     Completion, CompletionConfig, CompletionTelemetry, DEFAULT_CLIENT_TIMEOUT, EndpointId,
     FinishReason, LlmProvider, ReasoningControl, ReasoningState, RetryConfig, RetryProvider,
-    default_model_for_mode, resolve_claude_alias,
+    default_model_for_mode,
 };
-
-// Agents
-pub use crate::agent::{Agent, AgentFactory};
 
 // Orchestrator
 pub use crate::orchestrator::{
@@ -161,14 +158,6 @@ mod tests {
     fn test_prelude_reexports_retry_provider() {
         use crate::prelude::RetryProvider;
         fn _takes_provider(_p: &RetryProvider) {}
-    }
-
-    /// Prelude re-exports Agent and AgentFactory.
-    #[test]
-    fn test_prelude_reexports_agent_types() {
-        use crate::prelude::{Agent, AgentFactory};
-        fn _takes_agent(_a: &Agent) {}
-        fn _takes_factory(_f: &AgentFactory) {}
     }
 
     /// Prelude re-exports ReportConfig and ReportFormatter.

@@ -102,7 +102,7 @@
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod __fuzz;
-pub mod agent;
+mod agent;
 pub mod backoff;
 pub mod consensus;
 pub mod error;

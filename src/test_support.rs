@@ -403,7 +403,7 @@ fn replace_once(haystack: &str, needle: &str, replacement: &str) -> String {
 
 /// Mock provider that routes `complete()` calls to per-agent response
 /// sequences using the `CURRENT_AGENT_IDENTITY` task-local set by
-/// [`crate::agent::Agent::execute`]. Fails closed if no task-local scope
+/// `Agent::execute`. Fails closed if no task-local scope
 /// is active.
 ///
 /// Production providers (Claude HTTP, Claude CLI) ignore the task-local;
@@ -533,7 +533,7 @@ static TRUNCATED: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// AGENT-AWARE valid verdict body. Reads the `CURRENT_AGENT_IDENTITY` task-local
-/// (set by [`crate::agent::Agent::execute`]/`execute_with`) and emits a verdict
+/// (set by `Agent::execute`/`execute_with`) and emits a verdict
 /// whose `agent` field MATCHES the launched mage — so a shared-pool fallback
 /// serving whichever mage rotated to it produces the correct identity.
 ///

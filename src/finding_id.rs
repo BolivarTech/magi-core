@@ -17,7 +17,7 @@ const FINDING_ID_HEX_LEN: usize = 16;
 
 /// Canonicalize a path for stable identity: `\` → `/`, strip leading `./`,
 /// collapse `//`. Pure string transform (OS-separator independent).
-pub fn normalize_path(path: &str) -> String {
+pub(crate) fn normalize_path(path: &str) -> String {
     let mut p = path.replace('\\', "/");
     while let Some(stripped) = p.strip_prefix("./") {
         p = stripped.to_string();
@@ -31,7 +31,7 @@ pub fn normalize_path(path: &str) -> String {
 /// Map an arbitrary string to a known [`Category`], else [`Category::Other`].
 /// Normalizes: trim, lowercase, `_`/space → `-` (parity with Python
 /// `normalize_category`).
-pub fn normalize_category(value: Option<&str>) -> Category {
+pub(crate) fn normalize_category(value: Option<&str>) -> Category {
     let Some(raw) = value else {
         return Category::Other;
     };

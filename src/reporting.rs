@@ -241,7 +241,8 @@ pub struct ReportFormatter {
 /// Bytes assumed per token by the input-size estimate.
 ///
 /// Four is the conventional rule of thumb for English prose in byte-pair encodings. It is a
-/// convention, not a measurement — see [`estimate_tokens`] for what that costs.
+/// convention, not a measurement: the estimate is an order of magnitude, low for non-ASCII text and
+/// high for dense source code.
 pub const TOKENS_PER_BYTE_DIVISOR: usize = 4;
 
 /// Estimates the token count of `content` as `content.len() / 4`, in **bytes**.
@@ -268,7 +269,7 @@ pub const TOKENS_PER_BYTE_DIVISOR: usize = 4;
 /// `.len()` is O(1); `.chars().count()` is O(n) and this runs on every `analyze()`. Paying a
 /// linear scan for a number that is admittedly approximate would buy precision the estimate
 /// does not have anyway.
-pub fn estimate_tokens(content: &str) -> usize {
+pub(crate) fn estimate_tokens(content: &str) -> usize {
     content.len() / TOKENS_PER_BYTE_DIVISOR
 }
 
@@ -290,7 +291,8 @@ pub fn estimate_tokens(content: &str) -> usize {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InputSize {
-    /// The heuristic estimate — see [`estimate_tokens`] for its accuracy.
+    /// The heuristic estimate: input bytes divided by [`TOKENS_PER_BYTE_DIVISOR`]. Good for an order
+    /// of magnitude only: it runs low on non-ASCII text and high on dense source code.
     pub estimated_tokens: usize,
     /// The threshold it was compared against **on this run**.
     pub warn_threshold: usize,

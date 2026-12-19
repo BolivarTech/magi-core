@@ -16,7 +16,7 @@
 //! per-attempt state it returns the first eligible fallback in declared order, or
 //! `None`. It performs **no I/O, never `await`s, never panics, and never returns
 //! `Err`** — the probe-derived window/digest data it reads was gathered once in the
-//! preflight ([`run_preflight`]) and cached in a [`ModelCapability`] map.
+//! preflight (`run_preflight`) and cached in a `ModelCapability` map.
 //!
 //! # `LineageRegistry` — concurrency invariants
 //!
@@ -1502,8 +1502,8 @@ impl Drop for AgentSlotGuard {
 /// probed for its context window and weights digest implements it; one that cannot
 /// simply does not, and rotation still works (a `None` digest is trusted).
 ///
-/// The preflight ([`run_preflight`]) calls these once per model **before** dispatch
-/// and caches the results in a [`ModelCapability`] map, so the pure rotation policy
+/// The preflight (`run_preflight`) calls these once per model **before** dispatch
+/// and caches the results in a `ModelCapability` map, so the pure rotation policy
 /// reads them with zero I/O. Its only production impl is `OllamaProvider`
 /// (feature `ollama`).
 ///
@@ -1564,13 +1564,11 @@ pub trait ProviderProbe: Send + Sync {
 /// Probe-derived capabilities of one model, cached by the preflight so the pure
 /// rotation policy reads them with zero I/O.
 #[derive(Debug, Clone)]
-pub struct ModelCapability {
+pub(crate) struct ModelCapability {
     /// Context window in tokens, `None` if unmeasured.
     pub window: Option<usize>,
     /// Weights fingerprint, `None` if unresolved (trusted by lineage — fail-open).
     pub digest: Option<String>,
-    /// Always `true` for a probe-capable provider.
-    pub supports_completion: bool,
 }
 
 /// Per-model probe timeout in the preflight. A probe that does not answer within
@@ -1594,7 +1592,8 @@ pub(crate) const MAX_PREFLIGHT_CONCURRENCY: usize = 4;
 /// answer, so this never mattered. Declared apart, a caller can attach two *different*
 /// probes to one model id and get whichever finished last. Register one probe per
 /// model; two answers for one name is a contradiction the crate has no way to resolve.
-pub async fn run_preflight(
+#[cfg(test)]
+pub(crate) async fn run_preflight(
     probes: Vec<(String, Arc<dyn ProviderProbe>)>,
 ) -> BTreeMap<String, ModelCapability> {
     run_preflight_within(probes, DEFAULT_PREFLIGHT_TIMEOUT, MAX_PREFLIGHT_CONCURRENCY).await
@@ -1602,11 +1601,8 @@ pub async fn run_preflight(
 
 /// [`run_preflight`] with the per-candidate budget injected.
 ///
-/// **Additive on purpose.** `run_preflight` is `pub` inside `pub mod rotation` with no
-/// `#[doc(hidden)]`, so it is reachable as `magi_core::rotation::run_preflight` from
-/// outside the crate; adding a parameter to it is a public break, and this release is a
-/// minor. So the budget lands here, `pub(crate)`, and the public function delegates with
-/// the default — its five existing callers compile untouched.
+/// `run_preflight` delegates here with the default budget and concurrency; the budget is a
+/// parameter of this function so a test can inject a short one.
 ///
 /// It exists because the budget has to be injectable to be TESTED: at the fixed 30 s a
 /// test asserting what survives a timeout either takes 30 s or cannot be written.
@@ -1648,7 +1644,6 @@ pub(crate) async fn run_preflight_within(
             let unmeasured = ModelCapability {
                 window: None,
                 digest: None,
-                supports_completion: true,
             };
             let Ok(_permit) = sem.acquire_owned().await else {
                 return (id, unmeasured);
@@ -1688,7 +1683,6 @@ pub(crate) async fn run_preflight_within(
             let cap = ModelCapability {
                 window: window.ok().and_then(|r| r.ok()).flatten(),
                 digest: digest.ok().and_then(|r| r.ok()).flatten(),
-                supports_completion: true,
             };
             (id, cap)
         });
@@ -1787,7 +1781,6 @@ async fn probe_in_series(
     ModelCapability {
         window: window.ok().and_then(|r| r.ok()).flatten(),
         digest,
-        supports_completion: true,
     }
 }
 
@@ -2219,7 +2212,6 @@ mod tests {
             ModelCapability {
                 window,
                 digest: None,
-                supports_completion: true,
             },
         )])
     }
@@ -3392,7 +3384,6 @@ mod tests {
         let c = caps.get("m1").expect("m1 capability present");
         assert_eq!(c.window, Some(200_000));
         assert_eq!(c.digest.as_deref(), Some("sha:m1"));
-        assert!(c.supports_completion);
     }
 
     #[tokio::test]
@@ -3917,7 +3908,6 @@ mod tests {
         ModelCapability {
             window,
             digest: digest.map(String::from),
-            supports_completion: true,
         }
     }
     fn cap(digest: Option<&str>) -> ModelCapability {
@@ -4071,7 +4061,6 @@ mod tests {
             ModelCapability {
                 window: Some(200_000),
                 digest: None,
-                supports_completion: true,
             },
         );
         capabilities.insert(
@@ -4079,7 +4068,6 @@ mod tests {
             ModelCapability {
                 window: None,
                 digest: None,
-                supports_completion: true,
             },
         );
         let result = strict_guard_is_inert(true, &candidates, &capabilities);
@@ -4109,7 +4097,6 @@ mod tests {
                 ModelCapability {
                     window: None,
                     digest: None,
-                    supports_completion: true,
                 },
             );
         }
@@ -4329,7 +4316,6 @@ mod tests {
             ModelCapability {
                 window: Some(8_192),
                 digest: None,
-                supports_completion: true,
             },
         )]
         .into();

@@ -120,7 +120,7 @@ pub struct CompletionConfig {
     /// can: pinning a **literal pre-4.x model id** through the passthrough and never setting
     /// `max_tokens`. Set it explicitly if you do that.
     ///
-    /// This check is a snapshot, not a guarantee: [`resolve_claude_alias`] can repoint an alias
+    /// This check is a snapshot, not a guarantee: the alias table can repoint an alias
     /// to a narrower model in a future release, and the day it does, this comparison needs
     /// re-measuring against the Models API rather than trusted from memory.
     pub max_tokens: u32,
@@ -1330,17 +1330,8 @@ pub trait LlmProvider: Send + Sync {
 /// # Errors
 ///
 /// Returns `ProviderError::Auth` if the alias is unknown.
-///
-/// # Examples
-///
-/// ```
-/// use magi_core::provider::resolve_claude_alias;
-///
-/// assert_eq!(resolve_claude_alias("opus").unwrap(), "claude-opus-4-7");
-/// assert_eq!(resolve_claude_alias("claude-custom").unwrap(), "claude-custom");
-/// assert!(resolve_claude_alias("unknown").is_err());
-/// ```
-pub fn resolve_claude_alias(model: &str) -> Result<String, ProviderError> {
+#[cfg(any(test, feature = "claude-api", feature = "claude-cli"))]
+pub(crate) fn resolve_claude_alias(model: &str) -> Result<String, ProviderError> {
     match model {
         "sonnet" => Ok("claude-sonnet-4-6".to_string()),
         "opus" => Ok("claude-opus-4-7".to_string()),
@@ -1358,15 +1349,13 @@ pub fn resolve_claude_alias(model: &str) -> Result<String, ProviderError> {
 ///
 /// Mirrors Python's `MODE_DEFAULT_MODELS` (MAGI@v2.2.8 `models.py:58-62`).
 /// As of v0.4.0 all three modes default to `"opus"` per Python parity.
-/// Pair with [`resolve_claude_alias`] to obtain the full model id:
+/// The Claude providers turn the alias into the full model id themselves:
 ///
 /// ```
-/// use magi_core::provider::{default_model_for_mode, resolve_claude_alias};
+/// use magi_core::provider::default_model_for_mode;
 /// use magi_core::schema::Mode;
 ///
-/// let alias = default_model_for_mode(Mode::Analysis);
-/// let model_id = resolve_claude_alias(alias).unwrap();
-/// assert_eq!(model_id, "claude-opus-4-7");
+/// assert_eq!(default_model_for_mode(Mode::Analysis), "opus");
 /// ```
 ///
 /// # Arguments
@@ -4196,6 +4185,18 @@ mod tests {
             matches!(err, ProviderError::Auth { status: None, .. }),
             "{err:?}"
         );
+    }
+
+    /// The three behaviours the function documents: a known alias resolves, a literal
+    /// `claude-` id passes through, and anything else is an `Auth` error.
+    #[test]
+    fn test_resolve_claude_alias_resolves_passes_through_and_rejects() {
+        assert_eq!(resolve_claude_alias("opus").unwrap(), "claude-opus-4-7");
+        assert_eq!(
+            resolve_claude_alias("claude-custom").unwrap(),
+            "claude-custom"
+        );
+        assert!(resolve_claude_alias("unknown").is_err());
     }
 
     #[test]

@@ -38,14 +38,14 @@ const ALL_MODES: [Mode; 3] = [Mode::CodeReview, Mode::Design, Mode::Analysis];
 ///
 /// THE SCHEME IS `{agent}_{mode}.md`, NOT `{agent}.md` -- and the rows below spell it out
 /// rather than build it, so there is no format string left that could disagree with them.
-/// [`AgentFactory::from_directory`] documents the same scheme for its callers.
+/// [`AgentFactory::with_prompts_from_directory`] documents the same scheme for its callers.
 ///
 /// The nine filenames are distinct: if three modes of one agent fell into the
 /// same file, per-mode loading would stop being honored -- a silent behavior
 /// change in a public API path.
 ///
 /// **What this table does and does not close.** There is one list of filenames, so no two
-/// of THOSE can drift apart. `from_directory` still enumerates agents and modes on its own
+/// of THOSE can drift apart. `with_prompts_from_directory` still enumerates agents and modes on its own
 /// side, so a new [`AgentName`] variant is still silently unloaded until someone adds it
 /// there too; what changed is that a `(agent, mode)` pair with no row now returns a typed
 /// `Err` instead of reaching an `unreachable!()`.
@@ -75,7 +75,7 @@ const AGENT_FILES: &[(AgentName, Mode, &str)] = &[
 
 /// Resolves the filename for an (agent, mode) pair against the given table.
 ///
-/// [`AgentFactory::from_directory`] is the only production caller, and it always passes
+/// [`AgentFactory::with_prompts_from_directory`] is the only production caller, and it always passes
 /// `AGENT_FILES`; tests pass their own table so the mapping can be exercised without
 /// touching the real one.
 ///
@@ -105,7 +105,7 @@ fn lookup<'t>(
 /// Each agent combines an [`AgentName`] identity, a mode-agnostic system prompt
 /// (v0.3.0+), and an [`LlmProvider`] backend. The agent delegates LLM communication
 /// to its provider via [`execute`](Agent::execute).
-pub struct Agent {
+pub(crate) struct Agent {
     name: AgentName,
     system_prompt: String,
     provider: Arc<dyn LlmProvider>,
@@ -121,6 +121,7 @@ impl Agent {
     /// # Parameters
     /// - `name`: Which MAGI agent (Melchior, Balthasar, Caspar).
     /// - `provider`: The LLM backend for this agent.
+    #[cfg(test)]
     pub fn new(name: AgentName, provider: Arc<dyn LlmProvider>) -> Self {
         let prompt = crate::prompts::embedded_prompt_for(name);
         Self {
@@ -146,30 +147,6 @@ impl Agent {
             system_prompt: prompt,
             provider,
         }
-    }
-
-    /// Creates an agent by loading the system prompt from a filesystem path.
-    ///
-    /// Returns [`MagiError::Io`] if the file cannot be read.
-    ///
-    /// # Parameters
-    /// - `name`: Which MAGI agent.
-    /// - `provider`: The LLM backend.
-    /// - `path`: Path to the prompt file.
-    ///
-    /// # Errors
-    /// Returns `MagiError::Io` if the file does not exist or cannot be read.
-    pub fn from_file(
-        name: AgentName,
-        provider: Arc<dyn LlmProvider>,
-        path: &Path,
-    ) -> Result<Self, MagiError> {
-        let prompt = std::fs::read_to_string(path)?;
-        Ok(Self {
-            name,
-            system_prompt: prompt,
-            provider,
-        })
     }
 
     /// Executes the agent by sending the user prompt to the LLM provider.
@@ -235,11 +212,13 @@ impl Agent {
     }
 
     /// Returns the agent's system prompt.
+    #[cfg(test)]
     pub fn system_prompt(&self) -> &str {
         &self.system_prompt
     }
 
     /// Returns the provider's name (e.g., "claude", "openai").
+    #[cfg(test)]
     pub fn provider_name(&self) -> &str {
         self.provider.name()
     }
@@ -250,11 +229,13 @@ impl Agent {
     }
 
     /// Returns the agent's display name (e.g., "Melchior").
+    #[cfg(test)]
     pub fn display_name(&self) -> &str {
         self.name.display_name()
     }
 
     /// Returns the agent's analytical role title (e.g., "Scientist").
+    #[cfg(test)]
     pub fn title(&self) -> &str {
         self.name.title()
     }
@@ -265,7 +246,7 @@ impl Agent {
 /// Supports a default provider shared by all agents, per-agent provider overrides,
 /// and custom prompt overrides. Always creates agents in order:
 /// `[Melchior, Balthasar, Caspar]`.
-pub struct AgentFactory {
+pub(crate) struct AgentFactory {
     default_provider: Arc<dyn LlmProvider>,
     agent_providers: BTreeMap<AgentName, Arc<dyn LlmProvider>>,
     custom_prompts: BTreeMap<(AgentName, Mode), String>,
@@ -294,18 +275,6 @@ impl AgentFactory {
         self
     }
 
-    /// Registers a custom prompt override for a specific agent across all modes.
-    ///
-    /// # Parameters
-    /// - `name`: Which agent to override.
-    /// - `prompt`: The custom system prompt applied to every analysis mode.
-    pub fn with_custom_prompt(mut self, name: AgentName, prompt: String) -> Self {
-        for mode in ALL_MODES {
-            self.custom_prompts.insert((name, mode), prompt.clone());
-        }
-        self
-    }
-
     /// Loads custom prompts from a directory of markdown files.
     ///
     /// Expected filenames: `{agent}_{mode}.md` (e.g., `melchior_code_review.md`).
@@ -319,7 +288,7 @@ impl AgentFactory {
     /// table. That one is unreachable while the two enumerations here cover the same pairs
     /// the table does; it is the net for the day they stop doing so, which is what replaced
     /// the `unreachable!()` that used to sit there.
-    pub fn from_directory(mut self, dir: &Path) -> Result<Self, MagiError> {
+    pub fn with_prompts_from_directory(mut self, dir: &Path) -> Result<Self, MagiError> {
         // Verify the directory exists
         std::fs::read_dir(dir)?;
 
@@ -375,7 +344,7 @@ impl AgentFactory {
     /// Returns a reference to the filesystem-loaded custom prompts map.
     ///
     /// Keys are `(AgentName, Mode)` pairs; values are prompt strings loaded
-    /// by [`from_directory`](Self::from_directory). Used by [`MagiBuilder::build`]
+    /// by [`with_prompts_from_directory`](Self::with_prompts_from_directory). Used by [`MagiBuilder::build`]
     /// to merge these into the orchestrator's `overrides` map so that
     /// `lookup_prompt` can find them during `analyze`.
     pub(crate) fn custom_prompts(&self) -> &BTreeMap<(AgentName, Mode), String> {
@@ -515,14 +484,14 @@ mod tests {
         assert_ne!(balthasar.system_prompt(), caspar.system_prompt());
     }
 
-    // -- BDD Scenario 31: from_directory with nonexistent path --
+    // -- BDD Scenario 31: with_prompts_from_directory with nonexistent path --
 
-    /// from_directory returns MagiError::Io for nonexistent directory.
+    /// with_prompts_from_directory returns MagiError::Io for nonexistent directory.
     #[test]
-    fn test_from_directory_returns_io_error_for_nonexistent_path() {
+    fn test_with_prompts_from_directory_returns_io_error_for_nonexistent_path() {
         let provider = Arc::new(MockProvider::new("mock", "m1", "r1")) as Arc<dyn LlmProvider>;
         let factory = AgentFactory::new(provider);
-        let result = factory.from_directory(Path::new("/nonexistent/path"));
+        let result = factory.with_prompts_from_directory(Path::new("/nonexistent/path"));
         assert!(matches!(result, Err(MagiError::Io(_))));
     }
 
@@ -624,27 +593,6 @@ mod tests {
         assert_eq!(melchior.provider_name(), "default");
     }
 
-    /// AgentFactory::with_custom_prompt stores the prompt for the chosen agent in every
-    /// mode, and for no other agent.
-    #[test]
-    fn test_agent_factory_with_custom_prompt_overrides_prompt() {
-        let provider = Arc::new(MockProvider::new("mock", "m1", "r1")) as Arc<dyn LlmProvider>;
-
-        let factory = AgentFactory::new(provider)
-            .with_custom_prompt(AgentName::Melchior, "My custom prompt".to_string());
-        let prompts = factory.custom_prompts();
-
-        for mode in [Mode::CodeReview, Mode::Design, Mode::Analysis] {
-            assert_eq!(
-                prompts
-                    .get(&(AgentName::Melchior, mode))
-                    .map(String::as_str),
-                Some("My custom prompt")
-            );
-            assert!(!prompts.contains_key(&(AgentName::Balthasar, mode)));
-        }
-    }
-
     /// AgentFactory::create_agents_with_prompts returns exactly 3 agents for all modes.
     #[test]
     fn test_agent_factory_creates_three_agents_for_all_modes() {
@@ -674,18 +622,6 @@ mod tests {
                 "{name:?} prompt should mention English"
             );
         }
-    }
-
-    /// from_file with nonexistent path returns MagiError::Io.
-    #[test]
-    fn test_from_file_returns_io_error_for_nonexistent_path() {
-        let provider = Arc::new(MockProvider::new("mock", "m1", "r1")) as Arc<dyn LlmProvider>;
-        let result = Agent::from_file(
-            AgentName::Melchior,
-            provider,
-            Path::new("/nonexistent/prompt.md"),
-        );
-        assert!(matches!(result, Err(MagiError::Io(_))));
     }
 
     /// Agent::new no longer requires a Mode parameter (v0.3.0 signature change).

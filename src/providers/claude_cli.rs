@@ -1208,7 +1208,7 @@ impl LlmProvider for ClaudeCliProvider {
     /// length limit.** The user prompt goes through stdin. The system prompt is
     /// written, byte for byte and with no byte order mark, to a private temp
     /// file whose path goes on argv as `--system-prompt-file`; a custom prompt
-    /// loaded through `from_directory` can therefore be larger than the
+    /// loaded through `with_prompts_from_directory` can therefore be larger than the
     /// 32,767 characters `CreateProcess` allows for a whole Windows command
     /// line. The CLI forwards the file's bytes unchanged (it does not even strip
     /// a BOM), which is why the file holds exactly the bytes of the prompt and

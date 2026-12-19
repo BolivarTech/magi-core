@@ -565,7 +565,7 @@ pub enum ProviderError {
         /// Composed by the crate's single transport-error mapper, which is the only place that
         /// renders an endpoint at all — so whatever appears here is redacted by construction.
         ///
-        /// **Bounded**, at [`MAX_CONTRACT_DETAIL_CHARS`]. It reaches the serialized report, which
+        /// **Bounded**, at 256 characters. It reaches the serialized report, which
         /// this crate has already identified as its most-shared and least-inspected channel, and
         /// every other outside-authored text that gets there is capped.
         ///
@@ -1059,7 +1059,8 @@ pub enum ExternalErrorKind {
 /// Chosen to match the reasoning already written for the rotation detail: long enough for a
 /// composed message naming an operation and a redacted endpoint, short enough that a hostile or
 /// merely verbose backend cannot inflate a report through it.
-pub const MAX_CONTRACT_DETAIL_CHARS: usize = 256;
+#[cfg(any(feature = "claude-api", feature = "openai-compat"))]
+pub(crate) const MAX_CONTRACT_DETAIL_CHARS: usize = 256;
 
 impl ProviderError {
     /// Builds a [`ProviderError::ResponseContract`] with its `detail` bounded.

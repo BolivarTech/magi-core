@@ -34,7 +34,7 @@ use crate::verdict_markers::{is_exact_marker_line, locate_block};
 /// Returns the consolidated, mode-agnostic system prompt for Melchior (Scientist).
 ///
 /// This prompt is loaded at compile time from `prompts_md/melchior.md` and is
-/// used by [`crate::agent::Agent`] when no custom prompt is configured.
+/// used by the crate's agent type when no custom prompt is configured.
 pub fn melchior_prompt() -> &'static str {
     include_str!("../prompts_md/melchior.md")
 }
@@ -42,7 +42,7 @@ pub fn melchior_prompt() -> &'static str {
 /// Returns the consolidated, mode-agnostic system prompt for Balthasar (Pragmatist).
 ///
 /// This prompt is loaded at compile time from `prompts_md/balthasar.md` and is
-/// used by [`crate::agent::Agent`] when no custom prompt is configured.
+/// used by the crate's agent type when no custom prompt is configured.
 pub fn balthasar_prompt() -> &'static str {
     include_str!("../prompts_md/balthasar.md")
 }
@@ -50,14 +50,14 @@ pub fn balthasar_prompt() -> &'static str {
 /// Returns the consolidated, mode-agnostic system prompt for Caspar (Critic).
 ///
 /// This prompt is loaded at compile time from `prompts_md/caspar.md` and is
-/// used by [`crate::agent::Agent`] when no custom prompt is configured.
+/// used by the crate's agent type when no custom prompt is configured.
 pub fn caspar_prompt() -> &'static str {
     include_str!("../prompts_md/caspar.md")
 }
 
 /// Returns the compiled-in system prompt for the given agent name.
 ///
-/// Shared by [`crate::agent::Agent::new`] and [`lookup_prompt`]
+/// Shared by the crate's agent constructor and [`lookup_prompt`]
 /// to avoid duplicate `match` arms. Any change to the embedded prompt mapping
 /// must be made here only.
 ///
