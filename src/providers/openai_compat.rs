@@ -1168,6 +1168,35 @@ mod tests {
     }
 
     #[test]
+    fn an_unparseable_openai_compat_base_url_is_a_configuration_error_not_a_connection_one() {
+        let err = OpenAiCompatibleProvider::with_dialect(
+            "not a url",
+            "m",
+            None,
+            Dialect::MaxTokens,
+            crate::provider::DEFAULT_CLIENT_TIMEOUT,
+        )
+        .expect_err("an unparseable base_url must be rejected");
+        assert!(!matches!(err, ProviderError::Network { .. }), "{err:?}");
+        assert!(!crate::provider::is_retryable(&err), "{err:?}");
+    }
+
+    #[test]
+    fn an_unsupported_scheme_openai_compat_base_url_is_a_configuration_error_not_a_connection_one()
+    {
+        let err = OpenAiCompatibleProvider::with_dialect(
+            "ftp://example.com",
+            "m",
+            None,
+            Dialect::MaxTokens,
+            crate::provider::DEFAULT_CLIENT_TIMEOUT,
+        )
+        .expect_err("an unsupported scheme must be rejected");
+        assert!(!matches!(err, ProviderError::Network { .. }), "{err:?}");
+        assert!(!crate::provider::is_retryable(&err), "{err:?}");
+    }
+
+    #[test]
     fn test_invalid_url_returns_network_error() {
         let result = OpenAiCompatibleProvider::with_dialect(
             "notaurl",

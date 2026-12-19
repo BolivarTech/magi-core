@@ -992,6 +992,21 @@ fn is_refused_redirect(err: &ProviderError) -> bool {
 # let _ = is_refused_redirect;
 ```
 
+### Changed: a provider built from a bad configuration reports `InvalidConfig`
+
+**Was.** `OllamaProvider::new` and `with_timeout`, `OpenAiCompatibleProvider::with_dialect`, and
+`ClaudeProvider::new` and `with_timeout` returned `ProviderError::Network` when the base URL did not
+parse, named a scheme other than `http` or `https`, or the HTTP client could not be built. That error
+is retried and reads as a dropped connection.
+
+**Is.** The same cases return `ProviderError::InvalidConfig { message }`. Nothing was sent, so it is
+not retried, and if it ever reaches the orchestrator it rotates only the seat that saw it: it never
+feeds the endpoint-down latch and never condemns an endpoint. Its message never repeats the base
+URL, so it carries no credential.
+
+**What you do.** If you read a constructor's `Network` error as a configuration problem, match
+`ProviderError::InvalidConfig { .. }` instead. A `_` arm keeps compiling.
+
 ### Changed: `ClaudeCliProvider` hands the system prompt over in a file
 
 **Was.** The provider passed the system prompt on the command line as `--system-prompt <text>`.
@@ -1107,6 +1122,14 @@ because it groups findings by location id or title, not by `Finding` equality. I
 findings with `Finding`'s `Hash` or `==`, findings that differ only in their quote now land in
 separate groups. Group by `file`, `line` and `category`, or by title, as this crate does, to keep
 the old behaviour.
+
+## Added
+
+- `RetryClass::InvalidConfig`, the retry class of `ProviderError::InvalidConfig`. It is never
+  retried, so listing it in `RetryConfig::flat_classes` or `RetryConfig::limited_retry_classes`
+  changes nothing.
+- `RotationKind::InvalidConfig`, serialized as `"invalid_config"`, for a seat that rotated because
+  a provider could not be built from its configuration.
 
 ## Toolchain
 

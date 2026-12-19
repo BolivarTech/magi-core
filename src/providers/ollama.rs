@@ -431,6 +431,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unparseable_ollama_base_url_is_a_configuration_error_not_a_connection_one() {
+        let err = OllamaProvider::new("not a url", "m")
+            .err()
+            .expect("an unparseable base_url must be rejected");
+        assert!(!matches!(err, ProviderError::Network { .. }), "{err:?}");
+        assert!(!crate::provider::is_retryable(&err), "{err:?}");
+    }
+
+    #[test]
     fn ollama_provider_reports_its_declared_output_ceiling() {
         let p = OllamaProvider::new("http://localhost:11434", "m").unwrap();
         assert_eq!(p.output_ceiling(), None);
