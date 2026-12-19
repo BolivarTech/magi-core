@@ -568,8 +568,8 @@ later CLI call ever happens, and the file of a direct call to `complete` (outsid
 that runs for more than 24 hours is not protected from another process's sweep.
 
 **What you do.** Run Claude Code CLI **2.1.353** or later. That is the version the option was
-verified against. An older CLI fails every call with `ProviderError::Process`, and the CLI's own
-message in `stderr` names the option.
+verified against; older versions were not verified. A CLI that does not accept the option fails
+every call with `ProviderError::Process`, and the CLI's own message in `stderr` names the option.
 
 ### Runbook: a CLI that no longer accepts the option
 
