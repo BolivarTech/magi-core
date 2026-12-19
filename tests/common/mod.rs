@@ -502,6 +502,63 @@ mod cli_stub {
             self.set("read_limit", serde_json::json!(n))
         }
 
+        /// Records the invocation in `observed.json` before reading stdin (see [`observed`]).
+        ///
+        /// [`observed`]: StubCli::observed
+        pub fn records_invocation(self) -> Self {
+            self.set("record_invocation", serde_json::json!(true))
+        }
+
+        /// Keeps the prompt file open, with every sharing right, until the stub exits.
+        pub fn holds_prompt_file_open(self) -> Self {
+            self.set("hold_prompt_file_open", serde_json::json!(true))
+        }
+
+        /// Keeps the prompt file open WITHOUT `FILE_SHARE_DELETE` (Windows) until the stub
+        /// exits. If the open is refused the stub goes on without holding.
+        pub fn holds_prompt_file_open_without_delete_sharing(self) -> Self {
+            self.set(
+                "hold_prompt_file_without_delete_sharing",
+                serde_json::json!(true),
+            )
+        }
+
+        /// Sleeps `ms` milliseconds after recording and after draining stdin.
+        pub fn sleeps_ms(self, ms: u64) -> Self {
+            self.set("sleep_ms", serde_json::json!(ms))
+        }
+
+        /// What the stub recorded, or `None` if it has recorded nothing (yet) or the record
+        /// does not parse. Never panics, so it can be polled.
+        pub fn observed(&self) -> Option<Observed> {
+            let raw = std::fs::read_to_string(self.dir.join("observed.json")).ok()?;
+            let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+            let args = value
+                .get("args")?
+                .as_array()?
+                .iter()
+                .map(|a| a.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()?;
+            let prompt_file = value
+                .get("prompt_file")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from);
+            let prompt_bytes = match value.get("prompt_bytes") {
+                Some(serde_json::Value::Array(items)) => Some(
+                    items
+                        .iter()
+                        .map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok()))
+                        .collect::<Option<Vec<u8>>>()?,
+                ),
+                _ => None,
+            };
+            Some(Observed {
+                args,
+                prompt_file,
+                prompt_bytes,
+            })
+        }
+
         /// Writes `stub.json` and returns the path to the configured executable.
         pub fn path(&mut self) -> &Path {
             if !self.written {
@@ -518,9 +575,103 @@ mod cli_stub {
     impl Drop for StubCli {
         /// Best effort: a failure here is a leftover temporary directory, never a test
         /// result, so it is not propagated.
+        ///
+        /// Retried every [`POLL_INTERVAL`] for up to `DRAIN`: a test
+        /// that drops the provider while the stub sleeps leaves a killed child that has not
+        /// exited yet, and Windows does not delete an executable that is still running.
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            let start = std::time::Instant::now();
+            while std::fs::remove_dir_all(&self.dir).is_err()
+                && self.dir.exists()
+                && start.elapsed() < super::DRAIN
+            {
+                std::thread::sleep(POLL_INTERVAL);
+            }
         }
+    }
+
+    /// What the stub recorded about its invocation.
+    #[derive(Debug)]
+    pub struct Observed {
+        /// The arguments, without the executable.
+        pub args: Vec<String>,
+        /// The path after `--system-prompt-file`, if one was passed.
+        pub prompt_file: Option<std::path::PathBuf>,
+        /// The bytes the stub read from that file; `None` when it read no file.
+        pub prompt_bytes: Option<Vec<u8>>,
+    }
+
+    /// How long a test waits for the provider to remove its prompt file after the call was
+    /// dropped: the guard first waits for the killed child to exit, which takes milliseconds.
+    pub const CLEANUP_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// How often the waiting helpers poll.
+    pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+    /// Polls every [`POLL_INTERVAL`] while `path` exists; `false` if it still exists when
+    /// `deadline` runs out.
+    pub async fn wait_until_gone(path: &Path, deadline: std::time::Duration) -> bool {
+        let start = std::time::Instant::now();
+        while path.exists() {
+            if start.elapsed() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        true
+    }
+
+    /// Polls the stub's record every [`POLL_INTERVAL`] until it names a prompt file.
+    ///
+    /// # Panics
+    ///
+    /// If no prompt file was recorded within `deadline`.
+    pub async fn wait_for_recorded_prompt_file(
+        stub: &StubCli,
+        deadline: std::time::Duration,
+    ) -> PathBuf {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(path) = stub.observed().and_then(|o| o.prompt_file) {
+                return path;
+            }
+            assert!(
+                start.elapsed() < deadline,
+                "the stub recorded no prompt file within {deadline:?}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+
+    /// Builds a provider that launches `stub`, clearing `CLAUDECODE` around the construction.
+    ///
+    /// **Every caller needs `#[serial]`**, as for [`complete_against_stub`].
+    pub fn provider_for(stub: &mut StubCli) -> ClaudeCliProvider {
+        let exe = stub.path().to_path_buf();
+        let mut built = None;
+        without_claudecode(|| {
+            built = Some(ClaudeCliProvider::with_binary(
+                exe.to_string_lossy().to_string(),
+                MODEL,
+            ));
+        });
+        built
+            .expect("without_claudecode runs its closure")
+            .expect("the provider builds")
+    }
+
+    /// Runs the provider against `stub` with the given system prompt, without consuming the
+    /// stub, so the test can read [`StubCli::observed`] afterwards.
+    ///
+    /// **Every caller needs `#[serial]`.**
+    pub async fn complete_with_system_against_stub(
+        stub: &mut StubCli,
+        system: &str,
+        prompt: &str,
+    ) -> Result<Completion, ProviderError> {
+        provider_for(stub)
+            .complete(system, prompt, &CompletionConfig::default())
+            .await
     }
 
     /// What the precondition probe observed.

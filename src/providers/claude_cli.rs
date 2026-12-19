@@ -472,15 +472,13 @@ impl ClaudeCliProvider {
     /// `from_directory`) can exhaust that budget, and the failure would
     /// surface as an opaque process-spawn error rather than a message about
     /// prompt length.
-    fn build_args(&self, system_prompt: &str) -> Vec<String> {
+    fn build_args(&self, _system_prompt_file: &std::path::Path) -> Vec<std::ffi::OsString> {
         vec![
-            "--print".to_string(),
-            "--output-format".to_string(),
-            "json".to_string(),
-            "--model".to_string(),
-            self.model_id.clone(),
-            "--system-prompt".to_string(),
-            system_prompt.to_string(),
+            "--print".into(),
+            "--output-format".into(),
+            "json".into(),
+            "--model".into(),
+            std::ffi::OsString::from(&self.model_id),
         ]
     }
 }
@@ -997,7 +995,9 @@ impl LlmProvider for ClaudeCliProvider {
         user_prompt: &str,
         config: &CompletionConfig,
     ) -> Result<Completion, ProviderError> {
-        let args = self.build_args(system_prompt);
+        let mut args = self.build_args(std::path::Path::new(""));
+        args.push("--system-prompt".into());
+        args.push(system_prompt.into());
 
         let mut child = Command::new(&self.binary)
             .args(&args)
@@ -1897,37 +1897,54 @@ mod tests {
 
     // -- BDD Scenario 18: command arguments --
 
-    /// build_args includes --print, --output-format json, --model, --system-prompt.
     #[test]
     #[serial]
-    fn test_build_args_includes_required_cli_flags() {
+    fn build_args_passes_the_prompt_by_file_and_never_by_text() {
         without_claudecode(|| {
-            let provider = ClaudeCliProvider::new("sonnet").unwrap();
-            let args = provider.build_args("You are an analyst.");
-
-            assert!(args.contains(&"--print".to_string()));
-            assert!(args.contains(&"--output-format".to_string()));
-            assert!(args.contains(&"json".to_string()));
-            assert!(args.contains(&"--model".to_string()));
-            assert!(args.contains(&"claude-sonnet-4-6".to_string()));
-            assert!(args.contains(&"--system-prompt".to_string()));
-            assert!(args.contains(&"You are an analyst.".to_string()));
+            let provider = ClaudeCliProvider::new("sonnet").expect("constructs");
+            let path = std::path::Path::new("/tmp/magi-core-system-prompt-1-0-0.txt");
+            let args = provider.build_args(path);
+            let expected: Vec<std::ffi::OsString> = [
+                "--print",
+                "--output-format",
+                "json",
+                "--model",
+                "claude-sonnet-4-6",
+                "--system-prompt-file",
+            ]
+            .iter()
+            .map(std::ffi::OsString::from)
+            .chain(std::iter::once(path.as_os_str().to_os_string()))
+            .collect();
+            assert_eq!(args, expected);
+            assert!(!args.iter().any(|a| a == "--system-prompt"));
         });
     }
 
-    /// User prompt is NOT in build_args (sent via stdin).
     #[test]
     #[serial]
-    fn test_user_prompt_not_in_build_args() {
+    fn build_args_passes_the_prompt_file_path_without_lossy_conversion() {
         without_claudecode(|| {
-            let provider = ClaudeCliProvider::new("sonnet").unwrap();
-            let user_prompt = "Analyze this code for security issues";
-            let args = provider.build_args("System prompt");
-
+            let provider = ClaudeCliProvider::new("sonnet").expect("constructs");
+            // A name that is NOT valid Unicode: on a valid-Unicode
+            // path `to_string_lossy` loses nothing, so the mutation below could never go red.
+            #[cfg(windows)]
+            let name: std::ffi::OsString = {
+                use std::os::windows::ffi::OsStringExt;
+                std::ffi::OsString::from_wide(&[0x004A, 0xD800, 0x0070])
+            };
+            #[cfg(unix)]
+            let name: std::ffi::OsString = {
+                use std::os::unix::ffi::OsStrExt;
+                std::ffi::OsStr::from_bytes(b"J\xffp").to_os_string()
+            };
+            let path = std::env::temp_dir().join("Julián-✓").join(name);
             assert!(
-                !args.contains(&user_prompt.to_string()),
-                "user prompt should not be in CLI args"
+                path.to_str().is_none(),
+                "the fixture must not be valid Unicode"
             );
+            let args = provider.build_args(&path);
+            assert_eq!(args.last().map(|a| a.as_os_str()), Some(path.as_os_str()));
         });
     }
 

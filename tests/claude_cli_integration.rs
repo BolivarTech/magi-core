@@ -23,10 +23,12 @@
 mod common;
 
 use common::{
-    PROMPT_BYTES, STUB_MID_WRITE_EXIT, StubCli, WriteProbe, complete_against_stub,
-    write_blocks_without_a_drainer,
+    CLEANUP_DEADLINE, DEADLINE, POLL_INTERVAL, PROMPT_BYTES, STUB_MID_WRITE_EXIT, StubCli,
+    WriteProbe, complete_against_stub, complete_with_system_against_stub, provider_for,
+    wait_for_recorded_prompt_file, wait_until_gone, write_blocks_without_a_drainer,
 };
 use magi_core::error::ProviderError;
+use magi_core::provider::{CompletionConfig, LlmProvider};
 use magi_core::test_support::{
     CAP_MARKER, CAPTURED_404, ERROR_BODY_CAP, USER_PROMPT, big_prompt, cannot_test,
     captured_envelope_with_stop_reason, captured_failure_with_api_error_status,
@@ -499,5 +501,386 @@ async fn an_oversized_child_stderr_is_capped_before_it_reaches_the_consumer() {
         // there would replace the diagnosis with a different failure. Cheap insurance
         // against a class this crate paid for once in `fit_content`.
         &stderr[stderr.floor_char_boundary(stderr.len().saturating_sub(80))..]
+    );
+}
+
+const SYSTEM: &str = "SECRET-SYSTEM-PROMPT-7f3a: you are Caspar.";
+
+#[tokio::test]
+#[serial]
+async fn the_system_prompt_never_travels_on_argv_and_reaches_the_child_by_file() {
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .stdout(&captured_envelope_with_stop_reason("end_turn"));
+    let out = complete_with_system_against_stub(&mut stub, SYSTEM, USER_PROMPT).await;
+    assert!(out.is_ok(), "{out:?}");
+    let seen = stub.observed().expect("the stub recorded its invocation");
+    assert!(
+        seen.args
+            .iter()
+            .all(|a| !a.contains("SECRET-SYSTEM-PROMPT")),
+        "{:?}",
+        seen.args
+    );
+    assert!(
+        !seen.args.iter().any(|a| a == "--system-prompt"),
+        "{:?}",
+        seen.args
+    );
+    let file = seen.prompt_file.expect("--system-prompt-file was passed");
+    assert!(!file.to_string_lossy().contains("SECRET"), "{file:?}");
+    assert_eq!(seen.prompt_bytes.as_deref(), Some(SYSTEM.as_bytes()));
+    assert!(!file.exists(), "success must leave no temp file: {file:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_failing_child_leaves_no_prompt_file() {
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .exit_code(1)
+        .stderr("boom");
+    let out = complete_with_system_against_stub(&mut stub, SYSTEM, USER_PROMPT).await;
+    assert!(matches!(out, Err(ProviderError::Process { .. })), "{out:?}");
+    let file = stub
+        .observed()
+        .and_then(|o| o.prompt_file)
+        .expect("recorded");
+    assert!(!file.exists(), "{file:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_timed_out_completion_leaves_no_prompt_file() {
+    let mut stub = StubCli::new().records_invocation().sleeps_ms(10_000);
+    let elapsed = tokio::time::timeout(
+        std::time::Duration::from_millis(1_500),
+        complete_with_system_against_stub(&mut stub, SYSTEM, USER_PROMPT),
+    )
+    .await;
+    // `ClaudeCliProvider::complete` applies no timeout
+    // of its own (`src/providers/claude_cli.rs:667-668`: the orchestrator wraps the call), so
+    // the outer 1.5 s bound is the only one; if a provider-side timeout ever appears and fires
+    // first, this assertion fails here, naming the cause, instead of passing for the wrong one.
+    assert!(
+        elapsed.is_err(),
+        "the outer 1.5 s bound must fire first (the provider has no timeout of its own): {elapsed:?}"
+    );
+    let file = stub
+        .observed()
+        .and_then(|o| o.prompt_file)
+        .expect("recorded before sleeping");
+    // The guard removes the file only after the killed child
+    // has exited, from a task of its own, so the check waits a bounded time instead of reading
+    // the file system once.
+    assert!(
+        wait_until_gone(&file, CLEANUP_DEADLINE).await,
+        "the prompt file must be removed once the child has exited: {file:?}"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_cancelled_completion_leaves_no_prompt_file() {
+    let mut stub = StubCli::new().records_invocation().sleeps_ms(10_000);
+    let provider = provider_for(&mut stub);
+    let task = tokio::spawn(async move {
+        provider
+            .complete(SYSTEM, USER_PROMPT, &CompletionConfig::default())
+            .await
+    });
+    let file = wait_for_recorded_prompt_file(&stub, DEADLINE).await;
+    task.abort();
+    assert!(task.await.expect_err("aborted").is_cancelled());
+    // bounded wait, as above.
+    assert!(
+        wait_until_gone(&file, CLEANUP_DEADLINE).await,
+        "the prompt file must be removed once the child has exited: {file:?}"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn cancelling_while_the_child_holds_the_prompt_file_open_leaves_no_file() {
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .holds_prompt_file_open()
+        .sleeps_ms(10_000);
+    let provider = provider_for(&mut stub);
+    let task = tokio::spawn(async move {
+        provider
+            .complete(SYSTEM, USER_PROMPT, &CompletionConfig::default())
+            .await
+    });
+    let file = wait_for_recorded_prompt_file(&stub, DEADLINE).await;
+    task.abort();
+    let _ = task.await;
+    // bounded wait, as above.
+    assert!(
+        wait_until_gone(&file, CLEANUP_DEADLINE).await,
+        "the prompt file must be removed once the child has exited: {file:?}"
+    );
+}
+
+/// The case the guard exists for: a child that opened the
+/// prompt file WITHOUT `FILE_SHARE_DELETE` and is still alive when the call is dropped. A
+/// `TempFile` dropped at that moment cannot delete the file on Windows (sharing violation, and
+/// `kill_on_drop` does not wait for the child to die), so the guard must wait for the killed
+/// child to exit before releasing it. Measured before the guard: the file was still there,
+/// three runs out of three.
+#[tokio::test]
+#[serial]
+async fn cancelling_while_the_child_holds_the_prompt_file_without_delete_sharing_leaves_no_file() {
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .holds_prompt_file_open_without_delete_sharing()
+        .sleeps_ms(10_000);
+    let provider = provider_for(&mut stub);
+    let task = tokio::spawn(async move {
+        provider
+            .complete(SYSTEM, USER_PROMPT, &CompletionConfig::default())
+            .await
+    });
+    let file = wait_for_recorded_prompt_file(&stub, DEADLINE).await;
+    task.abort();
+    let _ = task.await;
+    assert!(
+        wait_until_gone(&file, CLEANUP_DEADLINE).await,
+        "the prompt file must be removed once the killed child has exited: {file:?}"
+    );
+}
+
+/// The guard's fallback when it is dropped outside any
+/// tokio runtime: nothing can wait for the child, so the guard kills it and removes the file
+/// at once (best effort). The call is driven inside a runtime until the child has recorded its
+/// prompt file, then dropped OUTSIDE `block_on`, where `Handle::try_current()` fails. A child
+/// that does not hold the file lets that removal succeed, and that is what this pins; a child
+/// that holds it without delete sharing makes it fail, and that case is left to the 24 h
+/// orphan sweep (declared, not tested).
+#[test]
+#[serial]
+fn dropping_a_call_outside_any_runtime_still_removes_a_prompt_file_the_child_does_not_hold() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime to drive the call");
+    let mut stub = StubCli::new().records_invocation().sleeps_ms(10_000);
+    let provider = provider_for(&mut stub);
+    let mut call = Box::pin(async move {
+        provider
+            .complete(SYSTEM, USER_PROMPT, &CompletionConfig::default())
+            .await
+    });
+    let started = std::time::Instant::now();
+    let file = runtime.block_on(async {
+        loop {
+            let polled = tokio::time::timeout(POLL_INTERVAL, call.as_mut()).await;
+            assert!(
+                polled.is_err(),
+                "the sleeping child cannot have answered: {polled:?}"
+            );
+            if let Some(path) = stub.observed().and_then(|o| o.prompt_file) {
+                break path;
+            }
+            assert!(
+                started.elapsed() < DEADLINE,
+                "the child never recorded its prompt file"
+            );
+        }
+    });
+    drop(call); // outside `block_on`: no runtime is current, so the guard takes its fallback
+    assert!(
+        !file.exists(),
+        "without a runtime the guard must still remove a file the child does not hold: {file:?}"
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_system_prompt_larger_than_the_windows_command_line_reaches_the_child_whole() {
+    let big = "x".repeat(64 * 1024); // 2x the 32 767-character CreateProcess budget
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .stdout(&captured_envelope_with_stop_reason("end_turn"));
+    let out = complete_with_system_against_stub(&mut stub, &big, USER_PROMPT).await;
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(
+        stub.observed()
+            .expect("recorded")
+            .prompt_bytes
+            .map(|b| b.len()),
+        Some(big.len())
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn the_prompt_file_carries_the_exact_bytes_including_non_ascii_and_crlf() {
+    let system = "Línea uno\r\nZweite Zeile ✓ 漢字\n";
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .stdout(&captured_envelope_with_stop_reason("end_turn"));
+    complete_with_system_against_stub(&mut stub, system, USER_PROMPT)
+        .await
+        .expect("completes");
+    assert_eq!(
+        stub.observed().expect("recorded").prompt_bytes.as_deref(),
+        Some(system.as_bytes())
+    );
+}
+
+/// E-11's empty input: `complete` is public and nothing
+/// upstream rejects an empty system prompt, so it must reach the child as a zero-byte file, never
+/// be dropped from argv or replaced. Whether the real CLI reads an empty file the way it reads
+/// `--system-prompt ""` is a property of the CLI, measured in Task 1 (A∅/B∅).
+#[tokio::test]
+#[serial]
+async fn an_empty_system_prompt_reaches_the_child_as_an_empty_file() {
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .stdout(&captured_envelope_with_stop_reason("end_turn"));
+    let out = complete_with_system_against_stub(&mut stub, "", USER_PROMPT).await;
+    assert!(out.is_ok(), "{out:?}");
+    let seen = stub.observed().expect("recorded");
+    assert!(
+        seen.args.iter().any(|a| a == "--system-prompt-file"),
+        "{:?}",
+        seen.args
+    );
+    let file = seen
+        .prompt_file
+        .expect("an empty prompt still travels by file");
+    // `Some` and empty: the stub READ a zero-byte
+    // file. A stub that could not read it records `None`, so this cannot pass by accident.
+    assert_eq!(
+        seen.prompt_bytes,
+        Some(Vec::new()),
+        "the stub must have read an empty file, not failed to read one"
+    );
+    assert!(!file.exists(), "success must leave no temp file: {file:?}");
+}
+
+/// The guard's `wait_with_output` must read BOTH pipes
+/// while it waits. The child floods stdout, then stderr, each well past a pipe buffer; a reap
+/// that awaits the exit first, or drains stdout to EOF before it starts on stderr, leaves the
+/// child blocked on a full pipe and the call hanging. The outer bound turns that hang into a red
+/// instead of a gate that never ends. Passes in Red BY DESIGN (the Red still reaps with
+/// `Child::wait_with_output`, which already reads both pipes); its red is the two mutations of
+/// Step 6.
+#[tokio::test]
+#[serial]
+async fn a_child_that_writes_megabytes_to_stdout_and_stderr_does_not_hang_the_call() {
+    /// Four times the largest pipe buffer measured on these hosts (1 MiB), as in
+    /// `a_verbose_child_does_not_hang_the_parent`.
+    const PIPE_FLOOD_BYTES: usize = 4 * 1024 * 1024;
+    // JSON accepts leading whitespace, so the padded envelope still parses as a success.
+    let stdout = format!(
+        "{}{}",
+        " ".repeat(PIPE_FLOOD_BYTES),
+        captured_envelope_with_stop_reason("end_turn")
+    );
+    let mut stub = StubCli::new()
+        .stdout(&stdout)
+        .stderr(&"E".repeat(PIPE_FLOOD_BYTES));
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        complete_with_system_against_stub(&mut stub, SYSTEM, USER_PROMPT),
+    )
+    .await;
+    let out = outcome.expect("the call must finish: a reap that does not read both pipes hangs");
+    assert!(out.is_ok(), "{out:?}");
+}
+
+#[tokio::test]
+#[serial]
+async fn a_cli_that_rejects_the_prompt_file_option_fails_as_a_process_error_and_leaves_no_file() {
+    let mut stub = StubCli::new()
+        .records_invocation()
+        .exit_code(1)
+        .stderr("error: unknown option '--system-prompt-file'");
+    let out = complete_with_system_against_stub(&mut stub, SYSTEM, USER_PROMPT).await;
+    match out {
+        Err(ProviderError::Process { stderr, .. }) => {
+            assert!(stderr.contains("--system-prompt-file"), "{stderr}")
+        }
+        other => panic!("expected a Process error: {other:?}"),
+    }
+    let file = stub
+        .observed()
+        .and_then(|o| o.prompt_file)
+        .expect("recorded");
+    assert!(!file.exists(), "{file:?}");
+}
+
+/// Sets one environment variable and restores it on
+/// drop, so a panic inside `complete` (or in an assertion) cannot leave the remaining
+/// `#[serial]` tests of this binary pointed at a directory that does not exist.
+struct EnvVarRestore {
+    var: &'static str,
+    saved: Option<std::ffi::OsString>,
+}
+
+impl EnvVarRestore {
+    /// Records the current value of `var`, then sets it to `value`.
+    fn set(var: &'static str, value: &std::path::Path) -> Self {
+        let saved = std::env::var_os(var);
+        // SAFETY: every test of this binary that reads or writes the environment is
+        // `#[serial]`, so no other thread observes the change; `Drop` restores it.
+        unsafe { std::env::set_var(var, value) };
+        Self { var, saved }
+    }
+}
+
+impl Drop for EnvVarRestore {
+    fn drop(&mut self) {
+        // SAFETY: as in `set`; runs on the normal path and while unwinding.
+        unsafe {
+            match self.saved.take() {
+                Some(v) => std::env::set_var(self.var, v),
+                None => std::env::remove_var(self.var),
+            }
+        }
+    }
+}
+
+/// The creation-failure branch of `complete` had no test: the
+/// temp dir is pointed at a directory that does not exist, so `create_new` fails.
+#[tokio::test]
+#[serial]
+async fn a_prompt_file_that_cannot_be_created_fails_as_a_process_error_without_spawning_the_child()
+{
+    let mut stub = StubCli::new().records_invocation(); // built BEFORE the temp dir moves
+    let provider = provider_for(&mut stub);
+    let missing = std::env::temp_dir().join("magi-core-no-such-dir-for-the-prompt-file");
+    let _ = std::fs::remove_dir_all(&missing);
+    let var = if cfg!(windows) { "TMP" } else { "TMPDIR" };
+    let before = std::env::var_os(var);
+    let out = {
+        let _restore = EnvVarRestore::set(var, &missing);
+        provider
+            .complete(SYSTEM, USER_PROMPT, &CompletionConfig::default())
+            .await
+    };
+    assert_eq!(
+        std::env::var_os(var),
+        before,
+        "the guard must restore {var}"
+    );
+    match out {
+        Err(ProviderError::Process {
+            exit_code: None,
+            stderr,
+            ..
+        }) => {
+            assert!(
+                stderr.contains("failed to write the system prompt file"),
+                "{stderr}"
+            )
+        }
+        other => panic!("expected a Process error before any spawn: {other:?}"),
+    }
+    assert!(
+        stub.observed().is_none(),
+        "the child must never have been spawned"
     );
 }

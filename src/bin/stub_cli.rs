@@ -35,6 +35,21 @@
 //! | `stderr_before_stdin_bytes` | a burst of this many bytes to stderr BEFORE reading stdin -- this is what fills the pipe and blocks an undrained parent |
 //! | `exits_mid_write` | exit right after that burst, without reading stdin at all |
 //! | `read_limit` | read exactly this many bytes of stdin and stop, letting the process exit close the pipe -- `null` means drain to EOF |
+//! | `record_invocation` | write `observed.json` beside the executable BEFORE reading stdin: the arguments, the `--system-prompt-file` path and the bytes read from it |
+//! | `hold_prompt_file_open` | open the prompt file before recording and keep it open until exit |
+//! | `hold_prompt_file_without_delete_sharing` | the same, but on Windows WITHOUT `FILE_SHARE_DELETE` (a plain open on Unix) |
+//! | `sleep_ms` | sleep this many milliseconds after recording and after draining stdin |
+//!
+//! `observed.json` is `{"args": [..], "prompt_file": <path or null>, "prompt_bytes": [..] | null}`.
+//! `prompt_bytes` is `null` when no `--system-prompt-file` was passed OR the file could not be
+//! read, and an array -- empty for a zero-byte file -- only when it was read, so "read an empty
+//! file" and "read nothing" never look alike. It is written to a `.tmp` and renamed, so a
+//! reader polling for it never sees a half-written file.
+//!
+//! Both holding keys open the file BEFORE `observed.json` is written, so a test that saw the
+//! record knows the hold is already in place. If the open fails (on Windows the provider's
+//! own handle carries delete access, so an open without delete sharing is refused), the stub
+//! goes on without holding.
 //!
 //! `read_limit` is the ONLY way this stub stops draining stdin. The default drains
 //! to EOF, and that default is load-bearing: if it did not, every test sending a
@@ -54,8 +69,38 @@ use std::process::ExitCode;
 /// the ordinary failure path.
 const MID_WRITE_EXIT: u8 = 42;
 
+/// The argument that names the system prompt file.
+const PROMPT_FILE_FLAG: &str = "--system-prompt-file";
+
+/// `FILE_SHARE_READ | FILE_SHARE_WRITE`: every sharing right except delete.
+#[cfg(windows)]
+const SHARE_READ_WRITE: u32 = 0x0000_0003;
+
 fn main() -> ExitCode {
     let config = load_config();
+    let flag = |key: &str| config.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let prompt_file = args
+        .iter()
+        .position(|a| a == PROMPT_FILE_FLAG)
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from);
+
+    // Opened BEFORE the record is written, and kept until this process exits.
+    let _held = prompt_file.as_deref().and_then(|path| {
+        if flag("hold_prompt_file_without_delete_sharing") {
+            open_without_delete_sharing(path)
+        } else if flag("hold_prompt_file_open") {
+            fs::File::open(path).ok()
+        } else {
+            None
+        }
+    });
+
+    if flag("record_invocation") {
+        record_invocation(&args, prompt_file.as_deref());
+    }
 
     let burst = config
         .get("stderr_before_stdin_bytes")
@@ -106,6 +151,10 @@ fn main() -> ExitCode {
         }
     }
 
+    if let Some(ms) = config.get("sleep_ms").and_then(|v| v.as_u64()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
     if let Some(out) = config.get("stdout").and_then(|v| v.as_str()) {
         let _ = std::io::stdout().write_all(out.as_bytes());
         let _ = std::io::stdout().flush();
@@ -142,6 +191,46 @@ fn load_config() -> serde_json::Value {
         None => String::new(),
     };
     serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+/// Writes `observed.json` beside this executable: the arguments, the prompt file path and the
+/// bytes read from that file (`null` when there is no file or it could not be read).
+///
+/// Written to a `.tmp` first and renamed, so a test polling for the record never parses a
+/// half-written file. Every failure is ignored: a missing record is what the tests detect.
+fn record_invocation(args: &[std::ffi::OsString], prompt_file: Option<&std::path::Path>) {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+    else {
+        return;
+    };
+    let prompt_bytes = prompt_file.and_then(|path| fs::read(path).ok());
+    let record = serde_json::json!({
+        "args": args.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+        "prompt_file": prompt_file.map(|p| p.to_string_lossy().into_owned()),
+        "prompt_bytes": prompt_bytes,
+    });
+    let tmp = dir.join("observed.json.tmp");
+    if fs::write(&tmp, record.to_string()).is_ok() {
+        let _ = fs::rename(&tmp, dir.join("observed.json"));
+    }
+}
+
+/// Opens `path` without sharing the right to delete it (Windows), or plainly (Unix).
+///
+/// `None` when the open fails, which on Windows is the expected answer while the provider
+/// holds its delete-on-close handle: that handle carries delete access, so an open that
+/// refuses to share deletion is itself refused.
+fn open_without_delete_sharing(path: &std::path::Path) -> Option<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(SHARE_READ_WRITE);
+    }
+    options.open(path).ok()
 }
 
 /// Reads until `buf` is full or the stream ends, whichever comes first.
