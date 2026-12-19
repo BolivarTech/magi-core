@@ -1976,17 +1976,27 @@ fn record_attempt(
 ///
 /// # Why two fields instead of one
 ///
-/// [`ReasoningState`] only ever knows one of "how much" (a character count) or "why nothing
-/// was measured" (a state token) — never both — so the pair returned here always has exactly
-/// one side `Some`. A single field would need a type that can hold either, which is what the
-/// state enum already does; keeping the split here lets each `tracing` field stay a plain
-/// number or a plain token instead of re-deriving the enum's own distinction in prose.
+/// A count and a state token answer different questions, and an `Unsupported` read needs
+/// both. "The backend ignored the reasoning control, and its channel still carried n
+/// characters" is not the same finding as "measured n characters": reading only the number,
+/// an operator would take a control the backend ignored for one that worked. So
+/// `Unsupported` ALWAYS carries its token, and carries the number too when the channel was
+/// read anyway. Keeping each `tracing` field a plain number or a plain token avoids
+/// re-deriving the enum's own distinction in prose.
 ///
 /// # Returns
 ///
-/// `(chars, reason)`. `chars` is `Some` whenever the channel was read, whether that read came
-/// back through the control (`Measured`) or in spite of it (`Unsupported` with a number).
-/// `reason` is `Some` with a fixed token when nothing was read at all.
+/// `(chars, reason)`:
+///
+/// | `state` | result |
+/// |---|---|
+/// | `Measured { chars: n, .. }` | `(Some(n), None)` |
+/// | `Unsupported { chars: Some(n), .. }` | `(Some(n), Some("unsupported"))` |
+/// | `Unsupported { chars: None, .. }` | `(None, Some("unsupported"))` |
+/// | `NotMeasured` | `(None, Some("not_measured"))` |
+///
+/// `chars` is `Some` whenever the channel was read; `reason` is `Some` whenever the read did
+/// not come back through a control the backend honoured.
 ///
 /// # Complexity
 ///
