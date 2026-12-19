@@ -49,6 +49,14 @@ const NAME_CUT_ARRIVES_AS_CUT: &str =
 /// The skip reason for a run that produced neither evidence nor an error.
 const NEVER_HAPPENED: &str = "the run never happened";
 
+/// The skip reason for `S-EE6` when no attempt on the large payload reached the cap.
+///
+/// The skip is declared, not a coverage gap: reasoners measured against the real Caspar
+/// prompt, the harness's ~62k payload and the default 32 768-token cap all closed their
+/// answer before the cap, so no measured model produces the cut this row reads.
+const NO_CUT_DECLARED_SKIP: &str = "no attempt reached the cap, so there is no cut to read; \
+     declared: no measured reasoner reaches the cap within the client timeout";
+
 /// `S-EE8` — `Disabled` on `gpt-oss:120b-cloud`, a model measured to ignore `think:false`.
 ///
 /// One row. Pass when the crate declares the ignored control as `Unsupported`; observed when
@@ -192,7 +200,7 @@ fn s_ee6_a_cut_arrives_as_a_cut_never_as_a_client_timeout(ctx: &RunContext<'_>) 
 
     vec![Assertion::skip(
         NAME_CUT_ARRIVES_AS_CUT,
-        "no attempt reached the cap, so there is no cut to read",
+        NO_CUT_DECLARED_SKIP,
     )]
 }
 
