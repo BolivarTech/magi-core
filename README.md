@@ -53,6 +53,12 @@ consensus engine synthesizes their verdicts into a unified report.
 > detail; its own worked numbers predate `4.2.0`'s cap raise, which moved every figure
 > in this callout together (see `CompletionConfig::max_tokens` and
 > `DEFAULT_CLIENT_TIMEOUT` in the rustdoc for the current derivation).
+>
+> **These figures are per seat.** In parallel mode the run takes about as long as its
+> slowest seat. With `DispatchMode::Serial` the seats run one after another, so the
+> worst case of the whole `analyze()` call is the sum over the dispatched seats plus the
+> preflight probes, up to three times `Magi::worst_case_per_seat()`. Size any timeout
+> you wrap around `analyze()` for that sum; see [Dispatch Mode](#dispatch-mode).
 - **Cost control via complexity gate** *(v0.5)*: a caller-supplied predicate (`Fn(&str, &Mode) -> bool`) short-circuits `analyze` before any LLM dispatch. Composable patterns include length thresholds, rate limiters via atomic counters, and pre-flight cheap-model triage. See [Cost control](#cost-control-with-complexity-gate).
 - **Prompt-injection hardening**: 3-layer sanitization pipeline (normalize newlines → strip invisibles → neutralize headers) + 128-bit per-request nonce with fail-closed collision detection. Retry-feedback envelope has a parallel 4-layer defense covering Unicode-confusable dash variants.
 - **Prompts owned by the crate**: the 3 mode-agnostic prompts are this crate's own, embedded at compile time and pinned in CI by a SHA-256 fixture that catches accidental edits
@@ -742,8 +748,9 @@ wire, and the telemetry reports `ReasoningState::Unsupported`: the crate declare
 attempted the control, rather than guess a spelling and risk the failure described next.
 
 **A wrong declaration condemns the lineage for all three seats, not just the one that asked.** A
-spelling the pinned model rejects comes back as HTTP 400, and this crate reads any non-2xx status
-as `Http`, which is `Transport`: run-wide, the same class of failure as a network outage. It is
+spelling the pinned model rejects comes back as HTTP 400, and this crate reads a 400 that does not
+carry the `context_length_exceeded` code as `Http`, which is `Transport`: run-wide, the same class
+of failure as a network outage. It is
 never negotiated or retried under a different spelling. For example, declaring `EffortNone`
 against `gpt-5-nano` returns `400 unsupported_value: "does not support 'none' with this model.
 Supported values are: 'minimal', 'low', 'medium', and 'high'"`. Verify the spelling against the

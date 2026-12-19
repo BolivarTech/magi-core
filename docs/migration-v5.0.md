@@ -181,7 +181,8 @@ fn new_way(c: &magi_core::consensus::ConsensusResult) -> &str {
 ```
 
 The JSON key is renamed too. 5.0 writes only the new key but still reads the old one, and if both
-are present they must agree. An explicit `null` in either key counts as an absent key:
+are present they must agree. Reading the old key is a 5.x transition: the next major release stops
+reading it, so re-save any report you keep in the old form before then. An explicit `null` in either key counts as an absent key:
 with `"emitted_side_summary": null` and no old key the report is rejected as missing the summary,
 and with the old key present the old value is used.
 
@@ -209,7 +210,8 @@ instead.
 
 ### `Validator`
 
-Build one with `Validator::with_limits`; the `limits` field is still public to read.
+Build one with `Validator::with_limits`; the `limits` field is still public, to read or to
+reassign on an existing value.
 
 ```rust,compile_fail,E0639
 use magi_core::validate::{ValidationLimits, Validator};
@@ -624,8 +626,10 @@ What has been measured, and when:
 
 The risk is a server that ignores `max_completion_tokens`. It still answers `200`, but nothing
 caps the generation, and no error tells you so. If your server is one of the unmeasured ones, or
-an Ollama older than 0.40.22, check that a low cap actually cuts the answer. If it does
-not, go back to the classic field:
+an Ollama older than 0.40.22, check that a low cap actually cuts the answer. The report already
+holds what you need to see it after the fact: a `CompletionRecord` whose `completion_tokens` is
+above its `cap` came from a server that did not apply the cap. The crate does not raise a warning
+for it. If the cap is ignored, go back to the classic field:
 
 ```rust
 # #[cfg(feature = "openai-compat")]

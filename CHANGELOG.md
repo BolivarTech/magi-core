@@ -32,8 +32,9 @@ Breaking at compile time:
 - **No longer public:** `reporting::estimate_tokens`, `provider::resolve_claude_alias`,
   `error::MAX_CONTRACT_DETAIL_CHARS`, `finding_id::normalize_path`,
   `finding_id::normalize_category`, `rotation::ModelCapability`, `rotation::run_preflight`,
-  `agent::Agent` and `agent::AgentFactory`. None had a consumer outside the crate; the guide
-  names what to use instead.
+  `agent::Agent` and `agent::AgentFactory`. The four of them the prelude re-exported leave it
+  too, so a `use magi_core::prelude::*` that named one stops compiling. None had a consumer
+  outside the crate; the guide names what to use instead.
 - **The `test_support` module of the `test-utils` feature is hidden from the published
   documentation** and declared outside SemVer: it may change in any release.
 

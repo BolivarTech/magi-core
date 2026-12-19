@@ -226,7 +226,7 @@ Each agent runs as its own `tokio::spawn` task with a per-agent timeout via `tok
 Serial mode also changes two things about cost and early exit:
 
 - **Clock.** The worst case is the sum of `Magi::worst_case_per_seat()` over the dispatched seats, plus the preflight probes (each bounded by a 30 s timeout) when a fallback pool is configured. The probes run one at a time too, primaries first in dispatch order, then the pool candidates in declared order. It is an upper bound, not a prediction.
-- **Early stop.** After each seat finishes, and once before the first, the dispatcher checks whether `min_agents` can still be reached. If it cannot, no further seat is dispatched and `analyze()` returns the insufficient-agents error at once. The seats that never ran are listed in `PartialRun::not_dispatched` of the error, apart from the seats that failed. A run that still can reach `min_agents` dispatches all three seats. Parallel mode has no such stop, since all seats start together.
+- **Early stop.** After each seat finishes, and once before the first, the dispatcher checks whether `min_agents` can still be reached. If it cannot, no further seat is dispatched and `analyze()` returns at once the error for a lost quorum: `AccountRefused` if a seat that failed saw an account refusal, otherwise `EndpointDown` if the endpoint-down latch is set, otherwise `InsufficientAgents`. The seats that never ran are listed in `PartialRun::not_dispatched` of the error, apart from the seats that failed. A run that still can reach `min_agents` dispatches all three seats. Parallel mode has no such stop, since all seats start together.
 
 Key properties:
 
