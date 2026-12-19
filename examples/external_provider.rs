@@ -97,6 +97,24 @@ fn describe(err: &ProviderError) -> String {
     }
 }
 
+/// Renders a failure of a whole run the way a consumer would when logging it.
+///
+/// These variants are closed for construction, so the arms use `..`: an outside crate can read
+/// the fields it names but cannot list every field, and the `_` arm is required for the same
+/// reason as in [`describe`].
+fn describe_run_error(err: &MagiError) -> String {
+    match err {
+        MagiError::InputTooLarge { size, max, .. } => format!("input of {size} bytes, limit {max}"),
+        MagiError::InvalidInput { reason, .. } => format!("invalid input: {reason}"),
+        MagiError::InsufficientAgents {
+            succeeded,
+            required,
+            ..
+        } => format!("{succeeded} of {required} agents answered"),
+        _ => "some other run failure".to_string(),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let provider = MyBackend;
@@ -139,6 +157,36 @@ async fn main() {
         "NotMeasured is a third state, distinct from Measured with a length of 0"
     );
     println!("external provider: telemetry reports NOT MEASURED, not zeros");
+
+    // A whole-run failure read from outside. An input one byte over the limit is the cheapest
+    // way to obtain an `InputTooLarge`, which this crate no longer lets a consumer construct.
+    match MagiBuilder::new(std::sync::Arc::new(MinimalProvider))
+        .with_max_input_len(3)
+        .build()
+    {
+        Ok(magi) => match magi.analyze(&Mode::Analysis, "four").await {
+            Err(err) => println!("{}", describe_run_error(&err)),
+            Ok(_) => println!("unexpected success on an oversized input"),
+        },
+        Err(err) => println!("{}", describe_run_error(&err)),
+    }
+
+    // `Validator` is closed for construction too: build it through its constructor, read its limits.
+    let validator = magi_core::validate::Validator::with_limits(
+        magi_core::validate::ValidationLimits::default(),
+    );
+    println!("max_text_len: {}", validator.limits.max_text_len);
+
+    // `ReasoningState` is the type that stays open: a provider reports what it measured.
+    let reasoning = ReasoningState::Unsupported {
+        backend: "my-backend".to_string(),
+        chars: Some(0),
+        text: None,
+    };
+    assert!(
+        matches!(reasoning, ReasoningState::Unsupported { .. }),
+        "an external provider can build the variant it needs"
+    );
 
     // The shape is declared by the third party; the CONSEQUENCE stays with magi-core. This crate
     // decides whether that shape is retried and whether it condemns a lineage — an external

@@ -194,6 +194,178 @@ Reading the old key only helps `magi-core`'s own `Deserialize`. If you read the 
 change the name you look for; the old one no longer appears. The field carries text the agents
 wrote, so a consumer that sanitizes free-text fields by a list of key names should add the new one.
 
+## Closed for construction
+
+These types can gain fields or variants later without another major release, so outside this crate
+you can no longer build them with a literal or take them apart with a pattern that names every
+field. Reading them is unchanged. Each pair below shows what stops compiling and what to write
+instead.
+
+### `Validator`
+
+Build one with `Validator::with_limits`; the `limits` field is still public to read.
+
+```rust,compile_fail,E0639
+use magi_core::validate::{ValidationLimits, Validator};
+let _v = Validator { limits: ValidationLimits::default() };
+```
+
+```rust
+use magi_core::validate::{ValidationLimits, Validator};
+let v = Validator::with_limits(ValidationLimits::default());
+let _reading_limits_still_compiles = &v.limits;
+```
+
+A pattern that names every field needs the `..` now:
+
+```rust,compile_fail,E0638
+use magi_core::validate::{ValidationLimits, Validator};
+let v = Validator::with_limits(ValidationLimits::default());
+let Validator { limits } = v;
+let _ = limits;
+```
+
+```rust
+use magi_core::validate::{ValidationLimits, Validator};
+let v = Validator::with_limits(ValidationLimits::default());
+let Validator { limits, .. } = v;
+let _ = limits;
+```
+
+### `MagiError::InputTooLarge` and `MagiError::InvalidInput`
+
+Both variants can only be built inside the crate. `analyze` returns `InputTooLarge` when the input is
+longer than `max_input_len`, so a test that needs one calls it with an input one byte over the limit.
+Match them with `..`.
+
+```rust,compile_fail,E0639
+let _e = magi_core::error::MagiError::InputTooLarge { size: 2, max: 1 };
+```
+
+```rust,compile_fail,E0638
+fn f(e: &magi_core::error::MagiError) -> Option<usize> {
+    match e { magi_core::error::MagiError::InputTooLarge { size, max } => Some(size + max), _ => None }
+}
+```
+
+```rust
+fn f(e: &magi_core::error::MagiError) -> Option<usize> {
+    match e { magi_core::error::MagiError::InputTooLarge { size, max, .. } => Some(size + max), _ => None }
+}
+```
+
+```rust,compile_fail,E0639
+let _e = magi_core::error::MagiError::InvalidInput { reason: "r".to_string() };
+```
+
+```rust,compile_fail,E0638
+fn f(e: &magi_core::error::MagiError) -> Option<&str> {
+    match e { magi_core::error::MagiError::InvalidInput { reason } => Some(reason), _ => None }
+}
+```
+
+```rust
+fn f(e: &magi_core::error::MagiError) -> Option<&str> {
+    match e { magi_core::error::MagiError::InvalidInput { reason, .. } => Some(reason), _ => None }
+}
+```
+
+### `ProviderError::NestedSession`
+
+`ProviderError::NestedSession` can no longer be constructed outside the crate; it reports a condition
+only `ClaudeCliProvider` detects, and `ProviderError::external` remains the one way for another crate
+to build a `ProviderError`. A path pattern such as `matches!(e, ProviderError::NestedSession)` no
+longer compiles outside the crate (`E0603`); write `ProviderError::NestedSession { .. }` instead.
+
+```rust,compile_fail,E0603
+let _e = magi_core::error::ProviderError::NestedSession;
+```
+
+```rust,compile_fail,E0603
+fn is_nested_by_path(e: &magi_core::error::ProviderError) -> bool {
+    matches!(e, magi_core::error::ProviderError::NestedSession)
+}
+let _ = is_nested_by_path;
+```
+
+```rust
+fn is_nested(e: &magi_core::error::ProviderError) -> bool {
+    matches!(e, magi_core::error::ProviderError::NestedSession { .. })
+}
+let _ = is_nested;
+```
+
+### Variants that were already closed
+
+`MagiError::InsufficientAgents`, `MagiError::EndpointDown` and `MagiError::CrateDefect` carry the
+`partial` field of this release and are closed the same way. Match them with `..`; a literal is not
+available outside the crate.
+
+```rust,compile_fail,E0639
+let _e = magi_core::error::MagiError::InsufficientAgents {
+    succeeded: 1,
+    required: 2,
+    partial: Box::default(),
+};
+```
+
+```rust,compile_fail,E0638
+fn f(e: &magi_core::error::MagiError) -> usize {
+    match e { magi_core::error::MagiError::InsufficientAgents { succeeded, required, partial } => {
+        let _ = partial; succeeded + required } _ => 0 }
+}
+```
+
+```rust
+fn f(e: &magi_core::error::MagiError) -> usize {
+    match e { magi_core::error::MagiError::InsufficientAgents { succeeded, required, .. } => {
+        succeeded + required } _ => 0 }
+}
+```
+
+```rust,compile_fail,E0639
+let _e = magi_core::error::MagiError::EndpointDown {
+    lineages: Vec::new(),
+    succeeded: 1,
+    required: 2,
+    partial: Box::default(),
+};
+```
+
+```rust,compile_fail,E0638
+fn f(e: &magi_core::error::MagiError) -> usize {
+    match e { magi_core::error::MagiError::EndpointDown { lineages, succeeded, required, partial } => {
+        let _ = partial; lineages.len() + succeeded + required } _ => 0 }
+}
+```
+
+```rust
+fn f(e: &magi_core::error::MagiError) -> usize {
+    match e { magi_core::error::MagiError::EndpointDown { lineages, succeeded, required, .. } => {
+        lineages.len() + succeeded + required } _ => 0 }
+}
+```
+
+```rust
+fn f(e: &magi_core::error::MagiError) -> Option<&str> {
+    match e { magi_core::error::MagiError::CrateDefect { observation, .. } => Some(observation), _ => None }
+}
+```
+
+### `ReasoningState` stays open to construction
+
+`ReasoningState` is the one type in this area you still build yourself: a provider that reports what
+it measured has to be able to say so. Its variants are not closed.
+
+```rust
+use magi_core::provider::ReasoningState;
+let _state = ReasoningState::Unsupported {
+    backend: "my-backend".to_string(),
+    chars: Some(1),
+    text: None,
+};
+```
+
 ## Behaviour changes
 
 ### New: serial dispatch
