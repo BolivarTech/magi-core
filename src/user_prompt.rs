@@ -121,9 +121,14 @@ fn strip_invisibles(s: &str) -> Cow<'_, str> {
 /// neutralized. The trailing rule catches `MODE_SELECT`, `CONTEXT-free`,
 /// `MODE1:` and `MODEÉ`; the leading rule additionally catches the shapes that
 /// are common in reviewed content — `- MODE: x`, `| MODE | v |`, `> MODE: x`,
-/// `"MODE":`, `### MODE`, `2. CONTEXT switch`. The two spaces are inserted
-/// immediately before the keyword, not at the start of the line, so `- MODE: x`
-/// becomes `-   MODE: x`. Cosmetic on a content line; the alternative is a
+/// `"MODE":`, `### MODE`, `2. CONTEXT switch`. Those lines get the two spaces
+/// too. The spaces go at the start of the line, ahead of whatever group 1
+/// captured, so `- MODE: x` becomes `  - MODE: x`. Numbered content is why they
+/// go there: in a line such as `    42|CONTEXT_FILE = 1` the shift lands in the
+/// margin, and the code after the `|` reaches the model byte for byte,
+/// indentation included. Unnumbered content indented with tabs or other blanks
+/// still shifts by two columns, as before; only the place where the spaces land
+/// has moved. On a content line the shift is cosmetic, and the alternative is a
 /// sanitizer that can be walked past.
 ///
 /// Group 1 excludes `\r\n` so it stays line-local, matching the `(?m)^` anchor.
@@ -132,15 +137,16 @@ static HEADER_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("HEADER_RE is a valid regex")
 });
 
-/// Neutralizes header-starting lines by inserting `"  "` before the
-/// reserved keyword.
+/// Neutralizes header-starting lines by inserting `"  "` at the start of the
+/// line.
 ///
 /// The regex absorbs any run of non-letters before the keyword (group 1) so
 /// the keyword cannot be shielded from either side — originally ASCII
 /// whitespace only, against a leading-space bypass, and widened in `2.2.0`
-/// to cover every blank-rendering character. Substitution
-/// reproduces that run verbatim, inserts the neutralization prefix `"  "`, and
-/// preserves the keyword and separator groups. See [`HEADER_RE`] for why both
+/// to cover every blank-rendering character. The substitution puts the
+/// neutralization prefix `"  "` first and then reproduces all three groups
+/// unchanged: the run before the keyword, the keyword and the separator. See
+/// [`HEADER_RE`] for why both
 /// flanks use a non-letter rule rather than an enumerated character set.
 ///
 /// Case-sensitive by design.
@@ -840,9 +846,10 @@ mod tests {
     // MAGI R1 C1 — leading whitespace no bypasses
     #[test]
     fn test_neutralize_headers_matches_with_leading_spaces() {
-        // Adversario uses leading spaces to try to bypass ^ anchor.
-        // Regex absorbs whitespace via [\t ]* group 1; substitution
-        // preserves group 1 and inserts "  " before the keyword.
+        // An adversary uses leading spaces to try to bypass the ^ anchor.
+        // The regex absorbs them in group 1; the substitution inserts "  " at
+        // the start of the line. With a space-only group 1 the text is the
+        // same as before.
         assert_eq!(
             neutralize_headers("   MODE: design"),
             "     MODE: design" // 3 original + 2 inserted
