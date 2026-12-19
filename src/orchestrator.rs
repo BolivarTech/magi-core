@@ -5096,7 +5096,9 @@ mod tests {
     /// closes: an agent that echoes its own instructions emits something the
     /// current parser accepts as a verdict. `v1.1.1` reduced the severity by
     /// making it `"conditional"` instead of `"approve"`, but it still parses.
-    const SHIPPED_WORKED_EXAMPLE: &str = r#"{"agent": "caspar", "verdict": "conditional", "confidence": 0.85, "summary": "One-line verdict", "reasoning": "Your risk-focused analysis", "findings": [{"severity": "warning", "title": "Short title", "detail": "Risk description with concrete scenario", "file": "src/x.py", "line": 42, "category": "logic-error"}], "recommendation": "What you recommend"}"#;
+    /// Its finding carries the `quote` key every prompt asks for, so the copy
+    /// changes whenever the shipped example does.
+    const SHIPPED_WORKED_EXAMPLE: &str = r#"{"agent": "caspar", "verdict": "conditional", "confidence": 0.85, "summary": "One-line verdict", "reasoning": "Your risk-focused analysis", "findings": [{"severity": "warning", "title": "Short title", "detail": "Risk description with concrete scenario", "file": "src/x.py", "line": 42, "quote": "    total = price * qty", "category": "logic-error"}], "recommendation": "What you recommend"}"#;
 
     /// `SHIPPED_WORKED_EXAMPLE` is a copy of the example `caspar.md` ships; this
     /// keeps the copy honest. PASSES IN RED BY DESIGN (declared): the copy matches

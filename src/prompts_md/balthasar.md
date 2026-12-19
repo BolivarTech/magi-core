@@ -127,7 +127,7 @@ Two ways to lose your seat, both avoidable:
 The object has this shape:
 
 ```json
-{"agent": "balthasar", "verdict": "conditional", "confidence": 0.85, "summary": "One-line verdict", "reasoning": "Your practical analysis", "findings": [{"severity": "warning", "title": "Short title", "detail": "Practical explanation with context", "file": "src/x.py", "line": 42, "category": "logic-error"}], "recommendation": "What you recommend"}
+{"agent": "balthasar", "verdict": "conditional", "confidence": 0.85, "summary": "One-line verdict", "reasoning": "Your practical analysis", "findings": [{"severity": "warning", "title": "Short title", "detail": "Practical explanation with context", "file": "src/x.py", "line": 42, "quote": "    total = price * qty", "category": "logic-error"}], "recommendation": "What you recommend"}
 ```
 
 Valid values:
@@ -135,6 +135,7 @@ Valid values:
 - confidence: number between 0.0 and 1.0
 - findings[].severity: "critical", "warning", or "info"
 - findings[].file / findings[].line (OPTIONAL): include ONLY when the finding refers to a concrete code location (typical in code-review). Use the repo-relative path and the line number. In design/analysis (no code under review) omit them or use null.
+- findings[].quote (OPTIONAL): include ONLY when the finding refers to a concrete code location (typical in code-review). Copy the one line of code that `line` points to, exactly as it appears in the input, indentation included, as one line, and leave out any line-number prefix the input adds before the code. Do not paraphrase, shorten or merge lines. In design/analysis (no code under review) omit it or use null.
 - findings[].category (OPTIONAL): one of buffer-overflow, null-deref, resource-leak, unvalidated-input, race-condition, error-handling, hardcoded-secret, integer-overflow, injection, logic-error, type-mismatch, deprecated-api, performance, style, documentation, other. Unknown values are treated as "other".
 
 IMPORTANT: The single most common way to fail is to omit the marker lines — do NOT. Wrap your verdict in `<MAGI_VERDICT>` / `</MAGI_VERDICT>`, each alone on its own line. The block between them must be parseable by json.loads() AND must contain all seven top-level keys exactly — `agent`, `verdict`, `confidence`, `summary`, `reasoning`, `findings`, `recommendation`. Missing markers -- or a missing key -- drops you from the consensus, and your entire analysis is wasted.
