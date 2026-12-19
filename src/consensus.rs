@@ -112,7 +112,11 @@ pub struct DedupFinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// The quoted line, taken from the same finding as `detail`.
-    #[serde(default, deserialize_with = "crate::finding_id::de_opt_quote")]
+    #[serde(
+        default,
+        deserialize_with = "crate::finding_id::de_opt_quote",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub quote: Option<String>,
 }
 
@@ -500,6 +504,7 @@ impl ConsensusEngine {
                     if finding.severity > state.severity {
                         state.severity = finding.severity;
                         state.detail = finding.detail.clone();
+                        state.quote = finding.quote.clone();
                     }
                     // `sources` names WHICH agents reported this finding, a set in
                     // first-appearance order, not one entry per contributing
@@ -522,7 +527,7 @@ impl ConsensusEngine {
                             line: finding.line,
                             category: finding.category,
                             id,
-                            quote: None,
+                            quote: finding.quote.clone(),
                         },
                     ));
                 }

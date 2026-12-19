@@ -264,7 +264,11 @@ pub struct Finding {
     #[serde(default, deserialize_with = "crate::finding_id::de_category")]
     pub category: Category,
     /// The single line of code this finding objects to, as the agent reported it.
-    #[serde(default, deserialize_with = "crate::finding_id::de_opt_quote")]
+    #[serde(
+        default,
+        deserialize_with = "crate::finding_id::de_opt_quote",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub quote: Option<String>,
 }
 

@@ -100,8 +100,16 @@ pub(crate) fn de_opt_quote<'de, D>(d: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let _ = (serde_json::Value::deserialize(d)?, MAX_QUOTE_CHARS);
-    Ok(None)
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(s)
+            if !s.is_empty()
+                && !s.contains(['\n', '\r'])
+                && s.chars().count() <= MAX_QUOTE_CHARS =>
+        {
+            Some(s)
+        }
+        _ => None,
+    })
 }
 
 /// Fail-soft deserializer for `Finding::category`: JSON string → normalized; else `Other`.
