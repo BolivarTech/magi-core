@@ -15,3 +15,6 @@ graphify-out/graph.json merge=graphify
 # The Dylint UI cases compare compiler output byte for byte, and a CRLF checkout of an expected
 # .stderr turns a passing case red. The paths inside them are normalized by the test harness.
 ci/dylint/magi_lints/**/*.stderr text eol=lf
+# Run by Git Bash on the Windows CI runner, where core.autocrlf would otherwise check it
+# out with CRLF and `sh` would choke on the carriage returns.
+ci/run_windows_cli_tests.sh text eol=lf
