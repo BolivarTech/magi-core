@@ -5098,6 +5098,34 @@ mod tests {
     /// making it `"conditional"` instead of `"approve"`, but it still parses.
     const SHIPPED_WORKED_EXAMPLE: &str = r#"{"agent": "caspar", "verdict": "conditional", "confidence": 0.85, "summary": "One-line verdict", "reasoning": "Your risk-focused analysis", "findings": [{"severity": "warning", "title": "Short title", "detail": "Risk description with concrete scenario", "file": "src/x.py", "line": 42, "category": "logic-error"}], "recommendation": "What you recommend"}"#;
 
+    /// `SHIPPED_WORKED_EXAMPLE` is a copy of the example `caspar.md` ships; this
+    /// keeps the copy honest. PASSES IN RED BY DESIGN (declared): the copy matches
+    /// the prompt today; it goes red in the Green the moment the prompt changes and
+    /// the constant has not (evidence recorded in Step 4).
+    #[test]
+    fn the_shipped_worked_example_is_the_one_caspar_md_ships() {
+        assert!(
+            crate::prompts::caspar_prompt().contains(SHIPPED_WORKED_EXAMPLE),
+            "SHIPPED_WORKED_EXAMPLE no longer matches the example in caspar.md"
+        );
+    }
+
+    /// R-23: the worked example parses as a verdict whose finding carries the quote
+    /// the prompt shows — the shape the model is asked to copy is one the parser keeps.
+    #[test]
+    fn the_worked_example_quote_survives_parsing() {
+        let block = format!(
+            "{}\n{SHIPPED_WORKED_EXAMPLE}\n{}",
+            crate::verdict_markers::VERDICT_OPEN,
+            crate::verdict_markers::VERDICT_CLOSE
+        );
+        let out = parse_agent_response(&block).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            out.findings[0].quote.as_deref(),
+            Some("    total = price * qty")
+        );
+    }
+
     /// CLOSED (was: the lone echoed example fabricating a verdict — variant 1 of 4, and
     /// the worst of them).
     ///

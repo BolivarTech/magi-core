@@ -10,7 +10,7 @@ src/prompts_md/*.md text eol=lf
 # line a fresh clone breaks the helpers that mutate these captures -- and the
 # panic names the fixture instead of the line endings.
 src/providers/fixtures/envelopes/*.json text eol=lf
-tests/fixtures/magi_ref_prompts.sha256 text eol=lf
+tests/fixtures/prompts.sha256 text eol=lf
 graphify-out/graph.json merge=graphify
 # The Dylint UI cases compare compiler output byte for byte, and a CRLF checkout of an expected
 # .stderr turns a passing case red. The paths inside them are normalized by the test harness.

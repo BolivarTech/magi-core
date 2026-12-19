@@ -1,0 +1,8 @@
+# SHA-256 of the three embedded prompts, as they ship in src/prompts_md/.
+# A guard against ACCIDENTAL edits: a deliberate prompt change regenerates
+# this file in the same commit. Regenerate from the repo root with:
+#   (cd src/prompts_md && sha256sum --text melchior.md balthasar.md caspar.md)
+# and paste the three output lines below, replacing the old ones.
+4a9ea5c136e976355e1fe28cb2d3efc4440cc5f99537e68a8b0495ac245ea0d8  melchior.md
+d37ae98e16e1aba355899db3b65d80f996c752fe26c95a929fd8e55a38233a1a  balthasar.md
+314e815fad56ec38095697b3512fe84da3d25deb1f35c67d25b61fe76ec94cbd  caspar.md

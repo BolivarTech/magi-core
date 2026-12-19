@@ -510,9 +510,9 @@ mod tests {
         // The EXACT sizes `complete()`'s rustdoc publishes. Changing a prompt changes
         // these, and the failure message says which published figures went with it.
         let prompts = [
-            ("melchior.md", super::melchior_prompt(), 8344usize),
-            ("balthasar.md", super::balthasar_prompt(), 8435),
-            ("caspar.md", super::caspar_prompt(), 9342),
+            ("melchior.md", super::melchior_prompt(), 8797usize),
+            ("balthasar.md", super::balthasar_prompt(), 8888),
+            ("caspar.md", super::caspar_prompt(), 9795),
         ];
 
         let mut largest = 0usize;
@@ -542,6 +542,44 @@ mod tests {
 mod tests_v0_3 {
     use super::*;
 
+    /// The exact rule every prompt carries for `quote` (R-23). Kept here, not read
+    /// from one prompt, so a drift in any of the three is a red test.
+    const QUOTE_RULE: &str = "- findings[].quote (OPTIONAL): include ONLY when the finding refers to a concrete code location (typical in code-review). Copy the one line of code that `line` points to, exactly as it appears in the input, indentation included, as one line, and leave out any line-number prefix the input adds before the code. Do not paraphrase, shorten or merge lines. In design/analysis (no code under review) omit it or use null.";
+
+    /// R-23 (S-MS4-12): every prompt asks for `quote` under the same rule as
+    /// `file`/`line`, right after it, and its worked example carries the key.
+    #[test]
+    fn every_prompt_asks_for_a_verbatim_quote_under_the_file_line_rule() {
+        for (name, p) in [
+            ("melchior.md", melchior_prompt()),
+            ("balthasar.md", balthasar_prompt()),
+            ("caspar.md", caspar_prompt()),
+        ] {
+            let quote_at = p
+                .find(QUOTE_RULE)
+                .unwrap_or_else(|| panic!("{name}: no quote rule"));
+            assert_eq!(
+                p.matches(QUOTE_RULE).count(),
+                1,
+                "{name}: the rule appears once"
+            );
+            let location_at = p
+                .find("- findings[].file / findings[].line (OPTIONAL):")
+                .unwrap_or_else(|| panic!("{name}: the file/line rule moved"));
+            let next_line_at = p[location_at..].find('\n').map(|i| location_at + i + 1);
+            assert_eq!(
+                next_line_at,
+                Some(quote_at),
+                "{name}: the quote rule follows file/line"
+            );
+            let flat: String = p.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(
+                flat.contains(r#""line":42,"quote":"total=price*qty","category":"logic-error""#),
+                "{name}: the worked example carries the quote key"
+            );
+        }
+    }
+
     #[test]
     fn test_melchior_prompt_is_non_empty() {
         assert!(!melchior_prompt().is_empty());
@@ -564,14 +602,14 @@ mod tests_v0_3 {
         assert_ne!(melchior_prompt(), caspar_prompt());
     }
 
-    /// The fixture is generated from the pinned Python reference blobs with
-    /// the declared local divergences applied (`DIVERGENCES` in
-    /// `tests/fixtures/_magi_ref.py`) — see the fixture header.
+    /// The fixture holds the SHA-256 of the three prompts as this crate ships them
+    /// (see its header). It guards against accidental edits; a deliberate change
+    /// regenerates it in the same commit.
     #[test]
-    fn test_prompts_match_pinned_reference_sha256() {
+    fn test_prompts_match_pinned_sha256() {
         use sha2::{Digest, Sha256};
 
-        let fixture = include_str!("../../tests/fixtures/magi_ref_prompts.sha256");
+        let fixture = include_str!("../../tests/fixtures/prompts.sha256");
         let mut expected: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
         for line in fixture.lines() {
             if line.starts_with('#') || line.trim().is_empty() {
@@ -593,8 +631,7 @@ mod tests_v0_3 {
             let actual_hash = format!("{:x}", Sha256::digest(content.as_bytes()));
             assert_eq!(
                 &actual_hash, expected_hash,
-                "{filename} content drifted from the pinned reference (see the \
-                 fixture header for the documented local divergence)"
+                "{filename} changed (actual sha256 {actual_hash}): if the edit is deliberate, regenerate tests/fixtures/prompts.sha256 as its header says"
             );
         }
     }
