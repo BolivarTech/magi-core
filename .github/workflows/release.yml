@@ -319,9 +319,11 @@ jobs:
       - run: cargo nextest run --features claude-cli,test-utils -E '(test(/claude_cli/) | binary(/claude_cli_integration/)) & !test(/temp_file_dacl_on_windows_/)'
       # Informative only: records the hosted runner's inherited temp ACL. The closing gate for
       # that property is the local measurement on the development host, not this runner.
+      # Windows PowerShell, not pwsh: the DACL test spawns `powershell`, which inherits the
+      # step's PSModulePath, and under pwsh that path makes Get-Acl fail to load.
       - name: Temp file ACL on this runner (informative)
         continue-on-error: true
-        shell: pwsh
+        shell: powershell
         run: |
           $f = Join-Path $env:TEMP "magi-acl-probe.txt"
           [IO.File]::WriteAllText($f, "x")
