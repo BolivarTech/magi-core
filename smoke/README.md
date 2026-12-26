@@ -7,6 +7,12 @@ a real backend, and asserts properties over what came back.
 It is a tool, not a gate. It produces **evidence**; nothing here blocks a release, and deleting
 this directory leaves the crate compiling, testing and publishing untouched.
 
+What it looks for is the behaviour of the **integrated** application. The crate's own tests check
+the implementation contract: each unit does what its contract says. What gets past them are
+defects where no unit breaks anything and the problem only shows when the pieces run together.
+The difference is one of level, not rigour, and it has a consequence worth stating plainly: **a
+green suite is not evidence that the application meets its contract.**
+
 ---
 
 ## 1. Three exit codes, and the difference between two of them
